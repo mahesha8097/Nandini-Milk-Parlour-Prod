@@ -300,10 +300,10 @@ runTest('Scheme E (COUPON): Displays coupons purchased, coupons used, remaining 
 // ---------------------------------------------------------------------------
 runTest('buildWhatsAppUrl properly formats phone number (91 prefix) and encodes text', () => {
   const url1 = buildWhatsAppUrl('9876543210', 'Hello Customer');
-  assert.strictEqual(url1, 'https://api.whatsapp.com/send?phone=919876543210&text=Hello%20Customer');
+  assert.strictEqual(url1, 'https://wa.me/919876543210?text=Hello%20Customer');
 
   const url2 = buildWhatsAppUrl('+91 98765 43210', 'Test 123');
-  assert.strictEqual(url2, 'https://api.whatsapp.com/send?phone=919876543210&text=Test%20123');
+  assert.strictEqual(url2, 'https://wa.me/919876543210?text=Test%20123');
 });
 
 console.log(`\n🎉 All ${passedTests} WhatsApp Billing Scheme tests passed successfully!`);

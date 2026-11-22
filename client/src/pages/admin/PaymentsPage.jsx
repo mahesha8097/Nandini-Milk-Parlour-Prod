@@ -29,7 +29,7 @@ import {
   ArrowUpDown
 } from 'lucide-react';
 import { getLocalDateString } from '../../utils/dateUtils';
-import { buildWhatsAppBillingMessage, buildWhatsAppUrl } from '../../utils/whatsappMessageHelper';
+import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp } from '../../utils/whatsappMessageHelper';
 
 export default function PaymentsPage({ initialOpenAdd = false }) {
   // Primary Tab state: 'pending' (Pending Customers with Dues) vs 'history' (Payment History Receipts)
@@ -263,8 +263,7 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
       }
     });
 
-    const url = buildWhatsAppUrl(phone, msg);
-    window.open(url, '_blank');
+    openWhatsApp(phone, msg);
   };
 
   const handleOpenEdit = (payment) => {

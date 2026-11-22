@@ -47,7 +47,7 @@ import {
 } from 'lucide-react';
 import { getLocalDateString, formatDisplayDate } from '../../utils/dateUtils';
 import { generateGoogleCalendarPauseUrl, generateGoogleCalendarResumeUrl } from '../../utils/calendarUtils';
-import { buildWhatsAppBillingMessage, buildWhatsAppUrl } from '../../utils/whatsappMessageHelper';
+import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp } from '../../utils/whatsappMessageHelper';
 
 // Architectural SVG thumbnails for zone types
 function ZoneBuildingThumbnail({ name = '', index = 0 }) {
@@ -1038,8 +1038,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
             status: 'Paid ✓'
           }
         });
-        const url = buildWhatsAppUrl(phone, msg);
-        window.open(url, '_blank');
+        openWhatsApp(phone, msg);
       }
 
       await refreshDeliveriesOnly();

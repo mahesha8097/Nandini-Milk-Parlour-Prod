@@ -27,7 +27,7 @@ import {
   MessageCircle
 } from 'lucide-react';
 import CustomerSearchSelect from '../../components/common/CustomerSearchSelect';
-import { buildWhatsAppBillingMessage, buildWhatsAppUrl, formatShortDate, formatMonthName } from '../../utils/whatsappMessageHelper';
+import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp, formatShortDate, formatMonthName } from '../../utils/whatsappMessageHelper';
 
 export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
   const [activeTab, setActiveTab] = useState('CUSTOMERS'); // 'CUSTOMERS' or 'BOOKS'
@@ -325,8 +325,7 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
       }
     });
 
-    const url = buildWhatsAppUrl(phone, msg);
-    window.open(url, '_blank');
+    openWhatsApp(phone, msg);
   };
 
   const handleOpenEditModal = (book) => {

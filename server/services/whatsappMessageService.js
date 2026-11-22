@@ -269,7 +269,7 @@ function buildWhatsAppUrl(phone, message) {
   if (cleanPhone.length === 10) {
     cleanPhone = `91${cleanPhone}`;
   }
-  return `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodeURIComponent(message)}`;
+  return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
 }
 
 module.exports = {

@@ -269,5 +269,30 @@ export function buildWhatsAppUrl(phone, message) {
   if (cleanPhone.length === 10) {
     cleanPhone = `91${cleanPhone}`;
   }
-  return `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodeURIComponent(message)}`;
+  return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
+}
+
+/**
+ * Universal helper to open WhatsApp reliably across both mobile devices and desktop.
+ * On mobile: uses direct navigation so the native WhatsApp app is launched via Universal Links.
+ * On desktop: opens WhatsApp Web in a new tab with fallback.
+ */
+export function openWhatsApp(phone, message) {
+  const url = buildWhatsAppUrl(phone, message);
+  const isMobile = typeof navigator !== 'undefined' && (
+    /Android|iPhone|iPad|iPod|webOS|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
+    (typeof window !== 'undefined' && window.innerWidth < 768)
+  );
+
+  if (typeof window !== 'undefined') {
+    if (isMobile) {
+      window.location.href = url;
+    } else {
+      const win = window.open(url, '_blank', 'noopener,noreferrer');
+      if (!win) {
+        window.location.href = url;
+      }
+    }
+  }
+  return url;
 }
