@@ -238,10 +238,10 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
   };
 
   const handleShareWhatsApp = () => {
-    const phone = bill.customer_phone || '';
-    if (!phone) {
-      alert('Customer does not have a phone number');
-      return;
+    let phone = bill.customer_phone || '';
+    if (!phone || String(phone).trim().length < 5) {
+      phone = window.prompt(`Customer "${bill.customer_name || 'Customer'}" does not have a phone number saved.\nPlease enter 10-digit WhatsApp mobile number:`);
+      if (!phone) return;
     }
 
     let cleanPhone = String(phone).replace(/[^0-9]/g, '').replace(/^0+/, '');
@@ -251,8 +251,14 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
     const phoneFormatted = cleanPhone;
 
     if (!phoneFormatted || phoneFormatted.length < 10) {
-      alert(`Customer phone number (${phone}) is invalid.`);
+      alert(`Customer phone number (${phone}) is invalid. Please enter a valid 10-digit mobile number.`);
       return;
+    }
+
+    // Save phone to customer if it wasn't saved before
+    if (bill.customer_id && (!bill.customer_phone || bill.customer_phone !== cleanPhone.slice(-10))) {
+      api.put(`/customers/${bill.customer_id}`, { phone: cleanPhone.slice(-10) }).catch(e => console.warn('Saved phone update note:', e));
+      bill.customer_phone = cleanPhone.slice(-10);
     }
 
     const hostOrigin = (window.location.origin && !window.location.origin.includes('localhost'))
@@ -261,16 +267,20 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
     const monthParam = (bill.end_date || bill.start_date || bill.billing_month || '').slice(0, 7);
     const statementUrl = `${hostOrigin}/#orders?c=${bill.customer_id}&b=${bill.id}&m=${encodeURIComponent(monthParam)}`;
 
+    const customerObj = {
+      id: bill.customer_id,
+      name: bill.customer_name || 'Valued Customer',
+      flat_no: bill.customer_flat_no || bill.flat_no || '',
+      address: bill.customer_address || '',
+      phone: phoneFormatted,
+      advance_balance: bill.customer_advance_balance !== undefined ? Number(bill.customer_advance_balance) : (remainingAdvance + advanceAdjusted),
+      coupon_balance: bill.customer_coupon_balance !== undefined ? Number(bill.customer_coupon_balance) : 0,
+      billing_type: bill.customer_billing_type || bill.billing_type
+    };
+
     const fullMsg = buildWhatsAppBillingMessage({
-      billingScheme: bill.billing_type || customer?.billing_type,
-      customer: {
-        id: bill.customer_id,
-        name: bill.customer_name,
-        flat_no: bill.customer_flat_no || customer?.flat_no,
-        address: bill.customer_address || customer?.address,
-        advance_balance: customer?.advance_balance !== undefined ? customer.advance_balance : (remainingAdvance + advanceAdjusted),
-        coupon_balance: customer?.coupon_balance || 0
-      },
+      billingScheme: bill.billing_type || bill.customer_billing_type || 'PREPAID',
+      customer: customerObj,
       bill: {
         ...bill,
         gross_amount: grossAmount,
@@ -286,7 +296,12 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
     setWhatsappDirectUrl(whatsappUrl);
 
     // 1. Immediately launch WhatsApp within the direct user tap gesture!
-    openWhatsApp(phoneFormatted, fullMsg);
+    try {
+      openWhatsApp(phoneFormatted, fullMsg);
+    } catch (e) {
+      console.warn('Direct openWhatsApp error, falling back to direct location:', e);
+      window.location.href = whatsappUrl;
+    }
 
     // 2. Desktop helper: copy picture to clipboard in the background so user can Ctrl+V in WhatsApp Web
     const isMobile = typeof navigator !== 'undefined' && (
@@ -295,6 +310,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
     );
 
     if (!isMobile) {
+      setWhatsappModalOpen(true);
       setToastMsg('💬 WhatsApp Web opened! Preparing invoice picture to clipboard...');
       setTimeout(async () => {
         try {
@@ -354,9 +370,10 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                 </span>
               )}
               {whatsappDirectUrl && (
-                <button
-                  type="button"
-                  onClick={handleShareWhatsApp}
+                <a
+                  href={whatsappDirectUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   className="btn btn-sm"
                   style={{
                     background: '#25D366',
@@ -367,12 +384,13 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                     alignItems: 'center',
                     gap: '4px',
                     padding: '4px 8px',
-                    cursor: 'pointer'
+                    cursor: 'pointer',
+                    textDecoration: 'none'
                   }}
                   title="Direct link to open customer chat on WhatsApp"
                 >
                   <MessageCircle size={14} /> Open WhatsApp Chat
-                </button>
+                </a>
               )}
             </div>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -842,8 +860,10 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
               </button>
             )}
             {whatsappDirectUrl && (
-              <button
-                type="button"
+              <a
+                href={whatsappDirectUrl}
+                target="_blank"
+                rel="noopener noreferrer"
                 className="btn btn-sm"
                 style={{
                   background: '#25D366',
@@ -854,12 +874,12 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                   alignItems: 'center',
                   gap: '6px',
                   padding: '6px 14px',
-                  cursor: 'pointer'
+                  cursor: 'pointer',
+                  textDecoration: 'none'
                 }}
-                onClick={handleShareWhatsApp}
               >
                 <MessageCircle size={15} /> Open WhatsApp Chat
-              </button>
+              </a>
             )}
             {copiedBlob && typeof navigator !== 'undefined' && navigator.share && (
               <button

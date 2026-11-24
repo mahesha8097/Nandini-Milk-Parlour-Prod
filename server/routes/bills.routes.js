@@ -16,8 +16,9 @@ router.get('/', requireAdmin, async (req, res) => {
     const agentId = req.agentId || 1;
     let query = `
       SELECT b.*, c.name as customer_name, c.phone as customer_phone,
-             c.address as customer_address, c.customer_category, c.route,
-             c.advance_balance as customer_advance_balance, c.pending_balance as customer_pending_balance
+             c.address as customer_address, c.flat_no as customer_flat_no, c.customer_category, c.route,
+             c.advance_balance as customer_advance_balance, c.pending_balance as customer_pending_balance,
+             c.coupon_balance as customer_coupon_balance, c.billing_type as customer_billing_type
       FROM bills b
       JOIN customers c ON b.customer_id = c.id
       WHERE (b.agent_id = ? OR c.agent_id = ?)
@@ -485,8 +486,9 @@ router.get('/:id', requireAdmin, async (req, res) => {
   try {
     const bill = await db.prepare(`
       SELECT b.*, c.name as customer_name, c.phone as customer_phone,
-             c.address as customer_address, c.customer_category, c.route,
-             c.advance_balance as customer_advance_balance, c.pending_balance as customer_pending_balance
+             c.address as customer_address, c.flat_no as customer_flat_no, c.customer_category, c.route,
+             c.advance_balance as customer_advance_balance, c.pending_balance as customer_pending_balance,
+             c.coupon_balance as customer_coupon_balance, c.billing_type as customer_billing_type
       FROM bills b
       JOIN customers c ON b.customer_id = c.id
       WHERE b.id = ?

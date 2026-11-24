@@ -2555,8 +2555,10 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
               </button>
             )}
             {whatsappDirectUrl && (
-              <button
-                type="button"
+              <a
+                href={whatsappDirectUrl}
+                target="_blank"
+                rel="noopener noreferrer"
                 className="btn btn-sm"
                 style={{
                   background: '#25D366',
@@ -2567,12 +2569,12 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
                   alignItems: 'center',
                   gap: '6px',
                   padding: '6px 14px',
-                  cursor: 'pointer'
+                  cursor: 'pointer',
+                  textDecoration: 'none'
                 }}
-                onClick={handleShareWhatsApp}
               >
                 <MessageCircle size={15} /> Open WhatsApp Chat
-              </button>
+              </a>
             )}
             {copiedBlob && typeof navigator !== 'undefined' && navigator.share && (
               <button
@@ -2904,8 +2906,10 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
             <span>{toastMsg}</span>
           </div>
           {whatsappDirectUrl && (
-            <button
-              type="button"
+            <a
+              href={whatsappDirectUrl}
+              target="_blank"
+              rel="noopener noreferrer"
               className="btn btn-sm"
               style={{
                 background: '#25D366',
@@ -2916,13 +2920,13 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
                 alignItems: 'center',
                 gap: '6px',
                 padding: '6px 12px',
-                cursor: 'pointer'
+                cursor: 'pointer',
+                textDecoration: 'none'
               }}
               title="Direct link to open customer chat on WhatsApp"
-              onClick={handleShareWhatsApp}
             >
               <MessageCircle size={15} /> Open WhatsApp Chat
-            </button>
+            </a>
           )}
         </div>
       )}
