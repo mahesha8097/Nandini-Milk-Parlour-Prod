@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   ArrowLeft, ChevronRight, ChevronDown, Download, Printer, 
   CheckCircle2, Clock, AlertCircle, Calendar, CreditCard, 
@@ -292,7 +292,7 @@ export default function CustomerStatementView() {
   const displayDays = (activeTab === 'upcoming' && upcomingDays.length > 0) ? upcomingDays : historyDays;
 
   // Build Item & Schedule products for Full Monthly Invoice (matching official screenshot)
-  const invoiceItems = useMemo(() => {
+  const invoiceItems = (() => {
     if (bill && bill.items && bill.items.length > 0) {
       return bill.items.map(it => {
         const name = it.product_name || it.product_name_snapshot || it.productName || it.name || 'Milk';
@@ -351,7 +351,7 @@ export default function CustomerStatementView() {
     }
 
     return [];
-  }, [bill, subscriptions, summary, days]);
+  })();
 
   const invoiceNumberStr = bill?.billNumber || `NB-${(bill?.billingMonth || selectedMonth || '202611').replace('-', '')}-${String(customer?.id || '0749').padStart(4, '0')}`;
   const invoiceDateStr = bill?.billDate || (selectedMonth ? `${selectedMonth}-01` : '2026-11-01');
