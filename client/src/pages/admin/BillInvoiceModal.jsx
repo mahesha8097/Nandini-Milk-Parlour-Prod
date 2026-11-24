@@ -237,7 +237,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
     }
   };
 
-  const handleShareWhatsApp = async () => {
+  const handleShareWhatsApp = () => {
     const phone = bill.customer_phone || '';
     if (!phone) {
       alert('Customer does not have a phone number');
@@ -261,7 +261,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
     const monthParam = (bill.end_date || bill.start_date || bill.billing_month || '').slice(0, 7);
     const statementUrl = `${hostOrigin}/#orders?c=${bill.customer_id}&b=${bill.id}&m=${encodeURIComponent(monthParam)}`;
 
-    const baseMsg = buildWhatsAppBillingMessage({
+    const fullMsg = buildWhatsAppBillingMessage({
       billingScheme: bill.billing_type || customer?.billing_type,
       customer: {
         id: bill.customer_id,
@@ -282,219 +282,47 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
       statementUrl
     });
 
-    const initialWhatsappUrl = buildWhatsAppUrl(phoneFormatted, baseMsg);
-    setWhatsappDirectUrl(initialWhatsappUrl);
+    const whatsappUrl = buildWhatsAppUrl(phoneFormatted, fullMsg);
+    setWhatsappDirectUrl(whatsappUrl);
 
-    const isMobile = /Android|iPhone|iPad|iPod|webOS|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) || window.innerWidth < 768;
+    // 1. Immediately launch WhatsApp within the direct user tap gesture!
+    openWhatsApp(phoneFormatted, fullMsg);
 
-    // Desktop: Pre-open clean blank tab synchronously within user click gesture to avoid browser popup blockers
-    let whatsappTab = null;
+    // 2. Desktop helper: copy picture to clipboard in the background so user can Ctrl+V in WhatsApp Web
+    const isMobile = typeof navigator !== 'undefined' && (
+      /Android|iPhone|iPad|iPod|webOS|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
+      (typeof window !== 'undefined' && window.innerWidth < 768)
+    );
+
     if (!isMobile) {
-      try {
-        whatsappTab = window.open('about:blank', '_blank');
-      } catch (e) {
-        console.warn('Pre-open tab note:', e);
-      }
-    }
-
-    const invoiceElement = document.getElementById('printable-invoice-content');
-    if (!invoiceElement) {
-      if (whatsappTab && !whatsappTab.closed) {
-        whatsappTab.location.href = initialWhatsappUrl;
-      } else {
-        openWhatsApp(phoneFormatted, baseMsg);
-      }
-      return;
-    }
-
-    try {
-      setCapturing(true);
-
-      const scrollParent = invoiceElement.closest('.invoice-scroll-container');
-      const prevScrollLeft = scrollParent ? scrollParent.scrollLeft : 0;
-      if (scrollParent) scrollParent.scrollLeft = 0;
-
-      let canvas = null;
-      try {
-        canvas = await html2canvas(invoiceElement, {
-          scale: 2,
-          width: 800,
-          windowWidth: 1200,
-          scrollX: 0,
-          scrollY: 0,
-          useCORS: true,
-          allowTaint: false,
-          backgroundColor: '#ffffff',
-          logging: false,
-          onclone: (clonedDoc) => {
-            const el = clonedDoc.getElementById('printable-invoice-content');
-            if (el) {
-              el.style.width = '800px';
-              el.style.minWidth = '800px';
-              el.style.maxWidth = '800px';
-              el.style.boxSizing = 'border-box';
-              el.style.margin = '0 auto';
-              el.style.transform = 'none';
-            }
-            const sc = clonedDoc.querySelector('.invoice-scroll-container');
-            if (sc) {
-              sc.scrollLeft = 0;
-              sc.style.overflow = 'visible';
-            }
-            const imgs = clonedDoc.querySelectorAll('img');
-            imgs.forEach(img => {
-              img.crossOrigin = 'anonymous';
+      setToastMsg('💬 WhatsApp Web opened! Preparing invoice picture to clipboard...');
+      setTimeout(async () => {
+        try {
+          const invoiceElement = document.getElementById('printable-invoice-content');
+          if (invoiceElement && typeof html2canvas !== 'undefined') {
+            const canvas = await html2canvas(invoiceElement, {
+              scale: 2,
+              width: 800,
+              useCORS: true,
+              allowTaint: false,
+              backgroundColor: '#ffffff',
+              logging: false
             });
-          }
-        });
-      } catch (canvasErr) {
-        console.warn('html2canvas capture note:', canvasErr);
-      }
-
-      if (scrollParent) scrollParent.scrollLeft = prevScrollLeft;
-
-      let blob = null;
-      if (canvas) {
-        try {
-          blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-        } catch (blobErr) {
-          console.warn('toBlob note:', blobErr);
-        }
-      }
-
-      const fileName = `Invoice_${bill.bill_number || 'bill'}.png`;
-      const file = blob ? new File([blob], fileName, { type: 'image/png' }) : null;
-
-      // Upload picture to cloud storage for a direct high-resolution picture link in WhatsApp
-      let cloudImageUrl = null;
-      if (blob) {
-        try {
-          const formData = new FormData();
-          formData.append('invoice', blob, fileName);
-          const uploadRes = await api.upload('/bills/upload-invoice-image', formData);
-          if (uploadRes && uploadRes.fileUrl) {
-            cloudImageUrl = uploadRes.fileUrl.startsWith('http')
-              ? uploadRes.fileUrl
-              : `${hostOrigin}${uploadRes.fileUrl}`;
-          }
-        } catch (uploadErr) {
-          console.warn('Invoice image cloud upload note:', uploadErr);
-        }
-      }
-
-      const fullMsg = buildWhatsAppBillingMessage({
-        billingScheme: bill.billing_type || customer?.billing_type,
-        customer: {
-          id: bill.customer_id,
-          name: bill.customer_name,
-          flat_no: bill.customer_flat_no || customer?.flat_no,
-          address: bill.customer_address || customer?.address,
-          advance_balance: customer?.advance_balance !== undefined ? customer.advance_balance : (remainingAdvance + advanceAdjusted),
-          coupon_balance: customer?.coupon_balance || 0
-        },
-        bill: {
-          ...bill,
-          gross_amount: grossAmount,
-          advance_adjusted: advanceAdjusted,
-          paid_amount: totalReceived,
-          net_payable: netPayable
-        },
-        profile,
-        statementUrl,
-        cloudImageUrl
-      });
-
-      const finalWhatsappUrl = buildWhatsAppUrl(phoneFormatted, fullMsg);
-      setWhatsappDirectUrl(finalWhatsappUrl);
-
-      // 1. Mobile Flow:
-      if (isMobile) {
-        setWhatsappModalOpen(true);
-        if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
-          try {
-            await navigator.share({
-              title: `Invoice ${bill.bill_number}`,
-              text: fullMsg,
-              files: [file]
-            });
-            return;
-          } catch (shareErr) {
-            if (shareErr.name === 'AbortError') {
-              return;
+            const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+            if (blob && navigator.clipboard?.write) {
+              await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+              setCopiedBlob(blob);
+              setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
+              setTimeout(() => setToastMsg(''), 8000);
             }
-            console.log('Native share fallback note:', shareErr);
-          }
-        }
-        window.location.href = finalWhatsappUrl;
-        return;
-      }
-
-      // 2. Desktop Flow:
-      let clipboardCopied = false;
-      if (blob) {
-        setCopiedBlob(blob);
-        try {
-          if (navigator.clipboard && navigator.clipboard.write) {
-            await navigator.clipboard.write([
-              new ClipboardItem({ 'image/png': blob })
-            ]);
-            clipboardCopied = true;
-          }
-        } catch (clipErr) {
-          console.log('Clipboard copy note:', clipErr);
-        }
-      }
-
-      // Redirect pre-opened WhatsApp window
-      let tabOpened = false;
-      if (whatsappTab && !whatsappTab.closed) {
-        try {
-          whatsappTab.location.href = finalWhatsappUrl;
-          whatsappTab.focus();
-          tabOpened = true;
-        } catch (e) {
-          console.warn('Redirect tab failed:', e);
-        }
-      }
-
-      if (!tabOpened) {
-        try {
-          const directWin = window.open(finalWhatsappUrl, '_blank', 'noopener,noreferrer');
-          if (directWin && !directWin.closed) {
-            tabOpened = true;
           }
         } catch (e) {
-          console.warn('Direct window.open failed:', e);
+          console.warn('Clipboard copy note:', e);
         }
-      }
-
-      if (!tabOpened) {
-        window.location.href = finalWhatsappUrl;
-      }
-
-      // Show Desktop WhatsApp guidance modal & toast
-      setWhatsappModalOpen(true);
-      setToastMsg(
-        clipboardCopied
-          ? '📸 Invoice picture copied to clipboard & WhatsApp opened! Press Ctrl + V in chat to paste the picture.'
-          : '💬 Opening WhatsApp customer chat with invoice link & details.'
-      );
-      setTimeout(() => setToastMsg(''), 10000);
-    } catch (err) {
-      console.error('Invoice capture error:', err);
-      const fallbackUrl = buildWhatsAppUrl(phoneFormatted, baseMsg);
-      setWhatsappDirectUrl(fallbackUrl);
-      setWhatsappModalOpen(true);
-
-      if (whatsappTab && !whatsappTab.closed) {
-        whatsappTab.location.href = fallbackUrl;
-      } else {
-        openWhatsApp(phoneFormatted, baseMsg);
-      }
-      setToastMsg('Opening WhatsApp customer chat with invoice details.');
-      setTimeout(() => setToastMsg(''), 6000);
-    } finally {
-      setCapturing(false);
+      }, 100);
+    } else {
+      setToastMsg('💬 Opening WhatsApp customer chat with invoice details...');
+      setTimeout(() => setToastMsg(''), 4000);
     }
   };
 
@@ -526,10 +354,9 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                 </span>
               )}
               {whatsappDirectUrl && (
-                <a
-                  href={whatsappDirectUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <button
+                  type="button"
+                  onClick={handleShareWhatsApp}
                   className="btn btn-sm"
                   style={{
                     background: '#25D366',
@@ -540,12 +367,12 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                     alignItems: 'center',
                     gap: '4px',
                     padding: '4px 8px',
-                    textDecoration: 'none'
+                    cursor: 'pointer'
                   }}
                   title="Direct link to open customer chat on WhatsApp"
                 >
                   <MessageCircle size={14} /> Open WhatsApp Chat
-                </a>
+                </button>
               )}
             </div>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
@@ -580,12 +407,10 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
               <button
                 onClick={handleShareWhatsApp}
                 className="btn btn-success btn-sm"
-                disabled={capturing}
                 style={{ background: '#25D366', color: 'white', borderColor: '#22c55e', fontWeight: '700' }}
-                title="Send invoice picture and details to customer WhatsApp"
+                title="Send invoice details and link directly to customer WhatsApp"
               >
-                <MessageCircle size={15} />
-                {capturing ? 'Preparing Picture...' : 'Send on WhatsApp'}
+                <MessageCircle size={15} /> Send on WhatsApp
               </button>
               <button onClick={handlePrint} className="btn btn-primary btn-sm" disabled={capturing}>
                 <Printer size={15} /> Print (1 Sheet)
@@ -1017,10 +842,8 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
               </button>
             )}
             {whatsappDirectUrl && (
-              <a
-                href={whatsappDirectUrl}
-                target="_blank"
-                rel="noopener noreferrer"
+              <button
+                type="button"
                 className="btn btn-sm"
                 style={{
                   background: '#25D366',
@@ -1031,11 +854,12 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                   alignItems: 'center',
                   gap: '6px',
                   padding: '6px 14px',
-                  textDecoration: 'none'
+                  cursor: 'pointer'
                 }}
+                onClick={handleShareWhatsApp}
               >
                 <MessageCircle size={15} /> Open WhatsApp Chat
-              </a>
+              </button>
             )}
             {copiedBlob && typeof navigator !== 'undefined' && navigator.share && (
               <button

@@ -286,8 +286,11 @@ export function openWhatsApp(phone, message) {
 
   if (typeof window !== 'undefined') {
     if (isMobile) {
+      // Direct navigation within the active user click gesture ensures Android & iOS
+      // immediately launch the native WhatsApp application via Universal Links
       window.location.href = url;
     } else {
+      // On desktop, open WhatsApp Web in a new tab
       const win = window.open(url, '_blank', 'noopener,noreferrer');
       if (!win) {
         window.location.href = url;
