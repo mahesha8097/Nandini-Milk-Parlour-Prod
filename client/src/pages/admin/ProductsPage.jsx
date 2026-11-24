@@ -206,9 +206,11 @@ export default function ProductsPage({ initialOpenAdd = false }) {
       setFormData((prev) => ({ ...prev, variant_label: '1 Litre', unit_volume_litres: 1.0 }));
       setCustomVariant('');
     } else if (val === 'Others') {
-      setFormData((prev) => ({ ...prev, variant_label: customVariant }));
+      const vol = /(?:\b1\s*(?:l|ltr|litre)\b|1000\s*ml|1ltr|1000ml|1kg|1000g)/i.test(customVariant) ? 1.0 : (/(?:500\s*ml|0\.5\s*l|500g)/i.test(customVariant) ? 0.5 : (formData.unit_volume_litres || 0));
+      setFormData((prev) => ({ ...prev, variant_label: customVariant, unit_volume_litres: vol }));
     } else {
-      setFormData((prev) => ({ ...prev, variant_label: val }));
+      const vol = /(?:\b1\s*(?:l|ltr|litre)\b|1000\s*ml|1ltr|1000ml|1kg|1000g)/i.test(val) ? 1.0 : (/(?:500\s*ml|0\.5\s*l|500g)/i.test(val) ? 0.5 : (formData.unit_volume_litres || 0));
+      setFormData((prev) => ({ ...prev, variant_label: val, unit_volume_litres: vol }));
       setCustomVariant('');
     }
   };
@@ -275,6 +277,18 @@ export default function ProductsPage({ initialOpenAdd = false }) {
     }
 
     let volInLitres = parseFloat(formData.unit_volume_litres) || 0;
+    const combinedText = `${formData.name} ${finalVariant}`.toLowerCase();
+    if (volInLitres <= 0 || (volInLitres === 0.5 && /(?:\b1\s*(?:l|ltr|litre|litres|kg)\b|\b1000\s*(?:ml|g|gm)\b|\b1\.0\s*(?:l|ltr|litre|kg)\b|1ltr|1litre|1000ml|1000g|1000gm|\b1000\b)/i.test(combinedText) && !/(?:100\s*ml|130\s*ml|140\s*ml|150\s*ml|160\s*ml|180\s*ml)/i.test(combinedText))) {
+      if (/(?:\b2\s*(?:l|ltr|litre)\b|2000\s*ml|2\.0\s*l)/i.test(combinedText)) {
+        volInLitres = 2.0;
+      } else if (/(?:\b1\.5\s*(?:l|ltr|litre)\b|1500\s*ml)/i.test(combinedText)) {
+        volInLitres = 1.5;
+      } else if (/(?:\b1\s*(?:l|ltr|litre|litres|kg)\b|\b1000\s*(?:ml|g|gm)\b|\b1\.0\s*(?:l|ltr|litre|kg)\b|1ltr|1litre|1000ml|1000g|1000gm|\b1000\b)/i.test(combinedText)) {
+        volInLitres = 1.0;
+      } else if (/(?:\b500\s*(?:ml|g|gm)\b|\b0\.5\s*(?:l|ltr|litre)\b|500ml|500g|half\s*litre)/i.test(combinedText)) {
+        volInLitres = 0.5;
+      }
+    }
     if (volInLitres > 10) {
       volInLitres = parseFloat((volInLitres / 1000).toFixed(3));
     }

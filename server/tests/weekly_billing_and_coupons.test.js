@@ -146,6 +146,52 @@ async function runWeeklyAndCouponTests() {
   // Revert 1L delivery back to 30
   await revertCouponsForDelivery(del1L.lastInsertRowid);
 
+  // 3c. Simulate 1 Litre milk delivery where snapshot volume was defaulted to 0.5 but name/variant specifies 1ltr/1000ml
+  const del1LDefaulted = await db.prepare(`
+    INSERT INTO deliveries (
+      customer_id, delivery_date, product_id, product_name_snapshot,
+      category_snapshot, variant_snapshot, unit_volume_litres_snapshot,
+      quantity, unit_price_snapshot, total_product_amount,
+      delivery_charge_snapshot, total_amount, status, agent_id,
+      created_at, updated_at
+    ) VALUES (
+      ?, '2026-10-06', ?, 'Nandini Toned Milk 1ltr',
+      'Milk', '1000 ML[83]', 0.5,
+      1, 46.00, 46.00,
+      3.00, 49.00, 'DELIVERED', 1,
+      datetime('now'), datetime('now')
+    )
+  `).run(customerId, testProd.id);
+
+  const deduct1LDefaultedRes = await syncCouponsForDelivery(del1LDefaulted.lastInsertRowid);
+  assert.strictEqual(deduct1LDefaultedRes.deducted, 2, '1 packet of 1 Litre milk with 0.5 snapshot MUST still deduct exactly 2 coupons');
+  assert.strictEqual(deduct1LDefaultedRes.balanceAfter, 28, '30 - 2 = 28 coupons remaining');
+  console.log('[TEST 4c] 1 packet of 1L milk with defaulted 0.5 snapshot successfully deducted 2 coupons (30 -> 28) ✓');
+  await revertCouponsForDelivery(del1LDefaulted.lastInsertRowid);
+
+  // 3d. Simulate 2 packets of 1 Litre milk (2 packets * 2 coupons = 4 coupons deducted!)
+  const del2x1L = await db.prepare(`
+    INSERT INTO deliveries (
+      customer_id, delivery_date, product_id, product_name_snapshot,
+      category_snapshot, variant_snapshot, unit_volume_litres_snapshot,
+      quantity, unit_price_snapshot, total_product_amount,
+      delivery_charge_snapshot, total_amount, status, agent_id,
+      created_at, updated_at
+    ) VALUES (
+      ?, '2026-10-07', ?, 'Nandini Shubham Milk 1 Litre',
+      'Milk', '1 Litre', 1.0,
+      2, 52.00, 104.00,
+      6.00, 110.00, 'DELIVERED', 1,
+      datetime('now'), datetime('now')
+    )
+  `).run(customerId, testProd.id);
+
+  const deduct2x1LRes = await syncCouponsForDelivery(del2x1L.lastInsertRowid);
+  assert.strictEqual(deduct2x1LRes.deducted, 4, '2 packets of 1 Litre milk MUST deduct exactly 4 coupons');
+  assert.strictEqual(deduct2x1LRes.balanceAfter, 26, '30 - 4 = 26 coupons remaining');
+  console.log('[TEST 4d] 2 packets of 1 Litre milk successfully deducted 4 coupons (30 -> 26) ✓');
+  await revertCouponsForDelivery(del2x1L.lastInsertRowid);
+
   // 4. Add a new coupon book (Top-up)
   const book2 = await issueCouponBook({
     customerId,
@@ -615,14 +661,121 @@ async function runWeeklyAndCouponTests() {
 
   console.log('[TEST 15] Leftover Physical Coupons (Pre-App, ₹0 Price, No Payment Receipt, Normal Delivery Deduction 15 -> 13) verified! ✓');
 
+  // -------------------------------------------------------------
+  // [TEST 16] 1L Milk Packet (2 Coupons) vs 500ml Milk Packet (1 Coupon) Deduction Rule
+  // -------------------------------------------------------------
+  const ruleCustInsert = await db.prepare(`
+    INSERT INTO customers (
+      name, phone, address, customer_category, billing_type,
+      advance_balance, pending_balance, coupon_balance, agent_id,
+      created_at, updated_at
+    ) VALUES (
+      'Coupon 1L vs 500ml Test Customer', '9888800016', 'Test Apartment 101', 'HOUSE', 'COUPON',
+      0, 0, 0, 1,
+      datetime('now'), datetime('now')
+    )
+  `).run();
+  const ruleCustId = ruleCustInsert.lastInsertRowid;
+
+  // Issue a 20-coupon milk book (associated with 500ml milk)
+  const ruleBook = await issueCouponBook({
+    customerId: ruleCustId,
+    productId: prodA.id,
+    bookNumber: 'BK-RULE-20',
+    totalCoupons: 20,
+    pricePaid: 500,
+    paymentMethod: 'CASH'
+  });
+
+  const ruleCustInit = await db.prepare('SELECT coupon_balance FROM customers WHERE id = ?').get(ruleCustId);
+  assert.strictEqual(ruleCustInit.coupon_balance, 20, 'Initial balance should be 20 coupons');
+
+  // 1. Deliver 1 packet of 1 Litre milk (MUST deduct strictly 2 coupons!)
+  const del1LRule = await db.prepare(`
+    INSERT INTO deliveries (
+      customer_id, product_id, quantity, status, delivery_date,
+      unit_price_snapshot, delivery_charge_snapshot, total_product_amount, total_amount,
+      category_snapshot, product_name_snapshot, variant_snapshot, unit_volume_litres_snapshot, agent_id,
+      created_at, updated_at
+    ) VALUES (
+      ?, ?, 1, 'DELIVERED', '2026-11-01',
+      46.0, 3.0, 46.0, 49.0,
+      'Milk', 'Nandini Toned Milk 1L', '1 Litre', 1.0, 1,
+      datetime('now'), datetime('now')
+    )
+  `).run(ruleCustId, prodB.id);
+
+  const res1L = await syncCouponsForDelivery(del1LRule.lastInsertRowid);
+  assert.strictEqual(res1L.deducted, 2, '1 packet of 1L milk MUST deduct exactly 2 coupons');
+  assert.strictEqual(res1L.balanceAfter, 18, '20 - 2 = 18 coupons remaining');
+
+  // 2. Deliver 1 packet of half litre (500ml) milk (MUST deduct strictly 1 coupon!)
+  const del500mlRule = await db.prepare(`
+    INSERT INTO deliveries (
+      customer_id, product_id, quantity, status, delivery_date,
+      unit_price_snapshot, delivery_charge_snapshot, total_product_amount, total_amount,
+      category_snapshot, product_name_snapshot, variant_snapshot, unit_volume_litres_snapshot, agent_id,
+      created_at, updated_at
+    ) VALUES (
+      ?, ?, 1, 'DELIVERED', '2026-11-02',
+      24.0, 1.5, 24.0, 25.5,
+      'Milk', 'Nandini Toned Milk 500ml', '500 ml', 0.5, 1,
+      datetime('now'), datetime('now')
+    )
+  `).run(ruleCustId, prodA.id);
+
+  const res500ml = await syncCouponsForDelivery(del500mlRule.lastInsertRowid);
+  assert.strictEqual(res500ml.deducted, 1, '1 packet of 500ml milk MUST deduct exactly 1 coupon');
+  assert.strictEqual(res500ml.balanceAfter, 17, '18 - 1 = 17 coupons remaining');
+
+  // 3. Deliver 2 packets of 1 Litre milk (2 packets * 2 coupons = 4 coupons!)
+  const del2x1LRule = await db.prepare(`
+    INSERT INTO deliveries (
+      customer_id, product_id, quantity, status, delivery_date,
+      unit_price_snapshot, delivery_charge_snapshot, total_product_amount, total_amount,
+      category_snapshot, product_name_snapshot, variant_snapshot, unit_volume_litres_snapshot, agent_id,
+      created_at, updated_at
+    ) VALUES (
+      ?, ?, 2, 'DELIVERED', '2026-11-03',
+      46.0, 6.0, 92.0, 98.0,
+      'Milk', 'Nandini Shubham 1000 ML[83]', '1000 ML[83]', 0.5, 1,
+      datetime('now'), datetime('now')
+    )
+  `).run(ruleCustId, prodB.id);
+
+  const res2x1L = await syncCouponsForDelivery(del2x1LRule.lastInsertRowid);
+  assert.strictEqual(res2x1L.deducted, 4, '2 packets of 1L milk MUST deduct exactly 4 coupons');
+  assert.strictEqual(res2x1L.balanceAfter, 13, '17 - 4 = 13 coupons remaining');
+
+  // 4. Deliver non-coupon product (Curd) - MUST NEVER deduct coupons!
+  const delCurdRule = await db.prepare(`
+    INSERT INTO deliveries (
+      customer_id, product_id, quantity, status, delivery_date,
+      unit_price_snapshot, delivery_charge_snapshot, total_product_amount, total_amount,
+      category_snapshot, product_name_snapshot, variant_snapshot, unit_volume_litres_snapshot, agent_id,
+      created_at, updated_at
+    ) VALUES (
+      ?, ?, 2, 'DELIVERED', '2026-11-04',
+      35.0, 0.0, 70.0, 70.0,
+      'Curd', 'Special Curd 500g', '500 g', 0.5, 1,
+      datetime('now'), datetime('now')
+    )
+  `).run(ruleCustId, curdProdId);
+
+  const resCurd = await syncCouponsForDelivery(delCurdRule.lastInsertRowid);
+  assert.strictEqual(resCurd.deducted, 0, 'Non-coupon product (Curd) MUST deduct 0 coupons');
+  assert.strictEqual(resCurd.balanceAfter, 13, 'Balance MUST strictly remain 13 coupons');
+
+  console.log('[TEST 16] 1L Milk (2 coupons) vs 500ml Milk (1 coupon) & Multiples deduction rules fully verified! ✓');
+
   // Clean test data
-  await db.prepare('DELETE FROM bills WHERE customer_id IN (?, ?, ?, ?)').run(customerId, weeklyCustId, multiCustId, leftoverCustId);
-  await db.prepare('DELETE FROM coupon_transactions WHERE customer_id IN (?, ?, ?)').run(customerId, multiCustId, leftoverCustId);
-  await db.prepare('DELETE FROM coupon_books WHERE customer_id IN (?, ?, ?)').run(customerId, multiCustId, leftoverCustId);
-  await db.prepare('DELETE FROM deliveries WHERE customer_id IN (?, ?, ?, ?)').run(customerId, weeklyCustId, multiCustId, leftoverCustId);
-  await db.prepare('DELETE FROM payments WHERE customer_id IN (?, ?, ?, ?)').run(customerId, weeklyCustId, multiCustId, leftoverCustId);
-  await db.prepare('DELETE FROM customer_ledger WHERE customer_id IN (?, ?, ?, ?)').run(customerId, weeklyCustId, multiCustId, leftoverCustId);
-  await db.prepare('DELETE FROM customers WHERE id IN (?, ?, ?, ?)').run(customerId, weeklyCustId, multiCustId, leftoverCustId);
+  await db.prepare('DELETE FROM bills WHERE customer_id IN (?, ?, ?, ?, ?)').run(customerId, weeklyCustId, multiCustId, leftoverCustId, ruleCustId);
+  await db.prepare('DELETE FROM coupon_transactions WHERE customer_id IN (?, ?, ?, ?)').run(customerId, multiCustId, leftoverCustId, ruleCustId);
+  await db.prepare('DELETE FROM coupon_books WHERE customer_id IN (?, ?, ?, ?)').run(customerId, multiCustId, leftoverCustId, ruleCustId);
+  await db.prepare('DELETE FROM deliveries WHERE customer_id IN (?, ?, ?, ?, ?)').run(customerId, weeklyCustId, multiCustId, leftoverCustId, ruleCustId);
+  await db.prepare('DELETE FROM payments WHERE customer_id IN (?, ?, ?, ?, ?)').run(customerId, weeklyCustId, multiCustId, leftoverCustId, ruleCustId);
+  await db.prepare('DELETE FROM customer_ledger WHERE customer_id IN (?, ?, ?, ?, ?)').run(customerId, weeklyCustId, multiCustId, leftoverCustId, ruleCustId);
+  await db.prepare('DELETE FROM customers WHERE id IN (?, ?, ?, ?, ?)').run(customerId, weeklyCustId, multiCustId, leftoverCustId, ruleCustId);
   await db.prepare('DELETE FROM products WHERE id = ?').run(curdProdId);
 
   console.log('\n================================================================');

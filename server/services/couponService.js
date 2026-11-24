@@ -41,12 +41,7 @@ function getStandardDeliveryChargePerUnit(product, customerCategory = 'HOUSE') {
   // Coupon System Delivery Rule:
   // Coupon books represent bulk volume in litres.
   // Delivery charge uses the ₹3.00/Litre rate: vol × ₹3.00
-  let vol = product.unit_volume_litres;
-  if (!vol || vol <= 0) {
-    if (product.variant_label && product.variant_label.toLowerCase().includes('500')) vol = 0.5;
-    else if (product.variant_label && product.variant_label.toLowerCase().includes('1')) vol = 1.0;
-    else vol = 0.5;
-  }
+  let vol = getDeliveryUnitVolumeLitres(null, product);
 
   return parseFloat((vol * 3.0).toFixed(2));
 }
@@ -221,56 +216,96 @@ async function issueCouponBook({
   };
 }
 
+function parseVolumeFromText(text) {
+  if (!text) return null;
+  const t = text.toLowerCase();
+
+  // Check 2 Litre first (so "2L" is not confused with "1L")
+  if (/(?:\b2\s*(?:l|ltr|litre|litres|liter|liters|kg)\b|\b2000\s*(?:ml|g|gm)\b|\b2\.0\s*(?:l|ltr|litre|kg)\b)/i.test(t)) {
+    return 2.0;
+  }
+
+  // Check 1.5 Litre (so "1.5L" is not confused with "1L")
+  if (/(?:\b1\.5\s*(?:l|ltr|litre|litres|liter|liters|kg)\b|\b1500\s*(?:ml|g|gm)\b)/i.test(t)) {
+    return 1.5;
+  }
+
+  // Check 1 Litre / 1000ml / 1kg / 1000g / 1ltr / 1000 ML / 1000ML
+  if (
+    /(?:\b1\s*(?:l|ltr|litre|litres|liter|liters|kg)\b|\b1000\s*(?:ml|g|gm)\b|\b1\.0\s*(?:l|ltr|litre|kg)\b|1ltr|1litre|1000ml|1000g|1000gm|\b1000\b)/i.test(t) &&
+    !/(?:100\s*ml|130\s*ml|140\s*ml|150\s*ml|160\s*ml|180\s*ml)/i.test(t)
+  ) {
+    return 1.0;
+  }
+
+  // Check 500ml / 0.5L / Half Litre
+  if (/(?:\b500\s*(?:ml|g|gm)\b|\b0\.5\s*(?:l|ltr|litre|kg)\b|half\s*(?:litre|ltr|l)|500ml|500g|500gm)/i.test(t)) {
+    return 0.5;
+  }
+
+  // Check 250ml / 0.25L / Quarter Litre
+  if (/(?:\b250\s*(?:ml|g|gm)\b|\b0\.25\s*(?:l|ltr|litre|kg)\b|250ml|250g)/i.test(t)) {
+    return 0.25;
+  }
+
+  // Check 200ml / 0.2L
+  if (/(?:\b200\s*(?:ml|g|gm)\b|\b0\.2\s*(?:l|ltr|litre|kg)\b|200ml|200g)/i.test(t)) {
+    return 0.2;
+  }
+
+  return null;
+}
+
+/**
+ * Resolves the unit volume in Litres for a delivery or product.
+ * Textual representations of volume (e.g. "1 Litre", "1000 ML[83]", "1ltr", "1000ml", "1 kg")
+ * take precedence over potentially outdated or defaulted numeric snapshots.
+ */
+function getDeliveryUnitVolumeLitres(delivery, product = null) {
+  // 1. Text override from delivery record snapshot (actual item delivered)
+  const deliveryText = [delivery?.variant_snapshot, delivery?.product_name_snapshot].filter(Boolean).join(' ');
+  const deliveryVol = parseVolumeFromText(deliveryText);
+  if (deliveryVol !== null) return deliveryVol;
+
+  // 2. Text override from product master
+  const productText = [product?.variant_label, product?.name].filter(Boolean).join(' ');
+  const productVol = parseVolumeFromText(productText);
+  if (productVol !== null) return productVol;
+
+  // 3. Numeric snapshot from delivery
+  if (delivery?.unit_volume_litres_snapshot !== undefined && delivery?.unit_volume_litres_snapshot !== null) {
+    const parsed = parseFloat(delivery.unit_volume_litres_snapshot);
+    if (!isNaN(parsed) && parsed > 0) {
+      return parsed > 10 ? parseFloat((parsed / 1000).toFixed(3)) : parsed;
+    }
+  }
+
+  // 4. Numeric volume from product master
+  if (product?.unit_volume_litres !== undefined && product?.unit_volume_litres !== null) {
+    const parsed = parseFloat(product.unit_volume_litres);
+    if (!isNaN(parsed) && parsed > 0) {
+      return parsed > 10 ? parseFloat((parsed / 1000).toFixed(3)) : parsed;
+    }
+  }
+
+  // Standard Nandini milk default is 500 ml (0.5 L)
+  return 0.5;
+}
+
 /**
  * Calculates the required coupon count for a milk delivery.
  * Base unit: 1 standard coupon = 500 ml (0.5 Litre) milk packet.
  * - 500 ml packet (0.5L) = 1 coupon per packet
  * - 1 Litre packet (1.0L) = 2 coupons per packet (1.0 / 0.5 = 2 coupons)
+ * - 1.5 Litre packet (1.5L) = 3 coupons per packet
  * - 2 Litre packet (2.0L) = 4 coupons per packet
- * Formula: packets * (unit_volume_litres / 0.5)
+ * Formula: packets * Math.max(1, Math.round(vol / 0.5))
  */
 function calculateCouponsForDelivery(delivery, product = null) {
   const qty = Math.max(0, parseInt(delivery.quantity, 10) || 0);
   if (qty <= 0) return 0;
 
-  let vol = null;
-
-  // 1. Check unit_volume_litres_snapshot on delivery record
-  if (delivery.unit_volume_litres_snapshot !== undefined && delivery.unit_volume_litres_snapshot !== null) {
-    const parsed = parseFloat(delivery.unit_volume_litres_snapshot);
-    if (!isNaN(parsed) && parsed > 0) vol = parsed;
-  }
-
-  // 2. Check product table unit_volume_litres
-  if ((!vol || isNaN(vol)) && product && product.unit_volume_litres !== undefined && product.unit_volume_litres !== null) {
-    const parsed = parseFloat(product.unit_volume_litres);
-    if (!isNaN(parsed) && parsed > 0) vol = parsed;
-  }
-
-  // 3. Fallback: Parse from variant label or product name string
-  if (!vol || isNaN(vol)) {
-    const text = `${delivery.variant_snapshot || ''} ${product?.variant_label || ''} ${delivery.product_name_snapshot || ''} ${product?.name || ''}`.toLowerCase();
-    if (/\b(?:1\s*l|1\s*ltr|1\s*litre|1000\s*ml|1\.0\s*l)\b/.test(text)) {
-      vol = 1.0;
-    } else if (/\b(?:2\s*l|2\s*ltr|2\s*litre|2000\s*ml|2\.0\s*l)\b/.test(text)) {
-      vol = 2.0;
-    } else if (/\b(?:500\s*ml|0\.5\s*l|half\s*litre)\b/.test(text)) {
-      vol = 0.5;
-    } else if (/\b(?:250\s*ml|0\.25\s*l)\b/.test(text)) {
-      vol = 0.25;
-    } else if (/\b(?:200\s*ml|0\.2\s*l)\b/.test(text)) {
-      vol = 0.2;
-    }
-  }
-
-  // Standard Nandini milk default is 500 ml (0.5 L)
-  if (!vol || isNaN(vol) || vol <= 0) {
-    vol = 0.5;
-  }
-
-  // Base coupon unit is 500ml (0.5 Litre)
-  // 0.5L -> 1 coupon
-  // 1.0L -> 2 coupons
+  const vol = getDeliveryUnitVolumeLitres(delivery, product);
   const couponsPerPacket = Math.max(1, Math.round(vol / 0.5));
   return qty * couponsPerPacket;
 }
@@ -366,16 +401,33 @@ async function syncCouponsForDelivery(deliveryId, options = {}) {
 
     if (prodId) {
       activeBooks = await db.prepare(`
-        SELECT * FROM coupon_books
-        WHERE customer_id = ? AND status = 'ACTIVE' AND remaining_coupons > 0
-          AND (product_id = ? OR product_id IS NULL)
-        ORDER BY (CASE WHEN product_id = ? THEN 0 ELSE 1 END), issue_date ASC, id ASC
-      `).all(customer.id, prodId, prodId);
+        SELECT cb.*, p.category as prod_category, p.name as prod_name
+        FROM coupon_books cb
+        LEFT JOIN products p ON cb.product_id = p.id
+        WHERE cb.customer_id = ? AND cb.status = 'ACTIVE' AND cb.remaining_coupons > 0
+          AND (
+            cb.product_id = ?
+            OR cb.product_id IS NULL
+            OR (
+              NOT EXISTS (
+                SELECT 1 FROM coupon_books cb2 
+                WHERE cb2.customer_id = cb.customer_id 
+                  AND cb2.status = 'ACTIVE' 
+                  AND cb2.remaining_coupons > 0 
+                  AND (cb2.product_id = ? OR cb2.product_id IS NULL)
+              )
+              AND (p.category IN ('Milk', 'MILK') OR p.is_coupon_eligible = 1)
+            )
+          )
+        ORDER BY (CASE WHEN cb.product_id = ? THEN 0 WHEN cb.product_id IS NULL THEN 1 ELSE 2 END), cb.issue_date ASC, cb.id ASC
+      `).all(customer.id, prodId, prodId, prodId);
     } else {
       activeBooks = await db.prepare(`
-        SELECT * FROM coupon_books
-        WHERE customer_id = ? AND status = 'ACTIVE' AND remaining_coupons > 0
-        ORDER BY (CASE WHEN product_id IS NULL THEN 0 ELSE 1 END), issue_date ASC, id ASC
+        SELECT cb.*, p.category as prod_category, p.name as prod_name
+        FROM coupon_books cb
+        LEFT JOIN products p ON cb.product_id = p.id
+        WHERE cb.customer_id = ? AND cb.status = 'ACTIVE' AND cb.remaining_coupons > 0
+        ORDER BY (CASE WHEN cb.product_id IS NULL THEN 0 ELSE 1 END), cb.issue_date ASC, cb.id ASC
       `).all(customer.id);
     }
 
@@ -560,7 +612,7 @@ async function recoverCustomerUnrecoveredDeliveries(customerId) {
 
   // Find only deliveries for this customer that have unrecovered / missing coupon deductions
   const deliveries = await db.prepare(`
-    SELECT d.id, d.delivery_date, d.product_id, d.product_name_snapshot, d.quantity, d.status
+    SELECT d.id, d.delivery_date, d.product_id, d.product_name_snapshot, d.category_snapshot, d.variant_snapshot, d.unit_volume_litres_snapshot, d.quantity, d.status
     FROM deliveries d
     WHERE d.customer_id = ? AND d.status = 'DELIVERED'
       AND NOT EXISTS (
@@ -1013,6 +1065,7 @@ module.exports = {
   deductCouponsForDelivery,
   revertCouponsForDelivery,
   syncCouponsForDelivery,
+  getDeliveryUnitVolumeLitres,
   calculateCouponsForDelivery,
   reconcileAllCustomerCoupons,
   recoverCustomerUnrecoveredDeliveries,

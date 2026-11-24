@@ -18,7 +18,8 @@ const {
 const {
   deductCouponsForDelivery,
   revertCouponsForDelivery,
-  syncCouponsForDelivery
+  syncCouponsForDelivery,
+  getDeliveryUnitVolumeLitres
 } = require('../services/couponService');
 
 /**
@@ -221,7 +222,7 @@ async function syncDeliveriesForDate(dateStr, deliveryBoyId = null, agentId = nu
         productName: resolvedProductName,
         category: activeProduct.category,
         variantLabel: activeProduct.variant_label,
-        unitVolumeLitres: activeProduct.unit_volume_litres,
+        unitVolumeLitres: activeProduct.unit_volume_litres || getDeliveryUnitVolumeLitres({ product_name_snapshot: resolvedProductName, variant_snapshot: activeProduct.variant_label }, activeProduct),
         quantity: effQty,
         normalQuantity: s.quantity,
         sellingPrice: activeProduct.selling_price,
@@ -1383,7 +1384,7 @@ router.post('/temporary-change', verifyToken, async (req, res) => {
           targetProduct.name,
           targetProduct.category,
           targetProduct.variant_label,
-          targetProduct.unit_volume_litres || 0,
+          targetProduct.unit_volume_litres || getDeliveryUnitVolumeLitres(null, targetProduct),
           qty === 0 ? normalQuantity : qty,
           targetProduct.selling_price,
           qty === 0 ? 'SKIPPED' : 'PENDING',
@@ -1410,7 +1411,7 @@ router.post('/temporary-change', verifyToken, async (req, res) => {
       );
     } else {
       // Insert new delivery row if not present
-      await db.prepare(`
+      const insertRes = await db.prepare(`
         INSERT INTO deliveries (
           customer_id, delivery_boy_id, delivery_date, product_id,
           product_name_snapshot, category_snapshot, variant_snapshot,
@@ -1427,11 +1428,12 @@ router.post('/temporary-change', verifyToken, async (req, res) => {
       `).run(
         customer.id, customer.delivery_boy_id || null, targetDate, targetProduct.id,
         targetProduct.name, targetProduct.category, targetProduct.variant_label,
-        targetProduct.unit_volume_litres || 0, qty === 0 ? normalQuantity : qty, targetProduct.selling_price,
+        targetProduct.unit_volume_litres || getDeliveryUnitVolumeLitres(null, targetProduct), qty === 0 ? normalQuantity : qty, targetProduct.selling_price,
         qty === 0 ? 'SKIPPED' : 'PENDING',
         reasonText || (qty === 0 ? 'Temporary Skip: Customer requested skip today' : ''),
         customer.agent_id || req.agentId || 1
       );
+      targetDel = { id: insertRes.lastInsertRowid };
     }
 
     // 3. Recalculate delivery charges & totals for all deliveries of this customer on targetDate
@@ -1873,6 +1875,12 @@ router.post('/adhoc', verifyToken, async (req, res) => {
     }
 
     const created = await db.prepare('SELECT * FROM deliveries WHERE id = ?').get(deliveryId);
+    try {
+      const { syncCouponsForDelivery } = require('../services/couponService');
+      await syncCouponsForDelivery(deliveryId);
+    } catch (cpnErr) {
+      console.warn('Coupon sync on ad-hoc delivery warning:', cpnErr.message);
+    }
     res.status(201).json(created);
   } catch (err) {
     console.error('Adhoc delivery error:', err);

@@ -156,6 +156,18 @@ router.post('/', requireAdmin, async (req, res) => {
     }
 
     let vol = parseFloat(unit_volume_litres || 0);
+    const combinedText = `${name} ${variant_label}`.toLowerCase();
+    if (vol <= 0 || (vol === 0.5 && /(?:\b1\s*(?:l|ltr|litre|litres|kg)\b|\b1000\s*(?:ml|g|gm)\b|\b1\.0\s*(?:l|ltr|litre|kg)\b|1ltr|1litre|1000ml|1000g|1000gm|\b1000\b)/i.test(combinedText) && !/(?:100\s*ml|130\s*ml|140\s*ml|150\s*ml|160\s*ml|180\s*ml)/i.test(combinedText))) {
+      if (/(?:\b2\s*(?:l|ltr|litre)\b|2000\s*ml|2\.0\s*l)/i.test(combinedText)) {
+        vol = 2.0;
+      } else if (/(?:\b1\.5\s*(?:l|ltr|litre)\b|1500\s*ml)/i.test(combinedText)) {
+        vol = 1.5;
+      } else if (/(?:\b1\s*(?:l|ltr|litre|litres|kg)\b|\b1000\s*(?:ml|g|gm)\b|\b1\.0\s*(?:l|ltr|litre|kg)\b|1ltr|1litre|1000ml|1000g|1000gm|\b1000\b)/i.test(combinedText)) {
+        vol = 1.0;
+      } else if (/(?:\b500\s*(?:ml|g|gm)\b|\b0\.5\s*(?:l|ltr|litre)\b|500ml|500g|half\s*litre)/i.test(combinedText)) {
+        vol = 0.5;
+      }
+    }
     if (vol > 10) {
       vol = parseFloat((vol / 1000).toFixed(3));
     }
@@ -259,6 +271,18 @@ router.put('/:id', requireAdmin, async (req, res) => {
 
     let vol = unit_volume_litres !== undefined ? parseFloat(unit_volume_litres) : existing.unit_volume_litres;
     if (isNaN(vol) || vol < 0) vol = 0;
+    const combinedText = `${trimmedName} ${trimmedVariant}`.toLowerCase();
+    if (vol <= 0 || (vol === 0.5 && /(?:\b1\s*(?:l|ltr|litre|litres|kg)\b|\b1000\s*(?:ml|g|gm)\b|\b1\.0\s*(?:l|ltr|litre|kg)\b|1ltr|1litre|1000ml|1000g|1000gm|\b1000\b)/i.test(combinedText) && !/(?:100\s*ml|130\s*ml|140\s*ml|150\s*ml|160\s*ml|180\s*ml)/i.test(combinedText))) {
+      if (/(?:\b2\s*(?:l|ltr|litre)\b|2000\s*ml|2\.0\s*l)/i.test(combinedText)) {
+        vol = 2.0;
+      } else if (/(?:\b1\.5\s*(?:l|ltr|litre)\b|1500\s*ml)/i.test(combinedText)) {
+        vol = 1.5;
+      } else if (/(?:\b1\s*(?:l|ltr|litre|litres|kg)\b|\b1000\s*(?:ml|g|gm)\b|\b1\.0\s*(?:l|ltr|litre|kg)\b|1ltr|1litre|1000ml|1000g|1000gm|\b1000\b)/i.test(combinedText)) {
+        vol = 1.0;
+      } else if (/(?:\b500\s*(?:ml|g|gm)\b|\b0\.5\s*(?:l|ltr|litre)\b|500ml|500g|half\s*litre)/i.test(combinedText)) {
+        vol = 0.5;
+      }
+    }
     if (vol > 10) {
       vol = parseFloat((vol / 1000).toFixed(3));
     }
