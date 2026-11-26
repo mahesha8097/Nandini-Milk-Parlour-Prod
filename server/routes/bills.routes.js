@@ -236,39 +236,79 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
     } else {
       const billNumber = `NB-${billing_month.replace('-', '')}-${customer.id.toString().padStart(4, '0')}`;
 
-      const insertRes = await db.prepare(`
-        INSERT INTO bills (
-          bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
-          total_deliveries_count, product_subtotal, delivery_charges_total, gross_amount,
-          previous_due, advance_adjusted, net_payable, paid_amount, status, lifecycle_stage,
-          items_json, notes, start_date, end_date, agent_id, created_at, updated_at
-        ) VALUES (
-          ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?,
-          0, ?, ?, 0, ?, 'FINALIZED',
-          ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
-        )
-      `).run(
-        billNumber,
-        customer.id,
-        billing_month,
-        customerBillingType,
-        billDate,
-        dueDate,
-        scheduledCount,
-        finalProdSubtotal,
-        finalDelCharges,
-        finalGross,
-        finalAdvAdj,
-        finalNet,
-        billStatus,
-        itemsJsonPayload,
-        billNotes,
-        billStartDate,
-        billEndDate,
-        customer.agent_id || req.agentId || 1
-      );
-      savedBillId = insertRes.lastInsertRowid;
+      // Conflict safeguard: check if a bill already exists for (customer_id, billing_month, customerBillingType)
+      const existingMatch = await db.prepare(`
+        SELECT id, advance_adjusted, status, paid_amount FROM bills
+        WHERE customer_id = ? AND billing_month = ? AND billing_type = ?
+      `).get(customer.id, billing_month, customerBillingType);
+
+      if (existingMatch) {
+        await db.prepare(`
+          UPDATE bills
+          SET total_deliveries_count = ?,
+              product_subtotal = ?,
+              delivery_charges_total = ?,
+              gross_amount = ?,
+              advance_adjusted = ?,
+              net_payable = ?,
+              status = ?,
+              items_json = ?,
+              notes = ?,
+              start_date = ?,
+              end_date = ?,
+              lifecycle_stage = 'FINALIZED',
+              updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `).run(
+          scheduledCount,
+          finalProdSubtotal,
+          finalDelCharges,
+          finalGross,
+          finalAdvAdj,
+          finalNet,
+          billStatus,
+          itemsJsonPayload,
+          billNotes,
+          billStartDate,
+          billEndDate,
+          existingMatch.id
+        );
+        savedBillId = existingMatch.id;
+      } else {
+        const insertRes = await db.prepare(`
+          INSERT INTO bills (
+            bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
+            total_deliveries_count, product_subtotal, delivery_charges_total, gross_amount,
+            previous_due, advance_adjusted, net_payable, paid_amount, status, lifecycle_stage,
+            items_json, notes, start_date, end_date, agent_id, created_at, updated_at
+          ) VALUES (
+            ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?,
+            0, ?, ?, 0, ?, 'FINALIZED',
+            ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
+          )
+        `).run(
+          billNumber,
+          customer.id,
+          billing_month,
+          customerBillingType,
+          billDate,
+          dueDate,
+          scheduledCount,
+          finalProdSubtotal,
+          finalDelCharges,
+          finalGross,
+          finalAdvAdj,
+          finalNet,
+          billStatus,
+          itemsJsonPayload,
+          billNotes,
+          billStartDate,
+          billEndDate,
+          customer.agent_id || req.agentId || 1
+        );
+        savedBillId = insertRes.lastInsertRowid;
+      }
 
       if (finalNet > 0) {
         await db.prepare(`

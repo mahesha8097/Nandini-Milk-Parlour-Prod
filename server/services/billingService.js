@@ -491,6 +491,12 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
     return null; // Coupon customers pay via coupon books
   }
 
+  // Ensure fresh customer data (including delivery_charge_type and custom_delivery_charges)
+  const freshCustRow = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customer.id);
+  if (freshCustRow) {
+    customer = freshCustRow;
+  }
+
   // Check if bill already exists for this customer and month
   let existing = await db.prepare(`
     SELECT * FROM bills WHERE customer_id = ? AND billing_month = ? AND billing_type = 'PREPAID'
@@ -669,11 +675,41 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
 
     if (dayDels.length > 0) {
       // 1. Deliveries were ALREADY DELIVERED to customer on this day!
+      let dayDelCharges = null;
+      if (customer.delivery_charge_type === 'CUSTOM' || customer.customer_category === 'BULK_HOTEL') {
+        const itemsForCalc = dayDels.map(del => ({
+          subscriptionId: del.subscription_id || del.product_id,
+          productId: del.product_id,
+          productName: del.product_name,
+          category: del.category,
+          variantLabel: del.variant_label,
+          unitVolumeLitres: del.unit_volume_litres,
+          quantity: Number(del.quantity),
+          sellingPrice: Number(del.selling_price),
+          deliveryChargeType: del.delivery_charge_type,
+          fixedDeliveryCharge: del.fixed_delivery_charge
+        }));
+        dayDelCharges = calculateDeliveryChargesForCustomerDay(customer, itemsForCalc);
+      }
+
       for (const del of dayDels) {
         const itemProductAmt = Number(del.total_product_amount != null ? del.total_product_amount : (del.selling_price * del.quantity));
-        const itemDelCharge = Number(del.delivery_charge_snapshot != null ? del.delivery_charge_snapshot : (del.total_amount - itemProductAmt));
+        const matchCalc = dayDelCharges ? dayDelCharges.find(it => it.productId === del.product_id) : null;
+        const itemDelCharge = matchCalc ? (matchCalc.deliveryCharge || 0) : Number(del.delivery_charge_snapshot != null ? del.delivery_charge_snapshot : (del.total_amount - itemProductAmt));
         totalProductSubtotal += itemProductAmt;
         totalDeliveryCharges += itemDelCharge;
+
+        // If this delivered record has outdated delivery_charge_snapshot, sync it
+        if (matchCalc && del.id && Number(del.delivery_charge_snapshot) !== itemDelCharge) {
+          const updatedTotal = parseFloat((itemProductAmt + itemDelCharge).toFixed(2));
+          try {
+            await db.prepare(`
+              UPDATE deliveries
+              SET delivery_charge_snapshot = ?, total_amount = ?, updated_at = datetime('now', 'localtime')
+              WHERE id = ?
+            `).run(itemDelCharge, updatedTotal, del.id);
+          } catch (syncErr) {}
+        }
 
         // Check if there is an active subscription on this date matching this delivery
         const matchingSub = subs.find(s =>
@@ -940,28 +976,52 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
     );
     billId = existing.id;
   } else {
-    const insertStmt = db.prepare(`
-      INSERT INTO bills (
-        bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
-        total_deliveries_count, product_subtotal, delivery_charges_total, gross_amount,
-        previous_due, advance_adjusted, net_payable, paid_amount, status, lifecycle_stage,
-        items_json, notes, start_date, end_date, agent_id, created_at, updated_at
-      ) VALUES (
-        ?, ?, ?, 'PREPAID', ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, 'FINALIZED',
-        ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
-      )
-    `);
+    // Conflict safeguard: check if a bill already exists for (customer_id, billing_month, 'PREPAID')
+    const conflictBill = await db.prepare(`
+      SELECT id FROM bills
+      WHERE customer_id = ? AND billing_month = ? AND billing_type = 'PREPAID'
+      ORDER BY id DESC LIMIT 1
+    `).get(customer.id, billingMonth);
 
-    const info = await insertStmt.run(
-      billNumber, customer.id, billingMonth, billDate, dueDate,
-      totalDeliveriesCount, totalProductSubtotal, totalDeliveryCharges, grossAmount,
-      previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
-      itemsJsonPayload, notesText, billStartDate, billEndDate,
-      customer.agent_id || 1
-    );
-    billId = info.lastInsertRowid;
+    if (conflictBill) {
+      await db.prepare(`
+        UPDATE bills
+        SET billing_type = 'PREPAID', total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
+            gross_amount = ?, previous_due = ?, advance_adjusted = ?, net_payable = ?,
+            paid_amount = ?, status = ?, items_json = ?, notes = ?, start_date = ?, end_date = ?,
+            updated_at = datetime('now', 'localtime')
+        WHERE id = ?
+      `).run(
+        totalDeliveriesCount, totalProductSubtotal, totalDeliveryCharges, grossAmount,
+        previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
+        itemsJsonPayload, notesText, billStartDate, billEndDate,
+        conflictBill.id
+      );
+      billId = conflictBill.id;
+    } else {
+      const insertStmt = db.prepare(`
+        INSERT INTO bills (
+          bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
+          total_deliveries_count, product_subtotal, delivery_charges_total, gross_amount,
+          previous_due, advance_adjusted, net_payable, paid_amount, status, lifecycle_stage,
+          items_json, notes, start_date, end_date, agent_id, created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, 'PREPAID', ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, 'FINALIZED',
+          ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `);
+
+      const info = await insertStmt.run(
+        billNumber, customer.id, billingMonth, billDate, dueDate,
+        totalDeliveriesCount, totalProductSubtotal, totalDeliveryCharges, grossAmount,
+        previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
+        itemsJsonPayload, notesText, billStartDate, billEndDate,
+        customer.agent_id || 1
+      );
+      billId = info.lastInsertRowid;
+    }
   }
 
   // Update Customer Advance & Pending Balances
@@ -996,6 +1056,12 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
 async function generateDeliveredMilkBill(customer, billingMonth, forceRegenerate = false) {
   if (customer.billing_type === 'COUPON') {
     return null; // Coupon customers pay via coupon books
+  }
+
+  // Ensure fresh customer data (including delivery_charge_type and custom_delivery_charges)
+  const freshCustRow = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customer.id);
+  if (freshCustRow) {
+    customer = freshCustRow;
   }
 
   // Check if bill already exists
@@ -1053,33 +1119,76 @@ async function generateDeliveredMilkBill(customer, billingMonth, forceRegenerate
   // Group delivered items by product variant for clean presentation on invoice
   const productGroupMap = new Map();
 
+  // Group delivered items by date first to accurately calculate combined milk delivery charges
+  const delsByDate = new Map();
   for (const del of deliveries) {
-    totalProductSubtotal += del.total_product_amount;
-    totalDeliveryCharges += del.delivery_charge_snapshot;
-
-    const key = `${del.product_id}_${del.variant_snapshot || ''}`;
-    if (!productGroupMap.has(key)) {
-      productGroupMap.set(key, {
-        product_id: del.product_id,
-        product_name: del.product_name_snapshot,
-        category: del.category_snapshot,
-        variant_label: del.variant_snapshot,
-        quantity: 0,
-        total_quantity: 0,
-        unit_price: del.unit_price_snapshot,
-        product_subtotal: 0,
-        delivery_charges_total: 0,
-        total_line_amount: 0,
-        delivered_days_count: 0
-      });
+    if (!delsByDate.has(del.delivery_date)) {
+      delsByDate.set(del.delivery_date, []);
     }
-    const g = productGroupMap.get(key);
-    g.quantity += del.quantity;
-    g.total_quantity += del.quantity;
-    g.product_subtotal += del.total_product_amount;
-    g.delivery_charges_total += del.delivery_charge_snapshot;
-    g.total_line_amount += del.total_amount;
-    g.delivered_days_count += 1;
+    delsByDate.get(del.delivery_date).push(del);
+  }
+
+  for (const [dDate, dayDels] of delsByDate.entries()) {
+    let dayDelCharges = null;
+    if (customer.delivery_charge_type === 'CUSTOM' || customer.customer_category === 'BULK_HOTEL') {
+      const itemsForCalc = dayDels.map(del => ({
+        productId: del.product_id,
+        productName: del.product_name_snapshot,
+        category: del.category_snapshot,
+        variantLabel: del.variant_snapshot,
+        unitVolumeLitres: del.unit_volume_litres_snapshot,
+        quantity: Number(del.quantity),
+        sellingPrice: Number(del.unit_price_snapshot),
+        deliveryChargeType: del.delivery_charge_type,
+        fixedDeliveryCharge: del.fixed_delivery_charge
+      }));
+      dayDelCharges = calculateDeliveryChargesForCustomerDay(customer, itemsForCalc);
+    }
+
+    for (const del of dayDels) {
+      const itemProdAmt = Number(del.total_product_amount != null ? del.total_product_amount : (del.unit_price_snapshot * del.quantity));
+      const matchCalc = dayDelCharges ? dayDelCharges.find(it => it.productId === del.product_id) : null;
+      const itemDelCharge = matchCalc ? (matchCalc.deliveryCharge || 0) : Number(del.delivery_charge_snapshot != null ? del.delivery_charge_snapshot : (del.total_amount - itemProdAmt));
+      const itemTotalAmt = parseFloat((itemProdAmt + itemDelCharge).toFixed(2));
+
+      totalProductSubtotal += itemProdAmt;
+      totalDeliveryCharges += itemDelCharge;
+
+      // Update snapshot in DB if outdated
+      if (matchCalc && del.id && Number(del.delivery_charge_snapshot) !== itemDelCharge) {
+        try {
+          await db.prepare(`
+            UPDATE deliveries
+            SET delivery_charge_snapshot = ?, total_amount = ?, updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+          `).run(itemDelCharge, itemTotalAmt, del.id);
+        } catch (syncErr) {}
+      }
+
+      const key = `${del.product_id}_${del.variant_snapshot || ''}`;
+      if (!productGroupMap.has(key)) {
+        productGroupMap.set(key, {
+          product_id: del.product_id,
+          product_name: del.product_name_snapshot,
+          category: del.category_snapshot,
+          variant_label: del.variant_snapshot,
+          quantity: 0,
+          total_quantity: 0,
+          unit_price: del.unit_price_snapshot,
+          product_subtotal: 0,
+          delivery_charges_total: 0,
+          total_line_amount: 0,
+          delivered_days_count: 0
+        });
+      }
+      const g = productGroupMap.get(key);
+      g.quantity += del.quantity;
+      g.total_quantity += del.quantity;
+      g.product_subtotal += itemProdAmt;
+      g.delivery_charges_total += itemDelCharge;
+      g.total_line_amount += itemTotalAmt;
+      g.delivered_days_count += 1;
+    }
   }
 
   const groupedItems = Array.from(productGroupMap.values()).map(g => ({
@@ -1163,29 +1272,55 @@ async function generateDeliveredMilkBill(customer, billingMonth, forceRegenerate
     );
     billId = existing.id;
   } else {
-    const info = await db.prepare(`
-      INSERT INTO bills (
-        bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
-        start_date, end_date,
-        total_deliveries_count, product_subtotal, delivery_charges_total, gross_amount,
-        previous_due, advance_adjusted, net_payable, paid_amount, status, lifecycle_stage,
-        items_json, notes, agent_id, created_at, updated_at
-      ) VALUES (
-        ?, ?, ?, ?, ?, ?,
-        ?, ?,
-        ?, ?, ?, ?,
-        ?, ?, ?, ?, ?, 'FINALIZED',
-        ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
-      )
-    `).run(
-      billNumber, customer.id, billingMonth, billingType, billDate, dueDate,
-      delStartDate, delEndDate,
-      deliveries.length, totalProductSubtotal, totalDeliveryCharges, grossAmount,
-      previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
-      JSON.stringify(groupedItems), `Delivered Milk Bill (${delStartDate} to ${delEndDate}, ${deliveries.length} items, Deducted from Advance: ₹${advanceToAdjust})`,
-      customer.agent_id || 1
-    );
-    billId = info.lastInsertRowid;
+    // Conflict safeguard: check if a bill already exists for (customer_id, billing_month, billingType)
+    const conflictBill = await db.prepare(`
+      SELECT id FROM bills
+      WHERE customer_id = ? AND billing_month = ? AND billing_type = ?
+      ORDER BY id DESC LIMIT 1
+    `).get(customer.id, billingMonth, billingType);
+
+    if (conflictBill) {
+      await db.prepare(`
+        UPDATE bills
+        SET billing_type = ?, total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
+            gross_amount = ?, previous_due = ?, advance_adjusted = ?, net_payable = ?,
+            paid_amount = ?, status = ?, items_json = ?, notes = ?,
+            bill_date = ?, due_date = ?, start_date = ?, end_date = ?,
+            updated_at = datetime('now', 'localtime')
+        WHERE id = ?
+      `).run(
+        billingType, deliveries.length, totalProductSubtotal, totalDeliveryCharges, grossAmount,
+        previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
+        JSON.stringify(groupedItems), `Delivered Milk Bill (${delStartDate} to ${delEndDate}, ${deliveries.length} items, Deducted from Advance: ₹${advanceToAdjust})`,
+        billDate, dueDate, delStartDate, delEndDate,
+        conflictBill.id
+      );
+      billId = conflictBill.id;
+    } else {
+      const info = await db.prepare(`
+        INSERT INTO bills (
+          bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
+          start_date, end_date,
+          total_deliveries_count, product_subtotal, delivery_charges_total, gross_amount,
+          previous_due, advance_adjusted, net_payable, paid_amount, status, lifecycle_stage,
+          items_json, notes, agent_id, created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?,
+          ?, ?,
+          ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, 'FINALIZED',
+          ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `).run(
+        billNumber, customer.id, billingMonth, billingType, billDate, dueDate,
+        delStartDate, delEndDate,
+        deliveries.length, totalProductSubtotal, totalDeliveryCharges, grossAmount,
+        previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
+        JSON.stringify(groupedItems), `Delivered Milk Bill (${delStartDate} to ${delEndDate}, ${deliveries.length} items, Deducted from Advance: ₹${advanceToAdjust})`,
+        customer.agent_id || 1
+      );
+      billId = info.lastInsertRowid;
+    }
   }
 
   // Update customer balances: Advance is MINUSED by delivered amount!
@@ -1250,6 +1385,12 @@ async function generateWeeklyBillNumber(startDateStr) {
 async function generateWeeklyBillForCustomer(customer, startDate, endDate, optionsOrForce = false) {
   if (customer.billing_type === 'COUPON') {
     return null; // Coupon customers pay via coupon books
+  }
+
+  // Ensure fresh customer data (including delivery_charge_type and custom_delivery_charges)
+  const freshCustRow = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customer.id);
+  if (freshCustRow) {
+    customer = freshCustRow;
   }
 
   const forceRegenerate = typeof optionsOrForce === 'object' ? Boolean(optionsOrForce.forceRegenerate) : Boolean(optionsOrForce);
@@ -1329,33 +1470,75 @@ async function generateWeeklyBillForCustomer(customer, startDate, endDate, optio
     totalItemsCount = deliveries.length;
     billNote = `Weekly Delivered Milk Bill (${startDate} to ${endDate}, ${deliveries.length} deliveries taken)`;
 
+    const delsByDate = new Map();
     for (const del of deliveries) {
-      totalProductSubtotal += del.total_product_amount;
-      totalDeliveryCharges += del.delivery_charge_snapshot;
-
-      const key = `${del.product_id}_${del.variant_snapshot || ''}`;
-      if (!productGroupMap.has(key)) {
-        productGroupMap.set(key, {
-          product_id: del.product_id,
-          product_name: del.product_name_snapshot,
-          category: del.category_snapshot,
-          variant_label: del.variant_snapshot,
-          quantity: 0,
-          total_quantity: 0,
-          unit_price: del.unit_price_snapshot,
-          product_subtotal: 0,
-          delivery_charges_total: 0,
-          total_line_amount: 0,
-          delivered_days_count: 0
-        });
+      if (!delsByDate.has(del.delivery_date)) {
+        delsByDate.set(del.delivery_date, []);
       }
-      const g = productGroupMap.get(key);
-      g.quantity += del.quantity;
-      g.total_quantity += del.quantity;
-      g.product_subtotal += del.total_product_amount;
-      g.delivery_charges_total += del.delivery_charge_snapshot;
-      g.total_line_amount += del.total_amount;
-      g.delivered_days_count += 1;
+      delsByDate.get(del.delivery_date).push(del);
+    }
+
+    for (const [dDate, dayDels] of delsByDate.entries()) {
+      let dayDelCharges = null;
+      if (customer.delivery_charge_type === 'CUSTOM' || customer.customer_category === 'BULK_HOTEL') {
+        const itemsForCalc = dayDels.map(del => ({
+          productId: del.product_id,
+          productName: del.product_name_snapshot,
+          category: del.category_snapshot,
+          variantLabel: del.variant_snapshot,
+          unitVolumeLitres: del.unit_volume_litres_snapshot,
+          quantity: Number(del.quantity),
+          sellingPrice: Number(del.unit_price_snapshot),
+          deliveryChargeType: del.delivery_charge_type,
+          fixedDeliveryCharge: del.fixed_delivery_charge
+        }));
+        dayDelCharges = calculateDeliveryChargesForCustomerDay(customer, itemsForCalc);
+      }
+
+      for (const del of dayDels) {
+        const itemProdAmt = Number(del.total_product_amount != null ? del.total_product_amount : (del.unit_price_snapshot * del.quantity));
+        const matchCalc = dayDelCharges ? dayDelCharges.find(it => it.productId === del.product_id) : null;
+        const itemDelCharge = matchCalc ? (matchCalc.deliveryCharge || 0) : Number(del.delivery_charge_snapshot != null ? del.delivery_charge_snapshot : (del.total_amount - itemProdAmt));
+        const itemTotalAmt = parseFloat((itemProdAmt + itemDelCharge).toFixed(2));
+
+        totalProductSubtotal += itemProdAmt;
+        totalDeliveryCharges += itemDelCharge;
+
+        // Update snapshot in DB if outdated
+        if (matchCalc && del.id && Number(del.delivery_charge_snapshot) !== itemDelCharge) {
+          try {
+            await db.prepare(`
+              UPDATE deliveries
+              SET delivery_charge_snapshot = ?, total_amount = ?, updated_at = datetime('now', 'localtime')
+              WHERE id = ?
+            `).run(itemDelCharge, itemTotalAmt, del.id);
+          } catch (syncErr) {}
+        }
+
+        const key = `${del.product_id}_${del.variant_snapshot || ''}`;
+        if (!productGroupMap.has(key)) {
+          productGroupMap.set(key, {
+            product_id: del.product_id,
+            product_name: del.product_name_snapshot,
+            category: del.category_snapshot,
+            variant_label: del.variant_snapshot,
+            quantity: 0,
+            total_quantity: 0,
+            unit_price: del.unit_price_snapshot,
+            product_subtotal: 0,
+            delivery_charges_total: 0,
+            total_line_amount: 0,
+            delivered_days_count: 0
+          });
+        }
+        const g = productGroupMap.get(key);
+        g.quantity += del.quantity;
+        g.total_quantity += del.quantity;
+        g.product_subtotal += itemProdAmt;
+        g.delivery_charges_total += itemDelCharge;
+        g.total_line_amount += itemTotalAmt;
+        g.delivered_days_count += 1;
+      }
     }
   } else {
     // If no deliveries found or SUBSCRIPTION basis requested, check active subscriptions

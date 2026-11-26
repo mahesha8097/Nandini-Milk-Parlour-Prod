@@ -7,6 +7,7 @@ const {
   getDeliveryBoyAuthorizedZoneIds,
   isCustomerAuthorized
 } = require('../services/routeAuthService');
+const { calculateDeliveryChargesForCustomerDay } = require('../services/deliveryChargeService');
 
 const path = require('path');
 const fs = require('fs');
@@ -712,6 +713,63 @@ router.put('/:id', requireAdmin, async (req, res) => {
     }
 
     const updated = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId);
+
+    // Sync unbilled deliveries in current month if delivery charge type or custom slabs changed
+    if (finalChargeType !== existing.delivery_charge_type || finalCustomCharges !== existing.custom_delivery_charges) {
+      try {
+        const currentMonthPrefix = `${new Date().toISOString().slice(0, 7)}%`;
+        const unbilledDels = await db.prepare(`
+          SELECT d.*, p.category, p.unit_volume_litres, p.delivery_charge_type as prod_delivery_charge_type, p.fixed_delivery_charge
+          FROM deliveries d
+          LEFT JOIN products p ON d.product_id = p.id
+          WHERE d.customer_id = ? AND d.delivery_date LIKE ?
+            AND NOT EXISTS (
+              SELECT 1 FROM bills b
+              WHERE b.customer_id = d.customer_id AND b.status != 'CANCELLED'
+                AND b.start_date IS NOT NULL AND b.end_date IS NOT NULL
+                AND d.delivery_date >= b.start_date AND d.delivery_date <= b.end_date
+            )
+        `).all(customerId, currentMonthPrefix);
+
+        const delsByDate = new Map();
+        for (const d of unbilledDels) {
+          if (!delsByDate.has(d.delivery_date)) delsByDate.set(d.delivery_date, []);
+          delsByDate.get(d.delivery_date).push(d);
+        }
+
+        for (const [dDate, dayDels] of delsByDate.entries()) {
+          const nonSkipped = dayDels.filter(d => d.status !== 'SKIPPED');
+          if (nonSkipped.length === 0) continue;
+          const calcItems = nonSkipped.map(d => ({
+            productId: d.product_id,
+            productName: d.product_name_snapshot,
+            category: d.category_snapshot || d.category,
+            variantLabel: d.variant_snapshot,
+            unitVolumeLitres: d.unit_volume_litres_snapshot || d.unit_volume_litres,
+            quantity: Number(d.quantity),
+            sellingPrice: Number(d.unit_price_snapshot || d.selling_price || 0),
+            deliveryChargeType: d.prod_delivery_charge_type,
+            fixedDeliveryCharge: d.fixed_delivery_charge
+          }));
+          const calcs = calculateDeliveryChargesForCustomerDay(updated, calcItems);
+          for (const d of nonSkipped) {
+            const matchCalc = calcs.find(c => c.productId === d.product_id);
+            if (matchCalc) {
+              const newDelCharge = matchCalc.deliveryCharge || 0;
+              const prodAmt = Number(d.total_product_amount || (d.unit_price_snapshot * d.quantity));
+              const newTotal = parseFloat((prodAmt + newDelCharge).toFixed(2));
+              await db.prepare(`
+                UPDATE deliveries
+                SET delivery_charge_snapshot = ?, total_amount = ?, updated_at = datetime('now', 'localtime')
+                WHERE id = ?
+              `).run(newDelCharge, newTotal, d.id);
+            }
+          }
+        }
+      } catch (syncErr) {
+        console.warn('Sync unbilled deliveries notice:', syncErr.message);
+      }
+    }
 
     // Audit log
     try {

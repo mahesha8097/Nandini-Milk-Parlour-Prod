@@ -239,6 +239,63 @@ async function runTests() {
   assert(Number(reactivatedBill.gross_amount) > 0, 'Reactivated bill must have recomputed gross amount > 0');
   console.log('  ✓ Passed: Successfully reactivated cancelled bill #%s without UNIQUE constraint collision', reactivatedBill.bill_number);
 
+  // ---------------------------------------------------------------------------
+  // [TEST 11] Advance bill for custom customer with past DELIVERED records calculates custom slabs (e.g. 2.5L = ₹5/day)
+  // ---------------------------------------------------------------------------
+  console.log('\n[TEST 11] Verify advance bill for custom customer with past delivered records uses custom slabs (₹5/day for 2.5L)');
+  // 1. Create 2 subscriptions for test customer: 1 pkt 500ml + 2 pkts 1L (total 2.5L/day), starting 2026-11-24
+  db.prepare('DELETE FROM subscriptions WHERE customer_id = ?').run(testCustId);
+  db.prepare('DELETE FROM deliveries WHERE customer_id = ?').run(testCustId);
+  db.prepare('DELETE FROM bills WHERE customer_id = ?').run(testCustId);
+  db.prepare("UPDATE customers SET delivery_charge_type = 'CUSTOM', custom_delivery_charges = ?, advance_balance = 0, pending_balance = 0 WHERE id = ?")
+    .run(JSON.stringify(exampleSlabs), testCustId);
+
+  const sub1 = db.prepare(`
+    INSERT INTO subscriptions (customer_id, product_id, quantity, frequency, start_date, end_date, is_active, created_at, updated_at)
+    VALUES (?, ?, 1, 'DAILY', '2026-11-24', NULL, 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
+  `).run(testCustId, 3);
+  const sub2 = db.prepare(`
+    INSERT INTO subscriptions (customer_id, product_id, quantity, frequency, start_date, end_date, is_active, created_at, updated_at)
+    VALUES (?, ?, 2, 'DAILY', '2026-11-24', NULL, 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
+  `).run(testCustId, 37);
+
+  // 2. Simulate 3 past days (Nov 24, 25, 26) having been marked DELIVERED with old standard delivery charge snapshot (7.50/day)
+  for (const day of ['2026-11-24', '2026-11-25', '2026-11-26']) {
+    // 500ml delivery with old 1.50 snapshot
+    db.prepare(`
+      INSERT INTO deliveries (customer_id, delivery_date, product_id, product_name_snapshot, category_snapshot, variant_snapshot, unit_volume_litres_snapshot, quantity, unit_price_snapshot, total_product_amount, delivery_charge_snapshot, total_amount, status, created_at, updated_at)
+      VALUES (?, ?, 3, 'orange milk', 'Milk', '500 ml', 0.5, 1, 32, 32, 1.5, 33.5, 'DELIVERED', datetime('now', 'localtime'), datetime('now', 'localtime'))
+    `).run(testCustId, day);
+    // 1L delivery with old 6.00 snapshot
+    db.prepare(`
+      INSERT INTO deliveries (customer_id, delivery_date, product_id, product_name_snapshot, category_snapshot, variant_snapshot, unit_volume_litres_snapshot, quantity, unit_price_snapshot, total_product_amount, delivery_charge_snapshot, total_amount, status, created_at, updated_at)
+      VALUES (?, ?, 37, 'orange milk', 'Milk', '1 Litre', 1.0, 2, 64, 128, 6.0, 134.0, 'DELIVERED', datetime('now', 'localtime'), datetime('now', 'localtime'))
+    `).run(testCustId, day);
+  }
+
+  // 3. Generate advance bill for 2026-11
+  const freshTestCust = db.prepare('SELECT * FROM customers WHERE id = ?').get(testCustId);
+  const bill7Days = await generateBillForCustomer(freshTestCust, '2026-11', {
+    billingBasis: 'SUBSCRIPTION',
+    forceRegenerate: true
+  });
+
+  assert(bill7Days, 'Bill must be generated');
+  assert.strictEqual(Number(bill7Days.product_subtotal), 1120.00, 'Product subtotal must be exactly ₹1120.00 (7x32 + 14x64)');
+  assert.strictEqual(Number(bill7Days.delivery_charges_total), 35.00, `Delivery charges must be exactly ₹35.00 (7 days x ₹5), got ₹${bill7Days.delivery_charges_total}`);
+  assert.strictEqual(Number(bill7Days.gross_amount), 1155.00, `Gross amount must be exactly ₹1155.00, got ₹${bill7Days.gross_amount}`);
+
+  const billItems = JSON.parse(bill7Days.items_json);
+  const item500 = billItems.find(it => it.product_id === 3);
+  const item1L = billItems.find(it => it.product_id === 37);
+
+  assert.strictEqual(Number(item500.delivery_charges_total), 7.00, '500ml delivery charges must be ₹7.00');
+  assert.strictEqual(Number(item500.total_line_amount), 231.00, '500ml line amount must be ₹231.00 (Price ₹33.00)');
+  assert.strictEqual(Number(item1L.delivery_charges_total), 28.00, '1L delivery charges must be ₹28.00');
+  assert.strictEqual(Number(item1L.total_line_amount), 924.00, '1L line amount must be ₹924.00 (Price ₹66.00)');
+
+  console.log('  ✓ Passed: Custom customer with past deliveries correctly calculated ₹1155.00 gross (₹35 del charge, ₹33 & ₹66 prices)');
+
   // Clean up test data
   db.prepare('DELETE FROM customer_ledger WHERE customer_id = ?').run(testCustId);
   db.prepare('DELETE FROM bills WHERE customer_id = ?').run(testCustId);
@@ -247,7 +304,7 @@ async function runTests() {
   db.prepare('DELETE FROM customers WHERE id = ?').run(testCustId);
 
   console.log('\n================================================================');
-  console.log(' ALL 10 SPECIAL DELIVERY CHARGES AUDIT TESTS PASSED! ✓         ');
+  console.log(' ALL 11 SPECIAL DELIVERY CHARGES AUDIT TESTS PASSED! ✓         ');
   console.log('================================================================\n');
 }
 

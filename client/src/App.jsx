@@ -79,6 +79,24 @@ function getStoredTab(role) {
   return 'dashboard';
 }
 
+function isPublicStatementRoute() {
+  try {
+    const rawHash = (window.location.hash || '').toLowerCase();
+    const hash = rawHash.replace(/^#\/?/, '#');
+    const path = (window.location.pathname || '').toLowerCase();
+    return (
+      hash.startsWith('#statement') ||
+      hash.startsWith('#orders') ||
+      hash.startsWith('#my-orders') ||
+      path.startsWith('/statement') ||
+      path.startsWith('/orders') ||
+      path.startsWith('/my-orders')
+    );
+  } catch {
+    return false;
+  }
+}
+
 function MainApplication() {
   const { user, loading, hasAdmin } = useAuth();
   const [authView, setAuthView] = useState('LOGIN'); // 'LOGIN' | 'REGISTER_ADMIN'
@@ -98,23 +116,6 @@ function MainApplication() {
       // Ignore storage errors
     }
   };
-
-  // Check if current URL is a public customer orders/statement link from WhatsApp
-  const isPublicStatementRoute = () => {
-    const rawHash = (window.location.hash || '').toLowerCase();
-    const hash = rawHash.replace(/^#\/?/, '#');
-    const path = (window.location.pathname || '').toLowerCase();
-    return (
-      hash.startsWith('#statement') ||
-      hash.startsWith('#orders') ||
-      hash.startsWith('#my-orders') ||
-      path.startsWith('/statement') ||
-      path.startsWith('/orders') ||
-      path.startsWith('/my-orders')
-    );
-  };
-
-  const [isPublicRoute, setIsPublicRoute] = useState(() => isPublicStatementRoute());
 
   // Synchronize on browser back/forward buttons or hash change
   React.useEffect(() => {
@@ -148,23 +149,6 @@ function MainApplication() {
       } catch {}
     }
   }, [user]);
-
-  React.useEffect(() => {
-    const onLocationChange = () => {
-      setIsPublicRoute(isPublicStatementRoute());
-    };
-    window.addEventListener('hashchange', onLocationChange);
-    window.addEventListener('popstate', onLocationChange);
-    return () => {
-      window.removeEventListener('hashchange', onLocationChange);
-      window.removeEventListener('popstate', onLocationChange);
-    };
-  }, []);
-
-  // Direct public access for customers viewing their delivery orders from WhatsApp
-  if (isPublicRoute) {
-    return <CustomerStatementView />;
-  }
 
   if (loading) {
     return (
@@ -347,6 +331,24 @@ function MainApplication() {
 }
 
 export default function App() {
+  const [isPublic, setIsPublic] = useState(() => isPublicStatementRoute());
+
+  React.useEffect(() => {
+    const onLocationChange = () => {
+      setIsPublic(isPublicStatementRoute());
+    };
+    window.addEventListener('hashchange', onLocationChange);
+    window.addEventListener('popstate', onLocationChange);
+    return () => {
+      window.removeEventListener('hashchange', onLocationChange);
+      window.removeEventListener('popstate', onLocationChange);
+    };
+  }, []);
+
+  if (isPublic) {
+    return <CustomerStatementView />;
+  }
+
   return (
     <AuthProvider>
       <MainApplication />
