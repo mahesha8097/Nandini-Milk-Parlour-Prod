@@ -386,7 +386,9 @@ router.post('/', requireAdmin, async (req, res) => {
       initial_advance,
       serial_no,
       zone_id,
-      flat_no
+      flat_no,
+      delivery_charge_type,
+      custom_delivery_charges
     } = req.body;
 
     if (!name || !phone || !address || !customer_category || !billing_type) {
@@ -406,13 +408,22 @@ router.post('/', requireAdmin, async (req, res) => {
       }
     }
 
+    const isCustomDelivery = customer_category !== 'BULK_HOTEL' && delivery_charge_type === 'CUSTOM';
+    const finalChargeType = isCustomDelivery ? 'CUSTOM' : 'STANDARD';
+    let finalCustomCharges = null;
+    if (isCustomDelivery && custom_delivery_charges) {
+      finalCustomCharges = typeof custom_delivery_charges === 'string'
+        ? custom_delivery_charges
+        : JSON.stringify(custom_delivery_charges);
+    }
+
     let newCustomerId = null;
     try {
       const stmt = db.prepare(`
         INSERT INTO customers (
           serial_no, name, phone, address, flat_no, zone_id, customer_category, billing_type, delivery_boy_id,
-          route, status, notes, advance_balance, pending_balance, agent_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
+          route, status, notes, advance_balance, pending_balance, delivery_charge_type, custom_delivery_charges, agent_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
       `);
 
       const parsedZoneId = zone_id ? parseInt(zone_id, 10) || null : null;
@@ -471,6 +482,8 @@ router.post('/', requireAdmin, async (req, res) => {
         status || 'ACTIVE',
         notes || '',
         initAdvance,
+        finalChargeType,
+        finalCustomCharges,
         agentId
       );
 
@@ -562,7 +575,9 @@ router.put('/:id', requireAdmin, async (req, res) => {
       initial_advance,
       serial_no,
       zone_id,
-      flat_no
+      flat_no,
+      delivery_charge_type,
+      custom_delivery_charges
     } = req.body;
 
     const targetAdvance = (advance_balance !== undefined && advance_balance !== null && advance_balance !== '')
@@ -629,10 +644,32 @@ router.put('/:id', requireAdmin, async (req, res) => {
 
     finalDboyId = finalDboyId ? parseInt(finalDboyId, 10) || null : null;
 
+    const targetCategory = customer_category || existing.customer_category;
+    let finalChargeType = existing.delivery_charge_type || 'STANDARD';
+    if (delivery_charge_type !== undefined) {
+      finalChargeType = targetCategory !== 'BULK_HOTEL' && delivery_charge_type === 'CUSTOM' ? 'CUSTOM' : 'STANDARD';
+    } else if (targetCategory === 'BULK_HOTEL') {
+      finalChargeType = 'STANDARD';
+    }
+
+    let finalCustomCharges = existing.custom_delivery_charges;
+    if (custom_delivery_charges !== undefined) {
+      if (finalChargeType === 'CUSTOM' && custom_delivery_charges) {
+        finalCustomCharges = typeof custom_delivery_charges === 'string'
+          ? custom_delivery_charges
+          : JSON.stringify(custom_delivery_charges);
+      } else {
+        finalCustomCharges = null;
+      }
+    } else if (finalChargeType !== 'CUSTOM') {
+      finalCustomCharges = null;
+    }
+
     await db.prepare(`
       UPDATE customers
       SET name = ?, phone = ?, address = ?, flat_no = ?, zone_id = ?, customer_category = ?, billing_type = ?,
-          delivery_boy_id = ?, route = ?, status = ?, notes = ?, advance_balance = ?, serial_no = ?, updated_at = datetime('now', 'localtime')
+          delivery_boy_id = ?, route = ?, status = ?, notes = ?, advance_balance = ?, serial_no = ?,
+          delivery_charge_type = ?, custom_delivery_charges = ?, updated_at = datetime('now', 'localtime')
       WHERE id = ?
     `).run(
       (name || existing.name).trim(),
@@ -648,6 +685,8 @@ router.put('/:id', requireAdmin, async (req, res) => {
       notes !== undefined ? notes : existing.notes,
       newAdvance,
       newSerial,
+      finalChargeType,
+      finalCustomCharges,
       customerId
     );
 

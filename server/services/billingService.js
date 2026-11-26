@@ -492,12 +492,19 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
   }
 
   // Check if bill already exists for this customer and month
-  const existing = await db.prepare(`
-    SELECT * FROM bills WHERE customer_id = ? AND billing_month = ? AND status != 'CANCELLED'
+  let existing = await db.prepare(`
+    SELECT * FROM bills WHERE customer_id = ? AND billing_month = ? AND billing_type = 'PREPAID'
     ORDER BY id DESC LIMIT 1
   `).get(customer.id, billingMonth);
 
-  if (existing && !forceRegenerate) {
+  if (!existing) {
+    existing = await db.prepare(`
+      SELECT * FROM bills WHERE customer_id = ? AND billing_month = ?
+      ORDER BY id DESC LIMIT 1
+    `).get(customer.id, billingMonth);
+  }
+
+  if (existing && existing.status !== 'CANCELLED' && !forceRegenerate) {
     return existing;
   }
 
@@ -762,7 +769,7 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
         fixedDeliveryCharge: s.fixed_delivery_charge
       }));
 
-      const calculatedDaily = calculateDeliveryChargesForCustomerDay(customer.customer_category, dailyItems);
+      const calculatedDaily = calculateDeliveryChargesForCustomerDay(customer, dailyItems);
 
       for (const item of calculatedDaily) {
         const itemProductAmt = item.sellingPrice * item.quantity;
@@ -917,10 +924,10 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
   });
   const itemsJsonPayload = JSON.stringify(activeBreakdowns);
 
-  if (existing && forceRegenerate) {
+  if (existing) {
     await db.prepare(`
       UPDATE bills
-      SET total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
+      SET billing_type = 'PREPAID', total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
           gross_amount = ?, previous_due = ?, advance_adjusted = ?, net_payable = ?,
           paid_amount = ?, status = ?, items_json = ?, notes = ?, start_date = ?, end_date = ?,
           updated_at = datetime('now', 'localtime')
@@ -992,11 +999,20 @@ async function generateDeliveredMilkBill(customer, billingMonth, forceRegenerate
   }
 
   // Check if bill already exists
-  const existing = await db.prepare(`
-    SELECT * FROM bills WHERE customer_id = ? AND billing_month = ?
-  `).get(customer.id, billingMonth);
+  const billingType = customer.billing_type || 'POSTPAID';
+  let existing = await db.prepare(`
+    SELECT * FROM bills WHERE customer_id = ? AND billing_month = ? AND billing_type = ?
+    ORDER BY id DESC LIMIT 1
+  `).get(customer.id, billingMonth, billingType);
 
-  if (existing && !forceRegenerate) {
+  if (!existing) {
+    existing = await db.prepare(`
+      SELECT * FROM bills WHERE customer_id = ? AND billing_month = ?
+      ORDER BY id DESC LIMIT 1
+    `).get(customer.id, billingMonth);
+  }
+
+  if (existing && existing.status !== 'CANCELLED' && !forceRegenerate) {
     return existing;
   }
 
@@ -1128,19 +1144,18 @@ async function generateDeliveredMilkBill(customer, billingMonth, forceRegenerate
   const delEndDate = deliveries.length > 0 ? deliveries[deliveries.length - 1].delivery_date : billDate;
 
   let billId = existing ? existing.id : null;
-  const billingType = customer.billing_type || 'POSTPAID';
 
-  if (existing && forceRegenerate) {
+  if (existing) {
     await db.prepare(`
       UPDATE bills
-      SET total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
+      SET billing_type = ?, total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
           gross_amount = ?, previous_due = ?, advance_adjusted = ?, net_payable = ?,
           paid_amount = ?, status = ?, items_json = ?, notes = ?,
           bill_date = ?, due_date = ?, start_date = ?, end_date = ?,
           updated_at = datetime('now', 'localtime')
       WHERE id = ?
     `).run(
-      deliveries.length, totalProductSubtotal, totalDeliveryCharges, grossAmount,
+      billingType, deliveries.length, totalProductSubtotal, totalDeliveryCharges, grossAmount,
       previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
       JSON.stringify(groupedItems), `Delivered Milk Bill (${delStartDate} to ${delEndDate}, ${deliveries.length} items, Deducted from Advance: ₹${advanceToAdjust})`,
       billDate, dueDate, delStartDate, delEndDate,
@@ -1247,9 +1262,10 @@ async function generateWeeklyBillForCustomer(customer, startDate, endDate, optio
     SELECT * FROM bills 
     WHERE customer_id = ? AND billing_type = 'WEEKLY' 
       AND ((start_date = ? AND end_date = ?) OR billing_month = ?)
+    ORDER BY id DESC LIMIT 1
   `).get(customer.id, startDate, endDate, billingMonthStr);
 
-  if (existing && !forceRegenerate) {
+  if (existing && existing.status !== 'CANCELLED' && !forceRegenerate) {
     return existing;
   }
 
@@ -1404,7 +1420,8 @@ async function generateWeeklyBillForCustomer(customer, startDate, endDate, optio
 
           for (const s of daySubs) {
             const itemProdAmt = s.selling_price * s.quantity;
-            const itemDelCharge = dayDelCharges[s.product_id] || 0;
+            const matchDel = Array.isArray(dayDelCharges) ? dayDelCharges.find(it => it.productId === s.product_id) : null;
+            const itemDelCharge = matchDel ? (matchDel.deliveryCharge || 0) : (dayDelCharges[s.product_id] || 0);
             totalProductSubtotal += itemProdAmt;
             totalDeliveryCharges += itemDelCharge;
 
@@ -1501,7 +1518,7 @@ async function generateWeeklyBillForCustomer(customer, startDate, endDate, optio
 
   let billId = existing ? existing.id : null;
 
-  if (existing && forceRegenerate) {
+  if (existing) {
     await db.prepare(`
       UPDATE bills
       SET total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
@@ -2241,7 +2258,7 @@ async function calculateAdvanceProjectionForMonth(billingMonth, agentId = null) 
           fixedDeliveryCharge: s.fixed_delivery_charge
         }));
 
-        const calculatedDaily = calculateDeliveryChargesForCustomerDay(customer.customer_category, dailyItems);
+        const calculatedDaily = calculateDeliveryChargesForCustomerDay(customer, dailyItems);
 
         for (const item of calculatedDaily) {
           const itemProductAmt = item.sellingPrice * item.quantity;

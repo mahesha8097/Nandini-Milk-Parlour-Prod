@@ -81,7 +81,7 @@ async function updatePendingDeliveryForRequirement(customerId, productId, delive
   }));
 
   const calculated = calculateDeliveryChargesForCustomerDay(
-    customer.customer_category,
+    customer,
     dailyItems.filter(it => it.quantity > 0),
     customer.billing_type
   );
@@ -497,7 +497,7 @@ router.post('/bulk-order', requireAdmin, async (req, res) => {
 
       // 2. Upsert into deliveries table so it is immediately visible to the Delivery Boy
       const totalProd = parseFloat((product.selling_price * qty).toFixed(2));
-      const calc = calculateDeliveryChargesForCustomerDay(customer.customer_category, [{
+      const calc = calculateDeliveryChargesForCustomerDay(customer, [{
         productId: product.id,
         productName: product.name,
         category: product.category,

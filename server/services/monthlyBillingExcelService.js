@@ -231,7 +231,7 @@ async function compileMonthlyBillingData(targetMonth, agentId = 1) {
           fixedDeliveryCharge: s.fixed_delivery_charge
         }));
 
-        const calculatedDaily = calculateDeliveryChargesForCustomerDay(cust.customer_category, dailyItems, cust.billing_type);
+        const calculatedDaily = calculateDeliveryChargesForCustomerDay(cust, dailyItems, cust.billing_type);
 
         calculatedDaily.forEach(item => {
           projectedProductSubtotal += (item.sellingPrice * item.quantity);

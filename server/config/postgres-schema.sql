@@ -140,6 +140,8 @@ CREATE TABLE IF NOT EXISTS customers (
   advance_balance DOUBLE PRECISION DEFAULT 0.0,
   pending_balance DOUBLE PRECISION DEFAULT 0.0,
   coupon_balance INTEGER DEFAULT 0,
+  delivery_charge_type TEXT DEFAULT 'STANDARD' CHECK(delivery_charge_type IN ('STANDARD', 'CUSTOM')),
+  custom_delivery_charges TEXT,
   agent_id INTEGER DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS'),
   updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS')

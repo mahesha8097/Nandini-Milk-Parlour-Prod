@@ -636,7 +636,9 @@ export default function CustomersPage({ initialOpenAdd = false }) {
       notes: '',
       advance_balance: 0,
       initial_advance: 0,
-      serial_no: customers.length > 0 ? Math.max(...customers.map((c) => c.serial_no || 0), 0) + 1 : 1
+      serial_no: customers.length > 0 ? Math.max(...customers.map((c) => c.serial_no || 0), 0) + 1 : 1,
+      delivery_charge_type: 'STANDARD',
+      custom_delivery_charges: { '0.5': 2, '1.0': 2, '1.5': 3, '2.0': 4, '2.5': 5, '3.0': 6 }
     });
     setFormError('');
     setIsAddModalOpen(true);
@@ -657,6 +659,21 @@ export default function CustomersPage({ initialOpenAdd = false }) {
         if (mb) currentDboy = String(mb.id);
       }
     }
+
+    let parsedSlabs = { '0.5': 2, '1.0': 2, '1.5': 3, '2.0': 4, '2.5': 5, '3.0': 6 };
+    if (customer.custom_delivery_charges) {
+      try {
+        const parsed = typeof customer.custom_delivery_charges === 'string'
+          ? JSON.parse(customer.custom_delivery_charges)
+          : customer.custom_delivery_charges;
+        if (parsed && typeof parsed === 'object') {
+          parsedSlabs = { ...parsedSlabs, ...parsed };
+        }
+      } catch (e) {
+        console.warn('Could not parse customer custom_delivery_charges:', e);
+      }
+    }
+
     setFormData({
       name: customer.name,
       phone: customer.phone,
@@ -670,7 +687,9 @@ export default function CustomersPage({ initialOpenAdd = false }) {
       notes: customer.notes || '',
       advance_balance: adv,
       initial_advance: adv,
-      serial_no: customer.serial_no || ''
+      serial_no: customer.serial_no || '',
+      delivery_charge_type: customer.delivery_charge_type || 'STANDARD',
+      custom_delivery_charges: parsedSlabs
     });
     setFormError('');
     setIsAddModalOpen(true);
@@ -753,7 +772,11 @@ export default function CustomersPage({ initialOpenAdd = false }) {
         notes: formData.notes || '',
         serial_no: formData.serial_no !== '' && formData.serial_no !== null && formData.serial_no !== undefined
           ? parseInt(formData.serial_no, 10) || 0
-          : 0
+          : 0,
+        delivery_charge_type: formData.customer_category === 'BULK_HOTEL' ? 'STANDARD' : (formData.delivery_charge_type || 'STANDARD'),
+        custom_delivery_charges: formData.customer_category !== 'BULK_HOTEL' && formData.delivery_charge_type === 'CUSTOM'
+          ? (formData.custom_delivery_charges || {})
+          : null
       };
 
       const savedCustomerId = editingCustomer ? editingCustomer.id : null;
@@ -1521,6 +1544,21 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                         </td>
                         <td>
                           {renderBillingBadge(c)}
+                          {c.delivery_charge_type === 'CUSTOM' && (
+                            <div style={{ marginTop: '3px' }}>
+                              <span style={{
+                                background: '#fffbeb',
+                                color: '#b45309',
+                                border: '1px solid #fde68a',
+                                borderRadius: '4px',
+                                padding: '1px 6px',
+                                fontSize: '0.68rem',
+                                fontWeight: '800'
+                              }}>
+                                🏷️ Special Del Rate
+                              </span>
+                            </div>
+                          )}
                         </td>
                         <td>
                           <div style={{ fontWeight: '600' }}>{c.phone}</div>
@@ -1647,7 +1685,22 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                     )}
 
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginTop: '2px' }}>
-                      {renderBillingBadge(c)}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        {renderBillingBadge(c)}
+                        {c.delivery_charge_type === 'CUSTOM' && (
+                          <span style={{
+                            background: '#fffbeb',
+                            color: '#b45309',
+                            border: '1px solid #fde68a',
+                            borderRadius: '4px',
+                            padding: '2px 6px',
+                            fontSize: '0.68rem',
+                            fontWeight: '800'
+                          }}>
+                            🏷️ Special Del Rate
+                          </span>
+                        )}
+                      </div>
 
                       {c.phone && (
                         <a
@@ -1968,6 +2021,21 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                         </td>
                         <td>
                           {renderBillingBadge(c)}
+                          {c.delivery_charge_type === 'CUSTOM' && (
+                            <div style={{ marginTop: '3px' }}>
+                              <span style={{
+                                background: '#fffbeb',
+                                color: '#b45309',
+                                border: '1px solid #fde68a',
+                                borderRadius: '4px',
+                                padding: '1px 6px',
+                                fontSize: '0.68rem',
+                                fontWeight: '800'
+                              }}>
+                                🏷️ Special Del Rate
+                              </span>
+                            </div>
+                          )}
                         </td>
                         <td>
                           <div style={{ fontWeight: '600' }}>{c.phone}</div>
@@ -2121,7 +2189,22 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                     )}
 
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginTop: '2px' }}>
-                      {renderBillingBadge(c)}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        {renderBillingBadge(c)}
+                        {c.delivery_charge_type === 'CUSTOM' && (
+                          <span style={{
+                            background: '#fffbeb',
+                            color: '#b45309',
+                            border: '1px solid #fde68a',
+                            borderRadius: '4px',
+                            padding: '2px 6px',
+                            fontSize: '0.68rem',
+                            fontWeight: '800'
+                          }}>
+                            🏷️ Special Del Rate
+                          </span>
+                        )}
+                      </div>
 
                       {c.phone && (
                         <a
@@ -2507,6 +2590,143 @@ export default function CustomersPage({ initialOpenAdd = false }) {
               </div>
             </div>
           )}
+
+          {/* Delivery Charge Type (Requirement 1: Standard vs Special / Custom) */}
+          <div style={{
+            marginBottom: '16px',
+            padding: '14px',
+            borderRadius: 'var(--radius-md)',
+            background: formData.delivery_charge_type === 'CUSTOM' ? '#fffdf7' : '#f8fafc',
+            border: `1.5px solid ${formData.delivery_charge_type === 'CUSTOM' ? '#fde68a' : 'var(--border-color)'}`
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+              <label className="form-label" style={{ fontWeight: 800, fontSize: '0.9rem', margin: 0 }}>
+                Delivery Charge Type *
+              </label>
+              {formData.delivery_charge_type === 'CUSTOM' && (
+                <span style={{ fontSize: '0.72rem', background: '#d97706', color: '#ffffff', padding: '2px 8px', borderRadius: '4px', fontWeight: 800 }}>
+                  Special Discounted Rates
+                </span>
+              )}
+            </div>
+
+            {formData.customer_category === 'BULK_HOTEL' ? (
+              <div style={{ fontSize: '0.82rem', color: '#475569', fontStyle: 'italic', padding: '4px 0' }}>
+                ℹ Bulk / Hotel / Restaurant customers have ₹0 delivery charge according to parlour business rules.
+              </div>
+            ) : (
+              <>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px', marginBottom: formData.delivery_charge_type === 'CUSTOM' ? '12px' : 0 }}>
+                  <label style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '10px',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    border: `1.5px solid ${formData.delivery_charge_type !== 'CUSTOM' ? '#2563eb' : '#cbd5e1'}`,
+                    background: formData.delivery_charge_type !== 'CUSTOM' ? '#eff6ff' : '#ffffff',
+                    cursor: 'pointer'
+                  }}>
+                    <input
+                      type="radio"
+                      name="delivery_charge_type"
+                      value="STANDARD"
+                      checked={formData.delivery_charge_type !== 'CUSTOM'}
+                      onChange={() => setFormData({ ...formData, delivery_charge_type: 'STANDARD' })}
+                      style={{ marginTop: '3px' }}
+                    />
+                    <div>
+                      <div style={{ fontWeight: 800, fontSize: '0.85rem', color: formData.delivery_charge_type !== 'CUSTOM' ? '#1e40af' : '#1e293b' }}>
+                        A. Standard Delivery Charges
+                      </div>
+                      <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px' }}>
+                        Existing standard parlour rules (500ml = ₹2, 1L = ₹3, 1.5L = ₹4.50, 2L = ₹6, etc.).
+                      </div>
+                    </div>
+                  </label>
+
+                  <label style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '10px',
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    border: `1.5px solid ${formData.delivery_charge_type === 'CUSTOM' ? '#d97706' : '#cbd5e1'}`,
+                    background: formData.delivery_charge_type === 'CUSTOM' ? '#fffdf7' : '#ffffff',
+                    cursor: 'pointer'
+                  }}>
+                    <input
+                      type="radio"
+                      name="delivery_charge_type"
+                      value="CUSTOM"
+                      checked={formData.delivery_charge_type === 'CUSTOM'}
+                      onChange={() => setFormData({ ...formData, delivery_charge_type: 'CUSTOM' })}
+                      style={{ marginTop: '3px' }}
+                    />
+                    <div>
+                      <div style={{ fontWeight: 800, fontSize: '0.85rem', color: formData.delivery_charge_type === 'CUSTOM' ? '#b45309' : '#1e293b' }}>
+                        B. Special / Custom Delivery Charges
+                      </div>
+                      <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px' }}>
+                        For negotiated discounted customers. Configure charges per quantity slab.
+                      </div>
+                    </div>
+                  </label>
+                </div>
+
+                {formData.delivery_charge_type === 'CUSTOM' && (
+                  <div style={{ background: '#ffffff', border: '1px solid #fed7aa', borderRadius: '8px', padding: '12px' }}>
+                    <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#92400e', marginBottom: '8px' }}>
+                      Configure Delivery Charges for Each Quantity Slab (₹):
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))', gap: '8px' }}>
+                      {[
+                        { key: '0.5', label: '500 ml', example: '2' },
+                        { key: '1.0', label: '1 litre', example: '2' },
+                        { key: '1.5', label: '1.5 litres', example: '3' },
+                        { key: '2.0', label: '2 litres', example: '4' },
+                        { key: '2.5', label: '2.5 litres', example: '5' },
+                        { key: '3.0', label: '3 litres', example: '6' }
+                      ].map((slab) => (
+                        <div key={slab.key} style={{ background: '#fafaf9', border: '1px solid #e7e5e4', borderRadius: '6px', padding: '8px 10px' }}>
+                          <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#44403c' }}>
+                            {slab.label}
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
+                            <span style={{ fontSize: '0.85rem', fontWeight: 800, color: '#78716c' }}>₹</span>
+                            <input
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              placeholder={slab.example}
+                              className="form-input"
+                              style={{ padding: '4px 8px', fontSize: '0.9rem', fontWeight: 800, height: '32px' }}
+                              value={formData.custom_delivery_charges?.[slab.key] !== undefined ? formData.custom_delivery_charges[slab.key] : slab.example}
+                              onChange={(e) => {
+                                const val = e.target.value === '' ? '' : parseFloat(e.target.value);
+                                setFormData({
+                                  ...formData,
+                                  custom_delivery_charges: {
+                                    ...formData.custom_delivery_charges,
+                                    [slab.key]: val
+                                  }
+                                });
+                              }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <div style={{ marginTop: '10px', fontSize: '0.74rem', color: '#78716c', lineHeight: 1.5, background: '#fffbeb', padding: '8px 10px', borderRadius: '6px', border: '1px solid #fef3c7' }}>
+                      <div>• Delivery charge calculates strictly from <strong>actual daily delivered volume</strong>, not customer's subscription.</div>
+                      <div>• If customer normally takes 1L but receives 500ml on one day, the 500ml rate applies for that day without touching subscription.</div>
+                      <div>• Changes only affect future deliveries; previous bills and history are safely preserved.</div>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
 
           <div className="form-row">
             <div className="form-group">

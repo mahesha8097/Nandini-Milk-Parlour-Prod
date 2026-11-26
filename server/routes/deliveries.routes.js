@@ -90,7 +90,8 @@ async function syncDeliveriesForDate(dateStr, deliveryBoyId = null, agentId = nu
     SELECT s.*, 
            p.name as product_name, p.category, p.variant_label, p.unit_volume_litres,
            p.selling_price, p.delivery_charge_type, p.fixed_delivery_charge,
-           c.id as customer_id, c.customer_category, c.billing_type, c.delivery_boy_id, c.agent_id as cust_agent_id
+           c.id as customer_id, c.customer_category, c.billing_type, c.delivery_boy_id, c.agent_id as cust_agent_id,
+           c.delivery_charge_type as cust_delivery_charge_type, c.custom_delivery_charges as cust_custom_delivery_charges
     FROM subscriptions s
     JOIN customers c ON s.customer_id = c.id
     JOIN products p ON s.product_id = p.id
@@ -176,6 +177,8 @@ async function syncDeliveriesForDate(dateStr, deliveryBoyId = null, agentId = nu
       customerSubsMap.set(s.customer_id, {
         customer_id: s.customer_id,
         customer_category: s.customer_category,
+        delivery_charge_type: s.cust_delivery_charge_type || 'STANDARD',
+        custom_delivery_charges: s.cust_custom_delivery_charges,
         billing_type: s.billing_type,
         delivery_boy_id: s.delivery_boy_id,
         agent_id: s.cust_agent_id,
@@ -239,7 +242,7 @@ async function syncDeliveriesForDate(dateStr, deliveryBoyId = null, agentId = nu
     if (!hasMissing) continue;
 
     const calculated = calculateDeliveryChargesForCustomerDay(
-      cust.customer_category,
+      cust,
       items.filter(it => it.quantity > 0),
       cust.billing_type
     );
@@ -334,6 +337,7 @@ router.get('/', verifyToken, async (req, res) => {
       SELECT d.*, 
              c.name as customer_name, c.phone as customer_phone, c.address as customer_address,
              c.route as customer_route, c.customer_category, c.billing_type,
+             c.delivery_charge_type, c.custom_delivery_charges,
              c.serial_no as customer_serial_no, c.serial_no,
              c.coupon_balance, c.advance_balance, c.pending_balance,
              c.zone_id, c.flat_no,
@@ -733,7 +737,10 @@ async function recalculateCustomerDayDeliveries(customerId, deliveryDate) {
     }
   }
 
-  const calculated = calculateDeliveryChargesForCustomerDay(customer.customer_category, nonSkippedItems, customer.billing_type);
+  const calculated = calculateDeliveryChargesForCustomerDay(customer, nonSkippedItems, customer.billing_type);
+  if (calculated.validationError) {
+    return res.status(400).json({ error: calculated.validationError });
+  }
 
   for (const d of dayDeliveries) {
     if (d.status === 'SKIPPED' || d.quantity === 0) {
@@ -1460,10 +1467,14 @@ router.post('/temporary-change', verifyToken, async (req, res) => {
       }));
 
     const calculatedCharges = calculateDeliveryChargesForCustomerDay(
-      customer.customer_category,
+      customer,
       activeForCharges,
       customer.billing_type
     );
+
+    if (calculatedCharges.validationError) {
+      return res.status(400).json({ error: calculatedCharges.validationError });
+    }
 
     for (const d of dayDeliveries) {
       if (d.status === 'SKIPPED' || d.quantity === 0) {
@@ -1618,7 +1629,7 @@ router.post('/extra', verifyToken, async (req, res) => {
         const newQty = (existing.status === 'SKIPPED' && existing.quantity === 0) ? qty : (existing.quantity + qty);
         const totalProductAmount = parseFloat((product.selling_price * newQty).toFixed(2));
 
-        const calc = calculateDeliveryChargesForCustomerDay(customer.customer_category, [{
+        const calc = calculateDeliveryChargesForCustomerDay(customer, [{
           productId: product.id,
           productName: product.name,
           category: product.category,
@@ -1660,7 +1671,7 @@ router.post('/extra', verifyToken, async (req, res) => {
       } else {
         // Insert new delivery record
         const totalProductAmount = parseFloat((product.selling_price * qty).toFixed(2));
-        const calc = calculateDeliveryChargesForCustomerDay(customer.customer_category, [{
+        const calc = calculateDeliveryChargesForCustomerDay(customer, [{
           productId: product.id,
           productName: product.name,
           category: product.category,
@@ -1802,7 +1813,7 @@ router.post('/adhoc', verifyToken, async (req, res) => {
     if (existing) {
       const newQty = existing.quantity + qty;
       const totalProduct = parseFloat((product.selling_price * newQty).toFixed(2));
-      const itemCalc = calculateDeliveryChargesForCustomerDay(customer.customer_category, [{
+      const itemCalc = calculateDeliveryChargesForCustomerDay(customer, [{
         productId: product.id,
         productName: product.name,
         category: product.category,
@@ -1826,7 +1837,7 @@ router.post('/adhoc', verifyToken, async (req, res) => {
       deliveryId = existing.id;
     } else {
       const totalProduct = parseFloat((product.selling_price * qty).toFixed(2));
-      const itemCalc = calculateDeliveryChargesForCustomerDay(customer.customer_category, [{
+      const itemCalc = calculateDeliveryChargesForCustomerDay(customer, [{
         productId: product.id,
         productName: product.name,
         category: product.category,

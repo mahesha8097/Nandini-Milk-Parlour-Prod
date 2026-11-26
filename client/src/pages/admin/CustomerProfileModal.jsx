@@ -579,6 +579,11 @@ export default function CustomerProfileModal({
                     {customer.billing_type === 'PREPAID' ? 'Prepaid (Advance)' : 'Postpaid'}
                   </span>
                 )}
+                {customer.delivery_charge_type === 'CUSTOM' && (
+                  <span className="badge" style={{ background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a', fontWeight: '800' }}>
+                    🏷️ Special Del Rate
+                  </span>
+                )}
               </div>
             </div>
 

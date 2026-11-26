@@ -127,6 +127,8 @@ if (isProduction && process.env.DATABASE_URL) {
             ALTER TABLE customers ADD COLUMN IF NOT EXISTS flat_no TEXT;
             ALTER TABLE customers ADD COLUMN IF NOT EXISTS zone_id INTEGER REFERENCES zones(id) ON DELETE SET NULL;
             ALTER TABLE customers ADD COLUMN IF NOT EXISTS coupon_balance INTEGER DEFAULT 0;
+            ALTER TABLE customers ADD COLUMN IF NOT EXISTS delivery_charge_type TEXT DEFAULT 'STANDARD';
+            ALTER TABLE customers ADD COLUMN IF NOT EXISTS custom_delivery_charges TEXT;
             ALTER TABLE customers DROP CONSTRAINT IF EXISTS customers_billing_type_check;
             ALTER TABLE customers ADD CONSTRAINT customers_billing_type_check CHECK(billing_type IN ('PREPAID', 'POSTPAID', 'WEEKLY', 'COUPON', 'DAILY'));
           `);
@@ -582,6 +584,8 @@ if (isProduction && process.env.DATABASE_URL) {
         advance_balance REAL DEFAULT 0.0,
         pending_balance REAL DEFAULT 0.0,
         coupon_balance INTEGER DEFAULT 0,
+        delivery_charge_type TEXT DEFAULT 'STANDARD' CHECK(delivery_charge_type IN ('STANDARD', 'CUSTOM')),
+        custom_delivery_charges TEXT,
         agent_id INTEGER DEFAULT 1,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -960,6 +964,14 @@ if (isProduction && process.env.DATABASE_URL) {
       const hasCouponBal = custTableInfo.some(col => col.name === 'coupon_balance');
       if (!hasCouponBal) {
         db.prepare("ALTER TABLE customers ADD COLUMN coupon_balance INTEGER DEFAULT 0").run();
+      }
+      const hasDeliveryChargeType = custTableInfo.some(col => col.name === 'delivery_charge_type');
+      if (!hasDeliveryChargeType) {
+        db.prepare("ALTER TABLE customers ADD COLUMN delivery_charge_type TEXT DEFAULT 'STANDARD'").run();
+      }
+      const hasCustomDeliveryCharges = custTableInfo.some(col => col.name === 'custom_delivery_charges');
+      if (!hasCustomDeliveryCharges) {
+        db.prepare("ALTER TABLE customers ADD COLUMN custom_delivery_charges TEXT").run();
       }
 
       // Check if customers table in SQLite needs DAILY billing_type

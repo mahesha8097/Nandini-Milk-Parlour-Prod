@@ -1091,6 +1091,56 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     return (qty * (unitPrice + delCharge)).toFixed(2);
   };
 
+  // Helper to calculate custom or standard delivery charges for an item/volume
+  const getDeliveryChargeForVolume = (customer, totalLitres, isCoupon = false) => {
+    if (!customer || customer.customer_category === 'BULK_HOTEL') return { charge: 0, valid: true };
+    if (totalLitres <= 0) return { charge: 0, valid: true };
+
+    if (customer.delivery_charge_type === 'CUSTOM') {
+      let slabs = customer.custom_delivery_charges;
+      if (typeof slabs === 'string') {
+        try { slabs = JSON.parse(slabs); } catch (e) { slabs = null; }
+      }
+      const slabsList = [];
+      if (Array.isArray(slabs)) {
+        for (const item of slabs) {
+          if (!item) continue;
+          let vol = parseFloat(item.volume !== undefined ? item.volume : (item.litres !== undefined ? item.litres : item.qty));
+          if (vol >= 50) vol = vol / 1000;
+          const charge = parseFloat(item.charge !== undefined ? item.charge : (item.rate !== undefined ? item.rate : item.price));
+          if (!isNaN(vol) && !isNaN(charge) && vol > 0) slabsList.push({ volume: vol, charge });
+        }
+      } else if (typeof slabs === 'object' && slabs !== null) {
+        for (const [key, val] of Object.entries(slabs)) {
+          let vol = parseFloat(key);
+          if (vol >= 50) vol = vol / 1000;
+          const charge = parseFloat(val);
+          if (!isNaN(vol) && !isNaN(charge) && vol > 0) slabsList.push({ volume: vol, charge });
+        }
+      }
+      const roundedLitres = parseFloat(Number(totalLitres).toFixed(3));
+      const matchingSlab = slabsList.find(s => Math.abs(s.volume - roundedLitres) < 0.01);
+      if (matchingSlab) {
+        return { charge: parseFloat(matchingSlab.charge.toFixed(2)), valid: true };
+      }
+      const volLabel = roundedLitres >= 1.0 ? `${roundedLitres} litre(s)` : `${Math.round(roundedLitres * 1000)} ml`;
+      return {
+        charge: null,
+        valid: false,
+        error: `No custom delivery charge slab configured for ${volLabel} for this custom discounted customer. Please configure this slab in Edit Customer or adjust quantity.`
+      };
+    }
+
+    // Standard calculation
+    if (isCoupon) {
+      return { charge: parseFloat((totalLitres * 3.0).toFixed(2)), valid: true };
+    }
+    if (totalLitres <= 0.5) {
+      return { charge: 2.0, valid: true };
+    }
+    return { charge: parseFloat((totalLitres * 3.0).toFixed(2)), valid: true };
+  };
+
   // Open Issue / Handover Coupon Book Modal
   const handleOpenIssueCouponModal = (cust) => {
     if (!cust) return;
@@ -1393,6 +1443,30 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     const targetProdId = editForm.product_id ? parseInt(editForm.product_id, 10) : baseProductId;
     const targetProd = products.find(p => p.id === targetProdId);
 
+    const custObj = customers.find(c => String(c.id) === String(currentDel.customer_id)) || currentDel;
+    let unitVol = targetProd?.unit_volume_litres;
+    if (!unitVol || unitVol <= 0) {
+      if (targetProd?.variant_label?.toLowerCase().includes('500')) unitVol = 0.5;
+      else if (targetProd?.variant_label?.toLowerCase().includes('1')) unitVol = 1.0;
+      else unitVol = 0.5;
+    }
+    const totalLitres = parseFloat((targetQty * unitVol).toFixed(3));
+    const isMilk = (targetProd?.category && targetProd.category.trim().toLowerCase() === 'milk') || targetProd?.delivery_charge_type === 'MILK_RULE';
+
+    let optimisticDelCharge = 0;
+    if (isMilk) {
+      const calcResult = getDeliveryChargeForVolume(custObj, totalLitres, custObj.billing_type === 'COUPON');
+      if (!calcResult.valid) {
+        setEditError(calcResult.error);
+        return;
+      }
+      optimisticDelCharge = targetQty === 0 ? 0 : calcResult.charge;
+    } else if (targetProd?.delivery_charge_type === 'FIXED_PER_UNIT') {
+      optimisticDelCharge = targetQty === 0 ? 0 : parseFloat(((targetProd.fixed_delivery_charge || 0) * targetQty).toFixed(2));
+    } else {
+      optimisticDelCharge = 0;
+    }
+
     const payload = {
       delivery_id: currentDel.id,
       customer_id: currentDel.customer_id,
@@ -1414,7 +1488,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
         const newStatus = isSkipped ? 'SKIPPED' : (d.status === 'SKIPPED' ? 'PENDING' : d.status);
         const unitPrice = targetProd ? targetProd.selling_price : (d.unit_price_snapshot || 0);
         const prodTotal = isSkipped ? 0 : parseFloat((unitPrice * targetQty).toFixed(2));
-        const delCharge = isSkipped ? 0 : Number(d.delivery_charge_snapshot || 0);
+        const delCharge = isSkipped ? 0 : optimisticDelCharge;
         return {
           ...d,
           product_id: targetProdId,
@@ -3738,6 +3812,22 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                 <h2 style={{ fontSize: '1.2rem', fontWeight: 900, color: 'var(--text-primary)', margin: 0, wordBreak: 'break-word', lineHeight: 1.3 }}>
                   {activeCustomer.customer_name}
                 </h2>
+                {((activeCustomer.delivery_charge_type === 'CUSTOM') || (customers.find(c => String(c.id) === String(activeCustomer.customer_id))?.delivery_charge_type === 'CUSTOM')) && (
+                  <span style={{
+                    background: '#fffbeb',
+                    color: '#b45309',
+                    border: '1px solid #fde68a',
+                    borderRadius: '6px',
+                    padding: '2px 8px',
+                    fontSize: '0.72rem',
+                    fontWeight: 800,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '3px'
+                  }}>
+                    🏷️ Special Del Rate
+                  </span>
+                )}
               </div>
 
               {/* Status Pill */}
@@ -4013,6 +4103,19 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                           }}>
                             Qty: {item.quantity} {item.quantity === 1 ? 'pkt' : 'pkts'}
                           </span>
+                          {item.delivery_charge_snapshot !== undefined && item.delivery_charge_snapshot !== null && (
+                            <span style={{
+                              background: '#f8fafc',
+                              color: '#475569',
+                              border: '1px solid #cbd5e1',
+                              borderRadius: '6px',
+                              padding: '2px 8px',
+                              fontSize: '0.78rem',
+                              fontWeight: 800
+                            }}>
+                              🚚 Del: ₹{Number(item.delivery_charge_snapshot).toFixed(2)}
+                            </span>
+                          )}
                           {activeCustomer?.billing_type === 'COUPON' && (
                             <span style={{ color: '#059669', fontWeight: 800, fontSize: '0.78rem' }}>🎟️ Coupon</span>
                           )}
@@ -4689,6 +4792,59 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
               style={{ fontSize: '0.85rem', resize: 'vertical' }}
             />
           </div>
+
+          {/* Special Custom Delivery Charge live calculator & slab validation */}
+          {(() => {
+            const custObj = customers.find(c => String(c.id) === String(editingDelivery?.customer_id)) || editingDelivery;
+            const isCustom = custObj?.delivery_charge_type === 'CUSTOM';
+            if (!isCustom) return null;
+
+            const targetProdId = editForm.product_id ? parseInt(editForm.product_id, 10) : editingDelivery?.product_id;
+            const targetProd = products.find(p => p.id === targetProdId);
+            const targetQty = parseInt(editForm.quantity, 10) || 0;
+            let unitVol = targetProd?.unit_volume_litres;
+            if (!unitVol || unitVol <= 0) {
+              if (targetProd?.variant_label?.toLowerCase().includes('500')) unitVol = 0.5;
+              else if (targetProd?.variant_label?.toLowerCase().includes('1')) unitVol = 1.0;
+              else unitVol = 0.5;
+            }
+            const totalLitres = parseFloat((targetQty * unitVol).toFixed(3));
+            const calc = getDeliveryChargeForVolume(custObj, totalLitres, custObj.billing_type === 'COUPON');
+
+            return (
+              <div style={{
+                background: calc.valid ? '#fffbeb' : '#fef2f2',
+                border: `1.5px solid ${calc.valid ? '#fcd34d' : '#f87171'}`,
+                borderRadius: '8px',
+                padding: '10px 12px',
+                fontSize: '0.8rem',
+                color: calc.valid ? '#92400e' : '#991b1b',
+                lineHeight: 1.4
+              }}>
+                <div style={{ fontWeight: 800, marginBottom: '2px', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                  <span>🏷️ Special Discounted Customer</span>
+                  {calc.valid ? (
+                    <span style={{ background: '#dcfce7', color: '#166534', border: '1px solid #86efac', padding: '1px 6px', borderRadius: '4px', fontSize: '0.72rem' }}>
+                      Valid Rate Configured ✓
+                    </span>
+                  ) : (
+                    <span style={{ background: '#fee2e2', color: '#991b1b', border: '1px solid #fca5a5', padding: '1px 6px', borderRadius: '4px', fontSize: '0.72rem' }}>
+                      Slab Warning
+                    </span>
+                  )}
+                </div>
+                {calc.valid ? (
+                  <div>
+                    Configured Delivery Charge for today's delivered volume ({totalLitres >= 1 ? `${totalLitres}L` : `${Math.round(totalLitres * 1000)}ml`}): <strong>₹{Number(calc.charge || 0).toFixed(2)}</strong>.
+                  </div>
+                ) : (
+                  <div style={{ fontWeight: 700 }}>
+                    ⚠️ {calc.error}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Explanatory rules note matching Image 2 */}
           <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '10px 12px', fontSize: '0.76rem', color: '#64748b', lineHeight: 1.5 }}>

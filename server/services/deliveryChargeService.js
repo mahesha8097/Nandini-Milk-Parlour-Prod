@@ -42,11 +42,80 @@ function calculateMilkDeliveryCharge(totalLitres, isCoupon = false) {
 }
 
 /**
+ * Calculates delivery charge for Special / Custom discounted customers
+ * based on their configured quantity slabs.
+ * 
+ * Quantity slabs can be an object: { "0.5": 2.0, "1.0": 2.0, "1.5": 3.0, "2.0": 4.0, "2.5": 5.0, "3.0": 6.0 }
+ * or an array of slabs: [{ volume: 0.5, charge: 2.0 }, ...]
+ * 
+ * @param {number} totalLitres - Actual total milk volume delivered today in litres
+ * @param {string|Object|Array} customDeliveryCharges - Configured custom delivery slabs
+ * @returns {{ charge: number|null, valid: boolean, error?: string, slabVolume?: number }}
+ */
+function calculateCustomDeliveryCharge(totalLitres, customDeliveryCharges) {
+  if (totalLitres <= 0) {
+    return { charge: 0, valid: true, slabVolume: 0 };
+  }
+
+  let slabs = customDeliveryCharges;
+  if (typeof slabs === 'string') {
+    try {
+      slabs = JSON.parse(slabs);
+    } catch (e) {
+      slabs = null;
+    }
+  }
+
+  const slabsList = [];
+  if (Array.isArray(slabs)) {
+    for (const item of slabs) {
+      if (!item) continue;
+      let vol = parseFloat(item.volume !== undefined ? item.volume : (item.litres !== undefined ? item.litres : item.qty));
+      if (vol >= 50) vol = vol / 1000; // E.g. 500ml -> 0.5L
+      const charge = parseFloat(item.charge !== undefined ? item.charge : (item.rate !== undefined ? item.rate : item.price));
+      if (!isNaN(vol) && !isNaN(charge) && vol > 0) {
+        slabsList.push({ volume: vol, charge });
+      }
+    }
+  } else if (typeof slabs === 'object' && slabs !== null) {
+    for (const [key, val] of Object.entries(slabs)) {
+      let vol = parseFloat(key);
+      if (vol >= 50) vol = vol / 1000;
+      const charge = parseFloat(val);
+      if (!isNaN(vol) && !isNaN(charge) && vol > 0) {
+        slabsList.push({ volume: vol, charge });
+      }
+    }
+  }
+
+  const roundedLitres = parseFloat(Number(totalLitres).toFixed(3));
+  const matchingSlab = slabsList.find(s => Math.abs(s.volume - roundedLitres) < 0.01);
+
+  if (matchingSlab) {
+    return {
+      charge: parseFloat(matchingSlab.charge.toFixed(2)),
+      valid: true,
+      slabVolume: matchingSlab.volume
+    };
+  }
+
+  // If actual quantity does not match a configured slab, return validation failure
+  const volLabel = roundedLitres >= 1.0 ? `${roundedLitres} litre(s)` : `${Math.round(roundedLitres * 1000)} ml`;
+  return {
+    charge: null,
+    valid: false,
+    error: `No custom delivery charge slab configured for ${volLabel} for this custom discounted customer. Please configure this slab in Edit Customer or adjust quantity.`
+  };
+}
+
+/**
  * Calculates delivery charges for a list of delivered items for a single customer on a given day.
  * All Milk products (e.g. Shubham + Toned) delivered to the customer on the same day are combined
  * together under the Milk rule:
  * - Standard HOUSE: <= 500ml total is ₹2, 1L is ₹3 (and ₹3/L proportional for > 0.5L).
+ * - Special / Custom Discounted HOUSE: Looked up against customer's configured quantity slabs based on actual daily volume.
  * - COUPON Customers: 1 coupon (500ml) is ₹1.50, 2 coupons (1L) is ₹3.00 (strictly ₹3/L).
+ * - BULK_HOTEL Customers: ₹0 delivery charge.
  * @param {string|Object} customerCategoryOrCustomer - 'HOUSE'/'BULK_HOTEL' or customer object
  * @param {Array} items - Array of { productId, productName, category, unitVolumeLitres, variantLabel, quantity, deliveryChargeType, fixedDeliveryCharge }
  * @param {string} [billingTypeArg] - Optional billing type ('PREPAID', 'POSTPAID', 'COUPON', 'WEEKLY')
@@ -57,10 +126,14 @@ function calculateDeliveryChargesForCustomerDay(customerCategoryOrCustomer, item
 
   let customerCategory = 'HOUSE';
   let billingType = billingTypeArg;
+  let deliveryChargeType = 'STANDARD';
+  let customDeliveryCharges = null;
 
   if (typeof customerCategoryOrCustomer === 'object' && customerCategoryOrCustomer !== null) {
     customerCategory = customerCategoryOrCustomer.customer_category || customerCategoryOrCustomer.category || 'HOUSE';
     billingType = billingType || customerCategoryOrCustomer.billing_type || customerCategoryOrCustomer.billingType;
+    deliveryChargeType = customerCategoryOrCustomer.delivery_charge_type || 'STANDARD';
+    customDeliveryCharges = customerCategoryOrCustomer.custom_delivery_charges;
   } else if (typeof customerCategoryOrCustomer === 'string') {
     customerCategory = customerCategoryOrCustomer;
   }
@@ -77,7 +150,7 @@ function calculateDeliveryChargesForCustomerDay(customerCategoryOrCustomer, item
 
   const isCoupon = billingType === 'COUPON';
 
-  // Bulk / Hotel / Restaurant has ₹0 delivery charge
+  // Bulk / Hotel / Restaurant has ₹0 delivery charge (Rule 1 & Rule 5)
   if (customerCategory === 'BULK_HOTEL') {
     return items.map(item => ({
       ...item,
@@ -107,30 +180,45 @@ function calculateDeliveryChargesForCustomerDay(customerCategoryOrCustomer, item
   }
 
   const results = [];
+  let validationError = null;
 
   // Calculate combined Milk delivery charge
   if (milkItems.length > 0) {
     let totalMilkLitres = 0;
     for (const m of milkItems) {
-      let vol = m.unitVolumeLitres;
+      let vol = m.unitVolumeLitres !== undefined ? m.unitVolumeLitres : (m.unit_volume_litres !== undefined ? m.unit_volume_litres : (m.litres || m.volume));
+      const vLabel = m.variantLabel || m.variant_label || '';
       if (!vol || vol <= 0) {
-        if (m.variantLabel && m.variantLabel.toLowerCase().includes('500')) vol = 0.5;
-        else if (m.variantLabel && m.variantLabel.toLowerCase().includes('1')) vol = 1.0;
+        if (vLabel && vLabel.toLowerCase().includes('500')) vol = 0.5;
+        else if (vLabel && vLabel.toLowerCase().includes('1')) vol = 1.0;
         else vol = 1.0;
       }
       totalMilkLitres += vol * m.quantity;
     }
 
-    const totalMilkDeliveryCharge = calculateMilkDeliveryCharge(totalMilkLitres, isCoupon);
+    let totalMilkDeliveryCharge = 0;
+
+    if (deliveryChargeType === 'CUSTOM') {
+      const customRes = calculateCustomDeliveryCharge(totalMilkLitres, customDeliveryCharges);
+      if (customRes.valid) {
+        totalMilkDeliveryCharge = customRes.charge;
+      } else {
+        validationError = customRes.error;
+        totalMilkDeliveryCharge = 0;
+      }
+    } else {
+      totalMilkDeliveryCharge = calculateMilkDeliveryCharge(totalMilkLitres, isCoupon);
+    }
 
     // Distribute group charge across milk items proportionally
     let remainingCharge = totalMilkDeliveryCharge;
     for (let i = 0; i < milkItems.length; i++) {
       const m = milkItems[i];
-      let vol = m.unitVolumeLitres;
+      let vol = m.unitVolumeLitres !== undefined ? m.unitVolumeLitres : (m.unit_volume_litres !== undefined ? m.unit_volume_litres : (m.litres || m.volume));
+      const vLabel = m.variantLabel || m.variant_label || '';
       if (!vol || vol <= 0) {
-        if (m.variantLabel && m.variantLabel.toLowerCase().includes('500')) vol = 0.5;
-        else if (m.variantLabel && m.variantLabel.toLowerCase().includes('1')) vol = 1.0;
+        if (vLabel && vLabel.toLowerCase().includes('500')) vol = 0.5;
+        else if (vLabel && vLabel.toLowerCase().includes('1')) vol = 1.0;
         else vol = 1.0;
       }
       const itemVol = vol * m.quantity;
@@ -145,10 +233,14 @@ function calculateDeliveryChargesForCustomerDay(customerCategoryOrCustomer, item
         remainingCharge -= itemCharge;
       }
 
-      results.push({
+      const resItem = {
         ...m,
         deliveryCharge: itemCharge
-      });
+      };
+      if (validationError) {
+        resItem.validationError = validationError;
+      }
+      results.push(resItem);
     }
   }
 
@@ -177,6 +269,10 @@ function calculateDeliveryChargesForCustomerDay(customerCategoryOrCustomer, item
     });
   }
 
+  if (validationError) {
+    results.validationError = validationError;
+  }
+
   return results;
 }
 
@@ -192,6 +288,7 @@ function getProductGroupKey(item) {
 
 module.exports = {
   calculateMilkDeliveryCharge,
+  calculateCustomDeliveryCharge,
   calculateDeliveryChargesForCustomerDay,
   getProductGroupKey
 };

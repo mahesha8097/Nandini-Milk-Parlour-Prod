@@ -99,9 +99,27 @@ function MainApplication() {
     }
   };
 
+  // Check if current URL is a public customer orders/statement link from WhatsApp
+  const isPublicStatementRoute = () => {
+    const rawHash = (window.location.hash || '').toLowerCase();
+    const hash = rawHash.replace(/^#\/?/, '#');
+    const path = (window.location.pathname || '').toLowerCase();
+    return (
+      hash.startsWith('#statement') ||
+      hash.startsWith('#orders') ||
+      hash.startsWith('#my-orders') ||
+      path.startsWith('/statement') ||
+      path.startsWith('/orders') ||
+      path.startsWith('/my-orders')
+    );
+  };
+
+  const [isPublicRoute, setIsPublicRoute] = useState(() => isPublicStatementRoute());
+
   // Synchronize on browser back/forward buttons or hash change
   React.useEffect(() => {
     const handleHashChange = () => {
+      if (isPublicStatementRoute()) return;
       const hash = window.location.hash.replace(/^#\/?/, '').trim();
       if (hash && hash !== currentTab) {
         setCurrentTab(hash);
@@ -116,6 +134,7 @@ function MainApplication() {
 
   // Validate active tab on user load and synchronize address bar
   React.useEffect(() => {
+    if (isPublicStatementRoute()) return;
     if (user && currentTab) {
       if (user.role === 'DELIVERY_BOY' && !VALID_DELIVERY_TABS.includes(currentTab)) {
         handleNavigate('dashboard');
@@ -129,22 +148,6 @@ function MainApplication() {
       } catch {}
     }
   }, [user]);
-
-  // Check if current URL is a public customer orders/statement link from WhatsApp
-  const isPublicStatementRoute = () => {
-    const hash = (window.location.hash || '').toLowerCase();
-    const path = (window.location.pathname || '').toLowerCase();
-    return (
-      hash.startsWith('#statement') ||
-      hash.startsWith('#orders') ||
-      hash.startsWith('#my-orders') ||
-      path.startsWith('/statement') ||
-      path.startsWith('/orders') ||
-      path.startsWith('/my-orders')
-    );
-  };
-
-  const [isPublicRoute, setIsPublicRoute] = useState(() => isPublicStatementRoute());
 
   React.useEffect(() => {
     const onLocationChange = () => {

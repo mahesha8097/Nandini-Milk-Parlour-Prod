@@ -615,7 +615,7 @@ router.get('/statement', async (req, res) => {
           const calculatedItems = isCustomSkip
             ? rawItems.map(it => ({ ...it, deliveryCharge: 0 }))
             : calculateDeliveryChargesForCustomerDay(
-                customer.customer_category,
+                customer,
                 rawItems,
                 customer.billing_type
               );
