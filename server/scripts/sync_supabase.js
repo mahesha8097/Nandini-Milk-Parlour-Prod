@@ -101,6 +101,32 @@ async function syncSupabase() {
       console.log('Created daily_indent_items table successfully!');
     }
 
+    // 3. Check & create excel_reports table
+    const excelCheck = await pool.query(`
+      SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'excel_reports'
+    `);
+    if (excelCheck.rows.length === 0) {
+      console.log('Creating excel_reports table in Supabase...');
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS excel_reports (
+          id SERIAL PRIMARY KEY,
+          billing_month TEXT NOT NULL,
+          file_name TEXT NOT NULL,
+          file_url TEXT NOT NULL,
+          file_path TEXT,
+          file_size INTEGER DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'COMPLETED',
+          trigger_type TEXT NOT NULL DEFAULT 'MANUAL',
+          summary_json TEXT,
+          agent_id INTEGER DEFAULT 1,
+          created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS'),
+          updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS')
+        );
+        CREATE INDEX IF NOT EXISTS idx_pg_excel_reports_month ON excel_reports(billing_month);
+      `);
+      console.log('Created excel_reports table successfully!');
+    }
+
     console.log('Supabase PostgreSQL database schema is 100% synchronized and verified!');
   } catch (err) {
     console.error('Error syncing Supabase schema:', err);

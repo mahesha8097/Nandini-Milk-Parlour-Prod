@@ -103,11 +103,12 @@ function addDays(dateStr, days) {
 
 class IndentService {
   /**
-   * Return standard Nandini items template
+   * Return standard Nandini items template merged with all active catalogue products
    */
-  getDefaultTemplate() {
-    return DEFAULT_NANDINI_TEMPLATE.map(it => ({
+  getDefaultTemplate(agentId = 1) {
+    const templateItems = DEFAULT_NANDINI_TEMPLATE.map(it => ({
       ...it,
+      product_id: null,
       opening_stock: 0,
       inward_qty: 0,
       closing_stock: 0,
@@ -116,6 +117,62 @@ class IndentService {
       sold_qty: 0,
       margin_per_unit: Number((it.selling_price - it.purchase_price).toFixed(2))
     }));
+
+    try {
+      const activeProducts = db.prepare(
+        'SELECT * FROM products WHERE is_active = 1 AND (agent_id = ? OR agent_id = 1) ORDER BY category ASC, name ASC, variant_label ASC'
+      ).all(agentId);
+
+      const norm = (str) => (str || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+      for (const prod of activeProducts) {
+        const prodNorm = norm(prod.name);
+        const varNorm = norm(prod.variant_label);
+
+        // Try finding matching item in templateItems
+        const match = templateItems.find(t => {
+          const tNorm = norm(t.product_name);
+          const tVar = norm(t.unit_label);
+          const nameMatches = tNorm.includes(prodNorm) || prodNorm.includes(tNorm);
+          const varMatches = !varNorm || !tVar || tVar.includes(varNorm) || varNorm.includes(tVar) || tNorm.includes(varNorm);
+          return nameMatches && varMatches;
+        });
+
+        if (match) {
+          if (!match.product_id) match.product_id = prod.id;
+        } else {
+          // If this active product is not already in templateItems (by product_id or exact name + variant)
+          const alreadyIn = templateItems.some(t =>
+            (t.product_id && t.product_id === prod.id) ||
+            (norm(t.product_name) === prodNorm && norm(t.unit_label) === varNorm)
+          );
+          if (!alreadyIn) {
+            const purchase = Number(prod.purchase_price || 0);
+            const selling = Number(prod.selling_price || 0);
+            templateItems.push({
+              product_id: prod.id,
+              item_code: prod.variant_label ? `[${prod.variant_label}]` : '',
+              product_name: prod.name.toUpperCase(),
+              category: prod.category || 'Dairy',
+              unit_label: prod.variant_label || 'Pkt',
+              purchase_price: purchase,
+              selling_price: selling,
+              margin_per_unit: Number((selling - purchase).toFixed(2)),
+              opening_stock: 0,
+              inward_qty: 0,
+              closing_stock: 0,
+              damaged_qty: 0,
+              missing_qty: 0,
+              sold_qty: 0
+            });
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('Could not query active products for template:', e.message);
+    }
+
+    return templateItems;
   }
 
   /**
@@ -137,7 +194,9 @@ class IndentService {
         'SELECT id FROM daily_indents WHERE agent_id = ? AND indent_date = ?'
       ).get(agentId, prevDate);
 
+      const defaultTemplate = this.getDefaultTemplate(agentId);
       let suggestedItems = [];
+
       if (prevIndent) {
         const prevItems = await db.prepare(
           'SELECT * FROM daily_indent_items WHERE indent_id = ?'
@@ -164,8 +223,19 @@ class IndentService {
           profit_earned: 0,
           notes: ''
         }));
+
+        // Merge any active products from defaultTemplate not in prevItems
+        for (const tmpl of defaultTemplate) {
+          const alreadyExists = suggestedItems.some(s =>
+            (tmpl.product_id && s.product_id === tmpl.product_id) ||
+            s.product_name.toLowerCase().trim() === tmpl.product_name.toLowerCase().trim()
+          );
+          if (!alreadyExists) {
+            suggestedItems.push(tmpl);
+          }
+        }
       } else {
-        suggestedItems = this.getDefaultTemplate();
+        suggestedItems = defaultTemplate;
       }
 
       return {

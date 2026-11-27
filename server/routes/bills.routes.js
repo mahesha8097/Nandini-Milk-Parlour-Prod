@@ -80,6 +80,19 @@ router.post('/generate-advance-monthly', requireAdmin, async (req, res) => {
       billingBasis: 'SUBSCRIPTION',
       agentId: req.agentId || 1
     });
+
+    // Automatic complete Excel report generation (non-blocking)
+    try {
+      const completeExcelService = require('../services/completeMonthlyBillingExcelService');
+      completeExcelService.generateAndSaveMonthlyReport(targetMonth, {
+        agentId: req.agentId || 1,
+        triggerType: 'BILLING_COMPLETION',
+        userId: req.user?.id || null
+      }).catch(e => console.warn('[Excel Hook] Background generation note:', e.message));
+    } catch (excelErr) {
+      console.warn('[Excel Hook] Non-blocking report trigger note:', excelErr.message);
+    }
+
     res.json({
       message: `Advance monthly bills generated for ${targetMonth}`,
       summary: result
@@ -275,39 +288,86 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
         );
         savedBillId = existingMatch.id;
       } else {
-        const insertRes = await db.prepare(`
-          INSERT INTO bills (
-            bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
-            total_deliveries_count, product_subtotal, delivery_charges_total, gross_amount,
-            previous_due, advance_adjusted, net_payable, paid_amount, status, lifecycle_stage,
-            items_json, notes, start_date, end_date, agent_id, created_at, updated_at
-          ) VALUES (
-            ?, ?, ?, ?, ?, ?,
-            ?, ?, ?, ?,
-            0, ?, ?, 0, ?, 'FINALIZED',
-            ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
-          )
-        `).run(
-          billNumber,
-          customer.id,
-          billing_month,
-          customerBillingType,
-          billDate,
-          dueDate,
-          scheduledCount,
-          finalProdSubtotal,
-          finalDelCharges,
-          finalGross,
-          finalAdvAdj,
-          finalNet,
-          billStatus,
-          itemsJsonPayload,
-          billNotes,
-          billStartDate,
-          billEndDate,
-          customer.agent_id || req.agentId || 1
-        );
-        savedBillId = insertRes.lastInsertRowid;
+        try {
+          const insertRes = await db.prepare(`
+            INSERT INTO bills (
+              bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
+              total_deliveries_count, product_subtotal, delivery_charges_total, gross_amount,
+              previous_due, advance_adjusted, net_payable, paid_amount, status, lifecycle_stage,
+              items_json, notes, start_date, end_date, agent_id, created_at, updated_at
+            ) VALUES (
+              ?, ?, ?, ?, ?, ?,
+              ?, ?, ?, ?,
+              0, ?, ?, 0, ?, 'FINALIZED',
+              ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
+            )
+          `).run(
+            billNumber,
+            customer.id,
+            billing_month,
+            customerBillingType,
+            billDate,
+            dueDate,
+            scheduledCount,
+            finalProdSubtotal,
+            finalDelCharges,
+            finalGross,
+            finalAdvAdj,
+            finalNet,
+            billStatus,
+            itemsJsonPayload,
+            billNotes,
+            billStartDate,
+            billEndDate,
+            customer.agent_id || req.agentId || 1
+          );
+          savedBillId = insertRes.lastInsertRowid;
+        } catch (insertErr) {
+          if (insertErr.message && (insertErr.message.includes('bills.customer_id, bills.billing_month, bills.billing_type') || insertErr.message.includes('unique constraint') || insertErr.message.includes('duplicate key'))) {
+            const fallbackBill = await db.prepare(`
+              SELECT id FROM bills
+              WHERE customer_id = ? AND billing_month = ? AND billing_type = ?
+              ORDER BY id DESC LIMIT 1
+            `).get(customer.id, billing_month, customerBillingType);
+            if (fallbackBill) {
+              await db.prepare(`
+                UPDATE bills
+                SET total_deliveries_count = ?,
+                    product_subtotal = ?,
+                    delivery_charges_total = ?,
+                    gross_amount = ?,
+                    advance_adjusted = ?,
+                    net_payable = ?,
+                    status = ?,
+                    items_json = ?,
+                    notes = ?,
+                    start_date = ?,
+                    end_date = ?,
+                    lifecycle_stage = 'FINALIZED',
+                    updated_at = datetime('now', 'localtime')
+                WHERE id = ?
+              `).run(
+                scheduledCount,
+                finalProdSubtotal,
+                finalDelCharges,
+                finalGross,
+                finalAdvAdj,
+                finalNet,
+                billStatus,
+                itemsJsonPayload,
+                billNotes,
+                billStartDate,
+                billEndDate,
+                fallbackBill.id
+              );
+              savedBillId = fallbackBill.id;
+            } else {
+              throw insertErr;
+            }
+          } else {
+            throw insertErr;
+          }
+        }
       }
 
       if (finalNet > 0) {
@@ -573,6 +633,19 @@ router.post('/generate-monthly', requireAdmin, async (req, res) => {
       billingBasis: billingBasis || 'AUTO',
       agentId: req.agentId || 1
     });
+
+    // Automatic complete Excel report generation (non-blocking)
+    try {
+      const completeExcelService = require('../services/completeMonthlyBillingExcelService');
+      completeExcelService.generateAndSaveMonthlyReport(targetMonth, {
+        agentId: req.agentId || 1,
+        triggerType: 'BILLING_COMPLETION',
+        userId: req.user?.id || null
+      }).catch(e => console.warn('[Excel Hook] Background generation note:', e.message));
+    } catch (excelErr) {
+      console.warn('[Excel Hook] Non-blocking report trigger note:', excelErr.message);
+    }
+
     res.json({
       message: `Monthly bill generation completed for ${targetMonth}`,
       summary: result

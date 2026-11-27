@@ -543,7 +543,7 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
             onClick={() => {
               clearTimeout(undoTimerRef.current);
               clearInterval(undoCountdownRef.current);
-              api.delete(`/payments/${undoToast.paymentId}/permanent`).catch(() => {});
+              api.delete(`/payments/${undoToast.paymentId}/permanent`).catch(() => { });
               setUndoToast(null);
             }}
             style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '4px' }}

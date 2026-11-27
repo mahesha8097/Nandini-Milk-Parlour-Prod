@@ -82,6 +82,7 @@ export default function CustomerProfileModal({
   // Bill management in profile
   const [selectedBillId, setSelectedBillId] = useState(null);
   const [billLoading, setBillLoading] = useState(false);
+  const billGeneratingLockRef = React.useRef(false);
   const [billSuccessMsg, setBillSuccessMsg] = useState('');
   const [showBillGeneratorModal, setShowBillGeneratorModal] = useState(false);
   const currentMonthStr = todayStr.slice(0, 7);
@@ -467,7 +468,8 @@ export default function CustomerProfileModal({
   };
 
   const handleGenerateOrRecalculateBill = async (targetMonth = null, basis = 'AUTO') => {
-    if (billLoading) return;
+    if (billLoading || billGeneratingLockRef.current) return;
+    billGeneratingLockRef.current = true;
     let monthToUse = targetMonth || billingMonth || currentMonthStr;
 
     let effBasis = basis;
@@ -510,11 +512,13 @@ export default function CustomerProfileModal({
       alert(err.message || 'Failed to generate/recalculate bill');
     } finally {
       setBillLoading(false);
+      billGeneratingLockRef.current = false;
     }
   };
 
   const handleRecalculateSpecificBill = async (billId, basis = 'AUTO') => {
-    if (billLoading) return;
+    if (billLoading || billGeneratingLockRef.current) return;
+    billGeneratingLockRef.current = true;
     try {
       setBillLoading(true);
       const res = await api.post(`/bills/${billId}/regenerate`, { billingBasis: basis });
@@ -525,6 +529,7 @@ export default function CustomerProfileModal({
       alert(err.message || 'Failed to recalculate bill');
     } finally {
       setBillLoading(false);
+      billGeneratingLockRef.current = false;
     }
   };
 

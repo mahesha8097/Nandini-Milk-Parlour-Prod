@@ -86,6 +86,15 @@ export default function ReportsPage() {
   const [selectedLog, setSelectedLog] = useState(null);
 
   // =========================================================================
+  // 3. EXCEL EXPORTS & MONTHLY BILLING WORKBOOKS STATE
+  // =========================================================================
+  const [excelReports, setExcelReports] = useState([]);
+  const [loadingExcelReports, setLoadingExcelReports] = useState(false);
+  const [selectedExcelMonth, setSelectedExcelMonth] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
+  const [generatingExcel, setGeneratingExcel] = useState(false);
+  const [excelGenMessage, setExcelGenMessage] = useState(null);
+
+  // =========================================================================
   // DATE RANGE CALCULATIONS & PRESET HANDLERS
   // =========================================================================
   const applyPreset = (preset) => {
@@ -242,8 +251,65 @@ export default function ReportsPage() {
   useEffect(() => {
     if (activeTab === 'EMAIL_REPORTS') {
       fetchEmailStatus();
+    } else if (activeTab === 'EXCEL_EXPORTS') {
+      fetchExcelReports();
     }
   }, [activeTab]);
+
+  // =========================================================================
+  // ACTIONS: EXCEL EXPORTS & MONTHLY WORKBOOKS
+  // =========================================================================
+  const fetchExcelReports = async () => {
+    try {
+      setLoadingExcelReports(true);
+      const res = await api.get('/reports/excel-reports');
+      setExcelReports(Array.isArray(res) ? res : []);
+    } catch (err) {
+      console.warn('Failed to load excel reports history:', err.message);
+    } finally {
+      setLoadingExcelReports(false);
+    }
+  };
+
+  const handleGenerateExcelReport = async () => {
+    try {
+      setGeneratingExcel(true);
+      setExcelGenMessage(null);
+      const res = await api.post('/reports/excel-reports/generate', { month: selectedExcelMonth });
+      setExcelGenMessage({ type: 'success', text: res.message || `Monthly Excel report successfully generated for ${selectedExcelMonth}!` });
+      await fetchExcelReports();
+    } catch (err) {
+      setExcelGenMessage({ type: 'error', text: err.message || 'Failed to generate Excel report' });
+    } finally {
+      setGeneratingExcel(false);
+    }
+  };
+
+  const handleDownloadExcelWorkbook = async (reportOrMonth) => {
+    try {
+      let queryUrl = '/reports/excel-reports/download';
+      let downloadFileName = `Nandini_Monthly_Billing_Report_${selectedExcelMonth}.xlsx`;
+
+      if (typeof reportOrMonth === 'string') {
+        queryUrl += `?month=${reportOrMonth}`;
+      } else if (reportOrMonth?.id) {
+        queryUrl += `?id=${reportOrMonth.id}`;
+        if (reportOrMonth.file_name) downloadFileName = reportOrMonth.file_name;
+      }
+
+      const blob = await api.getBlob(queryUrl);
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = downloadFileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      alert(err.message || 'Failed to download Excel report');
+    }
+  };
 
   // =========================================================================
   // ACTIONS: PREVIEW & SEND ON-DEMAND EMAIL REPORT
@@ -372,6 +438,15 @@ export default function ReportsPage() {
                 {exporting ? 'Generating Excel...' : 'Export Excel (.xlsx)'}
               </button>
             </>
+          ) : activeTab === 'EXCEL_EXPORTS' ? (
+            <>
+              <button onClick={fetchExcelReports} className="btn btn-outline btn-sm" disabled={loadingExcelReports}>
+                <RefreshCw size={16} className={loadingExcelReports ? 'spin' : ''} /> Refresh Reports
+              </button>
+              <button onClick={() => handleDownloadExcelWorkbook(selectedExcelMonth)} className="btn btn-success btn-sm">
+                <Download size={16} /> Download {selectedExcelMonth} Workbook
+              </button>
+            </>
           ) : (
             <button onClick={fetchEmailStatus} className="btn btn-outline btn-sm" disabled={emailLoading}>
               <RefreshCw size={16} className={emailLoading ? 'spin' : ''} /> Refresh Status & Logs
@@ -381,7 +456,7 @@ export default function ReportsPage() {
       </div>
 
       {/* Main Mode Toggle Tabs */}
-      <div style={{ display: 'flex', gap: '8px', marginBottom: '18px', borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
+      <div style={{ display: 'flex', gap: '8px', marginBottom: '18px', borderBottom: '1px solid var(--border-color)', paddingBottom: '10px', flexWrap: 'wrap' }}>
         <button
           onClick={() => setActiveTab('STANDARD')}
           className={`btn btn-sm ${activeTab === 'STANDARD' ? 'btn-primary' : 'btn-outline'}`}
@@ -389,6 +464,17 @@ export default function ReportsPage() {
         >
           <FileBarChart size={16} />
           Standard Audit Reports
+        </button>
+        <button
+          onClick={() => { setActiveTab('EXCEL_EXPORTS'); fetchExcelReports(); }}
+          className={`btn btn-sm ${activeTab === 'EXCEL_EXPORTS' ? 'btn-primary' : 'btn-outline'}`}
+          style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+        >
+          <FileSpreadsheet size={16} />
+          Excel Exports & Monthly Workbooks
+          <span style={{ fontSize: '0.68rem', padding: '1px 6px', background: activeTab === 'EXCEL_EXPORTS' ? '#ffffff' : '#10b981', color: activeTab === 'EXCEL_EXPORTS' ? '#047857' : '#ffffff', borderRadius: '10px', fontWeight: '800' }}>
+            12 Sheets
+          </span>
         </button>
         <button
           onClick={() => setActiveTab('EMAIL_REPORTS')}
@@ -992,6 +1078,234 @@ export default function ReportsPage() {
                         </tr>
                       );
                     })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* TAB 3: COMPLETE 12-SHEET EXCEL EXPORTS & MONTHLY BILLING WORKBOOKS  */}
+      {/* =================================================================== */}
+      {activeTab === 'EXCEL_EXPORTS' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          
+          {/* Section 1: Top Feature Hero & Action Bar */}
+          <div className="card" style={{ padding: '20px', borderLeft: '4px solid #10b981' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px' }}>
+              <div style={{ maxWidth: '680px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                  <FileSpreadsheet size={22} color="#059669" />
+                  <h2 style={{ fontSize: '1.2rem', fontWeight: '800', margin: 0, color: 'var(--text-primary)' }}>
+                    Complete Monthly Excel Billing & Profit Workbook
+                  </h2>
+                </div>
+                <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', lineHeight: 1.5, margin: 0 }}>
+                  Generates an audit-grade Excel workbook for each billing period with 12 distinct worksheets: Prepaid, Postpaid, Weekly/Daily, Bulk, and Coupon customer sheets, offline manual payment checkboxes with partial payment protection, daily deliveries, payment collections, product profit margins, and net parlour profits.
+                </p>
+              </div>
+
+              {/* Action Box: Month Select & Generate */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', background: '#f8fafc', padding: '12px 16px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                <div>
+                  <div style={{ fontSize: '0.72rem', fontWeight: '700', color: 'var(--text-muted)', textTransform: 'uppercase', marginBottom: '4px' }}>
+                    Billing Period:
+                  </div>
+                  <input
+                    type="month"
+                    className="form-input"
+                    style={{ width: '150px', fontSize: '0.85rem', fontWeight: '700' }}
+                    value={selectedExcelMonth}
+                    onChange={(e) => setSelectedExcelMonth(e.target.value)}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <button
+                    onClick={handleGenerateExcelReport}
+                    className="btn btn-primary btn-sm"
+                    disabled={generatingExcel}
+                    style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: '700' }}
+                  >
+                    <RefreshCw size={14} className={generatingExcel ? 'spin' : ''} />
+                    {generatingExcel ? 'Generating Workbook...' : 'Generate / Refresh Report'}
+                  </button>
+
+                  <button
+                    onClick={() => handleDownloadExcelWorkbook(selectedExcelMonth)}
+                    className="btn btn-outline btn-sm"
+                    style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.75rem', fontWeight: '700' }}
+                  >
+                    <Download size={14} /> Download Selected Month (.xlsx)
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Notification Banner */}
+            {excelGenMessage && (
+              <div style={{
+                marginTop: '16px',
+                padding: '10px 14px',
+                borderRadius: '8px',
+                background: excelGenMessage.type === 'success' ? '#ecfdf5' : '#fef2f2',
+                border: excelGenMessage.type === 'success' ? '1px solid #a7f3d0' : '1px solid #fecaca',
+                color: excelGenMessage.type === 'success' ? '#065f46' : '#991b1b',
+                fontSize: '0.85rem',
+                fontWeight: '600',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px'
+              }}>
+                {excelGenMessage.type === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+                {excelGenMessage.text}
+              </div>
+            )}
+          </div>
+
+          {/* Section 2: 12 Worksheets Architecture Cards */}
+          <div className="card" style={{ padding: '18px 20px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '14px' }}>
+              <ShieldCheck size={18} color="var(--primary)" />
+              <h3 style={{ fontSize: '0.95rem', fontWeight: '700', margin: 0 }}>
+                12 Included Worksheets in Every Monthly Report
+              </h3>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: '10px' }}>
+              {[
+                { num: 1, title: 'Monthly Summary', desc: 'Active customers, milk volume, collections, dues, and advance held' },
+                { num: 2, title: 'Prepaid Customers', desc: 'Customer bills, advance adjusted, balance remaining & payment checkboxes' },
+                { num: 3, title: 'Postpaid Customers', desc: 'Customer bills, previous dues, current totals & payment checkboxes' },
+                { num: 4, title: 'Weekly & Daily Customers', desc: 'Delivered quantities, daily payments, receipt numbers & status' },
+                { num: 5, title: 'Bulk & Hotel Customers', desc: 'Commercial hotel deliveries, ₹0 delivery fee & separate invoices' },
+                { num: 6, title: 'Coupon Customers', desc: 'Coupon book issue, monthly coupons redeemed & balances' },
+                { num: 7, title: 'Daily Delivery Details', desc: 'Actual day-by-day deliveries, delivery boys & agent corrections' },
+                { num: 8, title: 'Payment Collection', desc: 'Actual recorded cash, UPI and bank receipts without wallet deductions' },
+                { num: 9, title: 'Outstanding Payments', desc: 'Customer dues list, phone numbers & pending invoice balances' },
+                { num: 10, title: 'Product-wise Sales', desc: 'Product size sales, dairy purchase prices, gross profits & margins' },
+                { num: 11, title: 'Delivery Profit Summary', desc: 'Milk & curd margins + delivery charges − salaries/petrol/damage' },
+                { num: 12, title: 'Expenses & Overall Profit', desc: 'Parlour rent, electricity, operating expenses & net business profit' }
+              ].map(sheet => (
+                <div key={sheet.num} style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                  <div style={{ fontWeight: '700', fontSize: '0.82rem', color: '#1e3a8a', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span style={{ width: '18px', height: '18px', borderRadius: '50%', background: '#dbeafe', color: '#1e40af', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.7rem' }}>
+                      {sheet.num}
+                    </span>
+                    {sheet.title}
+                  </div>
+                  <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '4px', lineHeight: 1.3 }}>
+                    {sheet.desc}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Section 3: Generated Monthly Reports History Table */}
+          <div className="card" style={{ padding: '20px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '10px' }}>
+              <div>
+                <h3 style={{ fontSize: '0.98rem', fontWeight: '700', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Clock size={16} color="var(--primary)" />
+                  Monthly Report Workbooks Archive
+                </h3>
+                <span style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                  Persistent storage records saved in cloud/disk for quick access and historical comparison
+                </span>
+              </div>
+              <button onClick={fetchExcelReports} className="btn btn-outline btn-sm">
+                <RefreshCw size={14} className={loadingExcelReports ? 'spin' : ''} /> Refresh History
+              </button>
+            </div>
+
+            {loadingExcelReports ? (
+              <div style={{ padding: '36px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                <RefreshCw size={24} className="spin" style={{ margin: '0 auto 8px auto', display: 'block' }} />
+                Loading reports history...
+              </div>
+            ) : excelReports.length === 0 ? (
+              <div style={{ padding: '32px', textAlign: 'center', background: '#f8fafc', borderRadius: '8px', border: '1px dashed #cbd5e1' }}>
+                <FileSpreadsheet size={32} color="#94a3b8" style={{ margin: '0 auto 8px auto', display: 'block' }} />
+                <div style={{ fontWeight: '700', fontSize: '0.9rem', color: 'var(--text-primary)' }}>No Excel reports archived yet</div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                  Select a month above and click "Generate / Refresh Report" to create your first complete 12-sheet workbook.
+                </div>
+              </div>
+            ) : (
+              <div className="table-responsive">
+                <table className="custom-table" style={{ fontSize: '0.82rem' }}>
+                  <thead>
+                    <tr>
+                      <th>Billing Period</th>
+                      <th>Workbook File Name</th>
+                      <th>Generation Source</th>
+                      <th>File Size</th>
+                      <th>Generated Date & Time</th>
+                      <th>Status</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {excelReports.map(rep => (
+                      <tr key={rep.id}>
+                        <td>
+                          <span style={{ fontWeight: '700', color: 'var(--primary-dark)' }}>
+                            {rep.billing_month}
+                          </span>
+                        </td>
+                        <td>
+                          <span style={{ fontFamily: 'monospace', fontSize: '0.78rem', color: 'var(--text-primary)' }}>
+                            {rep.file_name}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={`badge ${rep.trigger_type === 'BILLING_COMPLETION' ? 'badge-info' : rep.trigger_type === 'CRON' ? 'badge-indigo' : 'badge-gray'}`} style={{ fontSize: '0.7rem' }}>
+                            {rep.trigger_type === 'BILLING_COMPLETION' ? 'Billing Completion' : rep.trigger_type === 'CRON' ? 'Scheduled Cron' : 'Manual Admin'}
+                          </span>
+                        </td>
+                        <td>
+                          <span style={{ color: 'var(--text-muted)' }}>
+                            {rep.file_size ? `${(rep.file_size / 1024).toFixed(1)} KB` : '—'}
+                          </span>
+                        </td>
+                        <td>
+                          <span style={{ color: 'var(--text-secondary)' }}>
+                            {rep.created_at ? formatDisplayDate(rep.created_at) : '—'}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={`badge ${rep.status === 'COMPLETED' ? 'badge-success' : 'badge-danger'}`} style={{ fontSize: '0.7rem' }}>
+                            {rep.status === 'COMPLETED' ? 'Ready' : 'Failed'}
+                          </span>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <div style={{ display: 'inline-flex', gap: '6px' }}>
+                            <button
+                              onClick={() => handleDownloadExcelWorkbook(rep)}
+                              className="btn btn-success btn-sm"
+                              style={{ padding: '3px 8px', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                            >
+                              <Download size={13} /> Download .xlsx
+                            </button>
+                            <button
+                              onClick={() => {
+                                setSelectedExcelMonth(rep.billing_month);
+                                handleGenerateExcelReport();
+                              }}
+                              className="btn btn-outline btn-sm"
+                              style={{ padding: '3px 8px', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                              title="Regenerate report with latest records"
+                            >
+                              <RefreshCw size={13} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>

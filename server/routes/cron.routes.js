@@ -87,6 +87,20 @@ async function handleDailyDeliveryReport(req, res) {
       } catch (mErr) {
         console.warn('[Cron] Chained monthly business report note (non-blocking):', mErr.message);
       }
+
+      // Automatically generate previous month's complete 12-sheet Excel report
+      try {
+        const prevMonthDate = new Date();
+        prevMonthDate.setDate(0); // Last day of previous month
+        const prevMonthStr = prevMonthDate.toISOString().slice(0, 7);
+        const completeExcelService = require('../services/completeMonthlyBillingExcelService');
+        await completeExcelService.generateAndSaveMonthlyReport(prevMonthStr, {
+          triggerType: 'CRON',
+          agentId: 1
+        });
+      } catch (excelCronErr) {
+        console.warn('[Cron] Chained monthly Excel report note (non-blocking):', excelCronErr.message);
+      }
     }
 
     // We return 200 with result details so Vercel logs the status clearly

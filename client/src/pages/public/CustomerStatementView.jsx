@@ -301,8 +301,7 @@ export default function CustomerStatementView() {
         const daysActive = it.days_active_in_month || it.scheduled_days_count || it.delivered_days_count || summary.totalScheduledDays || summary.totalDeliveredDays || (bill.total_deliveries_count || 14);
         const qtyPerDay = it.quantity_per_day || (daysActive ? Math.round(qty / daysActive) : 1);
         const baseMrp = Number(it.unit_price || it.unit_price_snapshot || it.sellingPrice || it.unitPrice || 0);
-        const lineAmt = Number(it.total_line_amount || it.total_amount || it.amount) || (baseMrp * qty);
-        const effectivePrice = qty > 0 ? (lineAmt / qty) : baseMrp;
+        const prodAmt = parseFloat((baseMrp * qty).toFixed(2));
         const freq = it.custom_days || (it.frequency === 'DAILY' || !it.frequency ? 'Daily' : it.frequency);
 
         return {
@@ -312,8 +311,8 @@ export default function CustomerStatementView() {
           quantityPerDay: qtyPerDay,
           daysActive,
           mrp: baseMrp,
-          price: effectivePrice,
-          amount: lineAmt,
+          price: baseMrp,
+          amount: prodAmt,
           frequency: freq
         };
       });
@@ -329,11 +328,7 @@ export default function CustomerStatementView() {
         const activeDays = matchingDays > 0 ? matchingDays : Math.round(scheduledDays / Math.max(1, subscriptions.length));
         const qty = qtyPerDay * (activeDays || 14);
         const baseMrp = Number(sub.unitPrice || sub.sellingPrice || 0);
-        const delChargePerUnit = summary.deliveryChargesTotal > 0 && summary.totalScheduledItems > 0
-          ? (summary.deliveryChargesTotal / summary.totalScheduledItems)
-          : (summary.deliveryChargesTotal > 0 ? (summary.deliveryChargesTotal / Math.max(1, qty)) : 1.50);
-        const effectivePrice = baseMrp + delChargePerUnit;
-        const lineAmt = effectivePrice * qty;
+        const prodAmt = parseFloat((baseMrp * qty).toFixed(2));
         const freq = sub.customDays || (sub.frequency === 'DAILY' || !sub.frequency ? 'Daily' : sub.frequency);
 
         return {
@@ -343,8 +338,8 @@ export default function CustomerStatementView() {
           quantityPerDay: qtyPerDay,
           daysActive: activeDays,
           mrp: baseMrp,
-          price: effectivePrice,
-          amount: lineAmt,
+          price: baseMrp,
+          amount: prodAmt,
           frequency: freq
         };
       });
@@ -358,9 +353,16 @@ export default function CustomerStatementView() {
   const invoiceTimeStr = bill?.createdAt
     ? new Date(bill.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
     : (bill?.created_at ? new Date(bill.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '18:33');
-  const totalVolumeStr = invoiceItems.length > 0
-    ? `${invoiceItems.reduce((acc, it) => acc + (it.quantity || 0), 0)} ${invoiceItems[0]?.variant || '500ml'}`
-    : `${summary.totalScheduledItems || summary.totalDeliveredItems || 0} pkts`;
+  const totalVolumeStr = (() => {
+    if (!invoiceItems || invoiceItems.length === 0) return `${summary.totalScheduledItems || summary.totalDeliveredItems || 0} pkts`;
+    const totalLitres = invoiceItems.reduce((sum, it) => {
+      const q = it.quantity || 0;
+      const v = String(it.variant || '').toLowerCase().includes('1 l') || String(it.variant || '').toLowerCase().includes('1l') ? 1.0 : 0.5;
+      return sum + (q * v);
+    }, 0);
+    const totalPkts = invoiceItems.reduce((acc, it) => acc + (it.quantity || 0), 0);
+    return totalLitres > 0 ? `${totalLitres} Litres (${totalPkts} pkts)` : `${totalPkts} packets`;
+  })();
 
   return (
     <div style={{
@@ -1305,12 +1307,26 @@ export default function CustomerStatementView() {
               {/* Bill Summary Breakdown (Right) */}
               <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '14px' }}>
                 <div style={{ width: '310px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '10px 14px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', marginBottom: '3px' }}>
-                    <span style={{ color: '#64748b' }}>
-                      {isPrepaid ? 'Sub Total (Scheduled Days):' : 'Sub Total (Delivered Milk):'}
-                    </span>
-                    <span style={{ fontWeight: 600 }}>₹{monthBillValue.toFixed(2)}</span>
-                  </div>
+                  {(() => {
+                    const prodSubtotal = invoiceItems.reduce((acc, it) => acc + (Number(it.amount) || 0), 0);
+                    const delCharges = Math.max(0, parseFloat((monthBillValue - prodSubtotal).toFixed(2)));
+                    return (
+                      <>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', marginBottom: '3px' }}>
+                          <span style={{ color: '#64748b' }}>
+                            {isPrepaid ? 'Sub Total (Scheduled Days):' : 'Sub Total (Delivered Milk):'}
+                          </span>
+                          <span style={{ fontWeight: 600 }}>₹{prodSubtotal.toFixed(2)}</span>
+                        </div>
+                        {delCharges > 0 && (
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', marginBottom: '3px', color: '#0369a1' }}>
+                            <span>Delivery Charges:</span>
+                            <span style={{ fontWeight: 600 }}>+ ₹{delCharges.toFixed(2)}</span>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
 
                   {isPrepaid && (
                     <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '4px', padding: '4px 8px', margin: '4px 0' }}>
@@ -2103,12 +2119,26 @@ export default function CustomerStatementView() {
         {/* Bill Summary Breakdown (Matches image 4 exactly) */}
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '14px' }}>
           <div style={{ width: '310px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '10px 14px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', marginBottom: '3px' }}>
-              <span style={{ color: '#64748b' }}>
-                {isPrepaid ? 'Sub Total (Scheduled Days):' : 'Sub Total (Delivered Milk):'}
-              </span>
-              <span style={{ fontWeight: 600 }}>₹{monthBillValue.toFixed(2)}</span>
-            </div>
+            {(() => {
+              const prodSubtotal = invoiceItems.reduce((acc, it) => acc + (Number(it.amount) || 0), 0);
+              const delCharges = Math.max(0, parseFloat((monthBillValue - prodSubtotal).toFixed(2)));
+              return (
+                <>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', marginBottom: '3px' }}>
+                    <span style={{ color: '#64748b' }}>
+                      {isPrepaid ? 'Sub Total (Scheduled Days):' : 'Sub Total (Delivered Milk):'}
+                    </span>
+                    <span style={{ fontWeight: 600 }}>₹{prodSubtotal.toFixed(2)}</span>
+                  </div>
+                  {delCharges > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', marginBottom: '3px', color: '#0369a1' }}>
+                      <span>Delivery Charges:</span>
+                      <span style={{ fontWeight: 600 }}>+ ₹{delCharges.toFixed(2)}</span>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
 
             {isPrepaid && (
               <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '4px', padding: '4px 8px', margin: '4px 0' }}>

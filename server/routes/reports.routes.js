@@ -225,6 +225,81 @@ router.get('/monthly-billing-sheet', requireAdmin, async (req, res) => {
   }
 });
 
+// =========================================================================
+// Complete 12-Worksheet Excel Reports Endpoints
+// =========================================================================
+const completeExcelService = require('../services/completeMonthlyBillingExcelService');
+
+// 1. List previously generated Excel workbooks
+router.get('/excel-reports', requireAdmin, async (req, res) => {
+  try {
+    const agentId = req.agentId || 1;
+    const reports = await completeExcelService.getExcelReportsList(agentId);
+    res.json(reports);
+  } catch (err) {
+    console.error('List excel reports error:', err);
+    res.status(500).json({ error: 'Failed to list excel reports' });
+  }
+});
+
+// 2. Generate new or regenerate existing monthly Excel workbook
+router.post('/excel-reports/generate', requireAdmin, async (req, res) => {
+  try {
+    const { month } = req.body;
+    const targetMonth = month || getLocalDateString().slice(0, 7);
+    const agentId = req.agentId || 1;
+
+    const result = await completeExcelService.generateAndSaveMonthlyReport(targetMonth, {
+      agentId,
+      triggerType: 'MANUAL',
+      userId: req.user?.id || null
+    });
+
+    res.json({
+      message: `Complete Excel report generated successfully for ${targetMonth}`,
+      report: result
+    });
+  } catch (err) {
+    console.error('Generate excel report error:', err);
+    res.status(500).json({ error: err.message || 'Failed to generate excel report' });
+  }
+});
+
+// 3. Download/stream Excel workbook by report ID or month
+router.get('/excel-reports/download', requireAdmin, async (req, res) => {
+  try {
+    const { id, month } = req.query;
+    const agentId = req.agentId || 1;
+    let targetMonth = month;
+
+    if (id) {
+      const report = await db.prepare('SELECT * FROM excel_reports WHERE id = ? AND agent_id = ?').get(id, agentId);
+      if (!report) {
+        return res.status(404).json({ error: 'Report not found' });
+      }
+      targetMonth = report.billing_month;
+    }
+
+    if (!targetMonth) {
+      targetMonth = getLocalDateString().slice(0, 7);
+    }
+
+    const { workbook } = await completeExcelService.buildCompleteMonthlyBillingWorkbook(targetMonth, agentId);
+    const buffer = await workbook.xlsx.writeBuffer();
+
+    const [year, monthNum] = targetMonth.split('-').map(Number);
+    const monthShort = new Date(year, monthNum - 1, 1).toLocaleString('en-IN', { month: 'short' });
+    const fileName = `Nandini_Monthly_Billing_Report_${monthShort}_${year}.xlsx`;
+
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    return res.send(buffer);
+  } catch (err) {
+    console.error('Download excel report error:', err);
+    res.status(500).json({ error: err.message || 'Failed to download excel report' });
+  }
+});
+
 const {
   getKolkataDateString,
   generateDailyReportData,

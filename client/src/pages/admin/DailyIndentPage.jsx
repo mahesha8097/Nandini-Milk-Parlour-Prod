@@ -51,6 +51,10 @@ export default function DailyIndentPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
 
+  // Add Product to Indent state
+  const [showAddProductModal, setShowAddProductModal] = useState(false);
+  const [addProductSearch, setAddProductSearch] = useState('');
+
   // Catalogs & Summaries
   const [catalogProducts, setCatalogProducts] = useState([]);
   const [summary, setSummary] = useState(null);
@@ -206,6 +210,33 @@ export default function DailyIndentPage() {
     });
   };
 
+  const handleRemoveItem = (indexToRemove) => {
+    setItems((prev) => prev.filter((_, idx) => idx !== indexToRemove));
+    showToast('Product removed from today\'s indent');
+  };
+
+  const handleAddProductToIndent = (prod) => {
+    const newItem = {
+      product_id: prod.id,
+      product_name: (prod.name || 'PRODUCT').toUpperCase(),
+      item_code: prod.variant_label ? `[${prod.variant_label}]` : '',
+      category: prod.category || 'Dairy',
+      unit_label: prod.variant_label || 'Pkt',
+      opening_stock: 0,
+      inward_qty: 0,
+      purchase_price: Number(prod.purchase_price || 0),
+      selling_price: Number(prod.selling_price || 0),
+      closing_stock: 0,
+      damaged_qty: 0,
+      missing_qty: 0,
+      notes: ''
+    };
+    setItems((prev) => [...prev, newItem]);
+    showToast(`Added ${prod.name} to indent`);
+    setShowAddProductModal(false);
+    setAddProductSearch('');
+  };
+
   // Save Indent
   const handleSaveIndent = async (statusOverride = null) => {
     try {
@@ -336,6 +367,39 @@ export default function DailyIndentPage() {
     );
   }, [items]);
 
+  // Available categories dynamically computed from items and catalog
+  const availableCategories = useMemo(() => {
+    const cats = new Set(['ALL']);
+    items.forEach((it) => {
+      if (it.category) cats.add(it.category.toUpperCase().trim());
+    });
+    return Array.from(cats);
+  }, [items]);
+
+  // Unadded catalog products that can be added to indent
+  const availableCatalogProducts = useMemo(() => {
+    if (!Array.isArray(catalogProducts)) return [];
+    const existingIds = new Set(items.map((it) => it.product_id).filter(Boolean));
+    const existingNames = new Set(
+      items.map((it) => `${(it.product_name || '').toLowerCase().trim()}_${(it.unit_label || '').toLowerCase().trim()}`)
+    );
+
+    return catalogProducts.filter((p) => {
+      if (existingIds.has(p.id)) return false;
+      const key = `${(p.name || '').toLowerCase().trim()}_${(p.variant_label || '').toLowerCase().trim()}`;
+      if (existingNames.has(key)) return false;
+
+      if (addProductSearch.trim()) {
+        const q = addProductSearch.toLowerCase().trim();
+        const matchesName = (p.name || '').toLowerCase().includes(q);
+        const matchesCat = (p.category || '').toLowerCase().includes(q);
+        const matchesVar = (p.variant_label || '').toLowerCase().includes(q);
+        if (!matchesName && !matchesCat && !matchesVar) return false;
+      }
+      return true;
+    });
+  }, [catalogProducts, items, addProductSearch]);
+
   // Filtered Items for Indent Entry
   const filteredItems = useMemo(() => {
     return items.filter((it) => {
@@ -347,10 +411,8 @@ export default function DailyIndentPage() {
         if (!matchesName && !matchesCode && !matchesCat) return false;
       }
       if (categoryFilter !== 'ALL') {
-        const itCat = (it.category || '').toUpperCase();
-        if (categoryFilter === 'MILK' && !itCat.includes('MILK')) return false;
-        if (categoryFilter === 'CURD' && !itCat.includes('CURD')) return false;
-        if (categoryFilter === 'BUTTERMILK' && !itCat.includes('BUTTER')) return false;
+        const itCat = (it.category || '').toUpperCase().trim();
+        if (itCat !== categoryFilter && !itCat.includes(categoryFilter)) return false;
       }
       return true;
     });
@@ -577,49 +639,79 @@ export default function DailyIndentPage() {
             gap: '8px',
             flexWrap: 'wrap'
           }}>
-            <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', scrollbarWidth: 'none' }}>
-              {[
-                { key: 'ALL', label: 'All Items' },
-                { key: 'MILK', label: '🥛 Milk' },
-                { key: 'CURD', label: '🥣 Curd' },
-                { key: 'BUTTERMILK', label: '🧈 Buttermilk' }
-              ].map((cat) => (
-                <button
-                  key={cat.key}
-                  type="button"
-                  onClick={() => setCategoryFilter(cat.key)}
-                  style={{
-                    padding: '4px 12px',
-                    borderRadius: '999px',
-                    fontSize: '0.78rem',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    border: categoryFilter === cat.key ? '1px solid #ea580c' : '1px solid #cbd5e1',
-                    background: categoryFilter === cat.key ? '#fff7ed' : '#ffffff',
-                    color: categoryFilter === cat.key ? '#ea580c' : '#64748b'
-                  }}
-                >
-                  {cat.label}
-                </button>
-              ))}
+            <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', scrollbarWidth: 'none', maxWidth: '100%' }}>
+              {availableCategories.map((catKey) => {
+                let label = catKey;
+                if (catKey === 'ALL') label = 'All Items';
+                else if (catKey.includes('MILK')) label = `🥛 ${catKey}`;
+                else if (catKey.includes('CURD')) label = `🥣 ${catKey}`;
+                else if (catKey.includes('BUTTER')) label = `🧈 ${catKey}`;
+                else label = `📦 ${catKey}`;
+
+                return (
+                  <button
+                    key={catKey}
+                    type="button"
+                    onClick={() => setCategoryFilter(catKey)}
+                    style={{
+                      padding: '4px 12px',
+                      borderRadius: '999px',
+                      fontSize: '0.78rem',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      border: categoryFilter === catKey ? '1px solid #ea580c' : '1px solid #cbd5e1',
+                      background: categoryFilter === catKey ? '#fff7ed' : '#ffffff',
+                      color: categoryFilter === catKey ? '#ea580c' : '#64748b',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
 
-            <button
-              type="button"
-              onClick={() => handleLoadTemplate(true)}
-              style={{
-                fontSize: '0.75rem',
-                fontWeight: 700,
-                color: '#0284c7',
-                background: '#f0f9ff',
-                border: '1px solid #bae6fd',
-                borderRadius: '8px',
-                padding: '4px 10px',
-                cursor: 'pointer'
-              }}
-            >
-              Reset to Standard KMF Items
-            </button>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => setShowAddProductModal(true)}
+                style={{
+                  fontSize: '0.78rem',
+                  fontWeight: 800,
+                  color: '#ffffff',
+                  background: '#ea580c',
+                  border: 'none',
+                  borderRadius: '8px',
+                  padding: '5px 12px',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  boxShadow: '0 2px 8px rgba(234, 88, 12, 0.25)'
+                }}
+              >
+                <Plus size={15} />
+                <span>Add Product to Indent</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleLoadTemplate(true)}
+                style={{
+                  fontSize: '0.75rem',
+                  fontWeight: 700,
+                  color: '#0284c7',
+                  background: '#f0f9ff',
+                  border: '1px solid #bae6fd',
+                  borderRadius: '8px',
+                  padding: '5px 10px',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                Reset to Standard Items
+              </button>
+            </div>
           </div>
 
           {/* Table Header Row */}
@@ -748,6 +840,29 @@ export default function DailyIndentPage() {
                       >
                         +
                       </button>
+
+                      {inwardQty === 0 && Number(it.opening_stock || 0) === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveItem(idx)}
+                          style={{
+                            width: '26px',
+                            height: '26px',
+                            borderRadius: '6px',
+                            border: '1px solid #fee2e2',
+                            background: '#fef2f2',
+                            color: '#ef4444',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            marginLeft: '4px'
+                          }}
+                          title="Remove from today's indent"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
                     </div>
 
                     {/* Calculated Line Cost */}
@@ -1063,6 +1178,150 @@ export default function DailyIndentPage() {
             >
               {pushing ? 'Closing Day...' : 'Close Day & Carry Forward to Tomorrow'}
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Add Product to Indent Modal */}
+      {showAddProductModal && (
+        <div style={{
+          position: 'fixed',
+          inset: 0,
+          background: 'rgba(15, 23, 42, 0.65)',
+          backdropFilter: 'blur(3px)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 10000,
+          padding: '16px'
+        }}>
+          <div style={{
+            background: '#ffffff',
+            borderRadius: '16px',
+            width: '100%',
+            maxWidth: '520px',
+            maxHeight: '85vh',
+            display: 'flex',
+            flexDirection: 'column',
+            boxShadow: '0 20px 40px rgba(0,0,0,0.25)',
+            overflow: 'hidden'
+          }}>
+            <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 900, color: '#1e293b' }}>
+                  Add Product to Indent
+                </h3>
+                <p style={{ margin: '3px 0 0', fontSize: '0.8rem', color: '#64748b' }}>
+                  Select any active catalogue product to enter procurement quantities
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setShowAddProductModal(false); setAddProductSearch(''); }}
+                style={{ background: 'none', border: 'none', fontSize: '1.3rem', cursor: 'pointer', color: '#64748b' }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div style={{ padding: '12px 20px', borderBottom: '1px solid #f1f5f9' }}>
+              <div style={{ display: 'flex', alignItems: 'center', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '6px 10px', gap: '8px' }}>
+                <Search size={16} color="#64748b" />
+                <input
+                  type="text"
+                  placeholder="Search catalogue products..."
+                  value={addProductSearch}
+                  onChange={(e) => setAddProductSearch(e.target.value)}
+                  style={{ border: 'none', background: 'transparent', outline: 'none', width: '100%', fontSize: '0.86rem' }}
+                  autoFocus
+                />
+              </div>
+            </div>
+
+            <div style={{ padding: '10px 20px', overflowY: 'auto', flex: 1, maxHeight: '55vh' }}>
+              {availableCatalogProducts.length === 0 ? (
+                <div style={{ padding: '30px 10px', textAlign: 'center', color: '#64748b', fontSize: '0.88rem' }}>
+                  {addProductSearch.trim()
+                    ? 'No matching unadded products found in catalogue.'
+                    : 'All active products from your catalogue are already in today\'s indent!'}
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {availableCatalogProducts.map((p) => {
+                    const cost = Number(p.purchase_price || 0);
+                    const mrp = Number(p.selling_price || 0);
+                    const margin = mrp - cost;
+
+                    return (
+                      <div
+                        key={p.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          padding: '10px 14px',
+                          borderRadius: '10px',
+                          border: '1px solid #e2e8f0',
+                          background: '#f8fafc',
+                          gap: '10px'
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontWeight: 800, fontSize: '0.9rem', color: '#1e293b' }}>
+                            {p.name} {p.variant_label ? `(${p.variant_label})` : ''}
+                          </div>
+                          <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px' }}>
+                            Category: <strong>{p.category || 'Dairy'}</strong> • MRP: <strong>₹{mrp.toFixed(2)}</strong>
+                            {cost > 0 && <span> • Cost: <strong>₹{cost.toFixed(2)}</strong></span>}
+                            {cost > 0 && <span style={{ color: '#16a34a', marginLeft: '6px', fontWeight: 800 }}>+₹{margin.toFixed(2)}/pkt</span>}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleAddProductToIndent(p)}
+                          style={{
+                            padding: '6px 14px',
+                            borderRadius: '8px',
+                            background: '#ea580c',
+                            color: '#ffffff',
+                            fontWeight: 800,
+                            fontSize: '0.82rem',
+                            border: 'none',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            whiteSpace: 'nowrap'
+                          }}
+                        >
+                          <Plus size={15} />
+                          <span>Add</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div style={{ padding: '12px 20px', borderTop: '1px solid #e2e8f0', background: '#f8fafc', textAlign: 'right' }}>
+              <button
+                type="button"
+                onClick={() => { setShowAddProductModal(false); setAddProductSearch(''); }}
+                style={{
+                  padding: '8px 16px',
+                  borderRadius: '8px',
+                  border: '1px solid #cbd5e1',
+                  background: '#ffffff',
+                  fontWeight: 700,
+                  fontSize: '0.85rem',
+                  cursor: 'pointer'
+                }}
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -32,7 +32,8 @@ router.get('/summary', requireAdmin, async (req, res) => {
 // Get default Nandini product indent template
 router.get('/template', requireAdmin, (req, res) => {
   try {
-    const template = indentService.getDefaultTemplate();
+    const agentId = req.agentId || 1;
+    const template = indentService.getDefaultTemplate(agentId);
     res.json(template);
   } catch (err) {
     res.status(500).json({ error: err.message || 'Failed to get template' });

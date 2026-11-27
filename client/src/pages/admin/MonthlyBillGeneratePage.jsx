@@ -3531,8 +3531,8 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
                       <td style={{ padding: '6px 8px', textAlign: 'center', fontWeight: '700' }}>{item.totalQty}</td>
                       <td style={{ padding: '6px 8px', textAlign: 'center', color: '#64748b' }}>{item.variantLabel}</td>
                       <td style={{ padding: '6px 8px', textAlign: 'right' }}>{(Number(item.unitPrice) || 0).toFixed(2)}</td>
-                      <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: '600' }}>{(Number(item.effectiveUnitPrice) || 0).toFixed(2)}</td>
-                      <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: '700' }}>{(Number(item.lineTotal) || 0).toFixed(2)}</td>
+                      <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: '600' }}>{(Number(item.unitPrice) || 0).toFixed(2)}</td>
+                      <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: '700' }}>{(Number(item.milkSubtotal) || 0).toFixed(2)}</td>
                     </tr>
                   );
                 })}
@@ -3560,9 +3560,16 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '14px' }}>
             <div style={{ width: '310px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '12px 14px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}>
-                <span style={{ color: '#64748b' }}>Sub Total (Milk & Delivery):</span>
-                <span style={{ fontWeight: '600' }}>₹{grossTotalBill.toFixed(2)}</span>
+                <span style={{ color: '#64748b' }}>Sub Total (Milk):</span>
+                <span style={{ fontWeight: '600' }}>₹{totalMilkSubtotal.toFixed(2)}</span>
               </div>
+
+              {totalDeliveryCharges > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px', color: '#0369a1' }}>
+                  <span>Delivery Charges:</span>
+                  <span style={{ fontWeight: '600' }}>+ ₹{totalDeliveryCharges.toFixed(2)}</span>
+                </div>
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', marginBottom: '3px' }}>
                 <span style={{ color: '#64748b' }}>Round Off:</span>

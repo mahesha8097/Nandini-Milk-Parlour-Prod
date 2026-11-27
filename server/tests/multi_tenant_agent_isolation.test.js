@@ -141,10 +141,18 @@ async function runMultiTenantIsolationTests() {
 
     // Clean up test data
     try {
-      await db.prepare('DELETE FROM customers WHERE id = ?').run(custAId);
-      await db.prepare('DELETE FROM business_profile WHERE agent_id IN (?, ?)').run(userA.id, userB.id);
-      await db.prepare('DELETE FROM zones WHERE agent_id IN (?, ?)').run(userA.id, userB.id);
-      await db.prepare('DELETE FROM products WHERE agent_id IN (?, ?)').run(userA.id, userB.id);
+      const agentAId = userA.agent_id || userA.id;
+      const agentBId = userB.agent_id || userB.id;
+      if (custAId) {
+        await db.prepare('DELETE FROM customer_ledger WHERE customer_id = ?').run(custAId);
+        await db.prepare('DELETE FROM customers WHERE id = ?').run(custAId);
+      }
+      await db.prepare('DELETE FROM customer_ledger WHERE customer_id IN (SELECT id FROM customers WHERE agent_id IN (?, ?))').run(agentAId, agentBId);
+      await db.prepare('DELETE FROM payments WHERE agent_id IN (?, ?)').run(agentAId, agentBId);
+      await db.prepare('DELETE FROM customers WHERE agent_id IN (?, ?)').run(agentAId, agentBId);
+      await db.prepare('DELETE FROM business_profile WHERE agent_id IN (?, ?)').run(agentAId, agentBId);
+      await db.prepare('DELETE FROM zones WHERE agent_id IN (?, ?)').run(agentAId, agentBId);
+      await db.prepare('DELETE FROM products WHERE agent_id IN (?, ?)').run(agentAId, agentBId);
       await db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(userA.id, userB.id);
     } catch (cleanErr) {}
 

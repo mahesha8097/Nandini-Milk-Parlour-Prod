@@ -67,11 +67,14 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
   const items = data?.items || [];
   const isDeliveredBill = Boolean(
     bill.notes?.includes('Delivered Milk') ||
-    (bill.total_deliveries_count > 0 && bill.total_deliveries_count < 28)
+    bill.lifecycle_stage === 'DELIVERED' ||
+    (bill.billing_type !== 'PREPAID' && bill.total_deliveries_count > 0 && bill.total_deliveries_count < 28)
   );
 
   // Summary calculations
   const grossAmount = Number(bill.gross_amount) || 0;
+  const productSubtotal = Number(bill.product_subtotal) || items.reduce((sum, it) => sum + ((Number(it.unit_price || it.unit_price_snapshot) || 0) * (Number(it.total_quantity || it.quantity) || 1)), 0);
+  const deliveryChargesTotal = Number(bill.delivery_charges_total) || Math.max(0, parseFloat((grossAmount - productSubtotal).toFixed(2)));
   const advanceAdjusted = Number(bill.advance_adjusted) || 0;
   const paidAmount = Number(bill.paid_amount) || 0;
   const totalReceived = bill.status === 'ADVANCE_PAID'
@@ -567,8 +570,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                     const qty = Number(item.total_quantity || item.quantity) || 1;
                     const unitLabel = item.variant_label || item.variant_snapshot || 'Pkt';
                     const baseMrp = Number(item.unit_price || item.unit_price_snapshot) || 0;
-                    const lineAmount = Number(item.total_line_amount || item.total_amount) || (baseMrp * qty);
-                    const effectivePrice = qty > 0 ? (lineAmount / qty) : baseMrp;
+                    const productAmount = parseFloat((baseMrp * qty).toFixed(2));
 
                     return (
                       <tr key={idx} style={{ borderBottom: '1px solid #e2e8f0' }}>
@@ -593,8 +595,8 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                         <td style={{ padding: '6px 8px', textAlign: 'center', fontWeight: '700' }}>{qty}</td>
                         <td style={{ padding: '6px 8px', textAlign: 'center', color: '#64748b' }}>{unitLabel}</td>
                         <td style={{ padding: '6px 8px', textAlign: 'right' }}>{baseMrp.toFixed(2)}</td>
-                        <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: '600' }}>{effectivePrice.toFixed(2)}</td>
-                        <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: '700' }}>{lineAmount.toFixed(2)}</td>
+                        <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: '600' }}>{baseMrp.toFixed(2)}</td>
+                        <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: '700' }}>{productAmount.toFixed(2)}</td>
                       </tr>
                     );
                   })}
@@ -623,7 +625,15 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                 {items[0]?.custom_days ? ` • Days: ${items[0].custom_days}` : (items[0]?.frequency === 'DAILY' ? ' • Daily Delivery' : '')}
               </div>
               <div style={{ color: '#0054a6', fontWeight: '700' }}>
-                Total: {items.reduce((s, it) => s + (it.total_quantity || it.quantity || 0), 0)} {items[0]?.variant_label || 'packets'}
+                {(() => {
+                  const totalLitres = items.reduce((sum, it) => {
+                    const q = Number(it.total_quantity || it.quantity) || 0;
+                    const v = Number(it.unit_volume_litres || it.unit_volume_litres_snapshot) || (String(it.variant_label || it.variant_snapshot || '').toLowerCase().includes('1 l') || String(it.variant_label || it.variant_snapshot || '').toLowerCase().includes('1l') ? 1.0 : 0.5);
+                    return sum + (q * v);
+                  }, 0);
+                  const totalPkts = items.reduce((s, it) => s + (Number(it.total_quantity || it.quantity) || 0), 0);
+                  return totalLitres > 0 ? `Total: ${totalLitres} Litres (${totalPkts} pkts)` : `Total: ${totalPkts} packets`;
+                })()}
               </div>
             </div>
 
@@ -632,10 +642,17 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
               <div style={{ width: '310px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '12px 14px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}>
                   <span style={{ color: '#64748b' }}>
-                    {isDeliveredBill ? 'Sub Total (Delivered Milk Till Today):' : (bill.billing_type === 'PREPAID' ? 'Sub Total (Scheduled Days):' : 'Sub Total (Delivered Milk):')}
+                    {isDeliveredBill ? 'Sub Total (Delivered Milk):' : (bill.billing_type === 'PREPAID' ? 'Sub Total (Scheduled Days):' : 'Sub Total (Delivered Milk):')}
                   </span>
-                  <span style={{ fontWeight: '600' }}>₹{grossAmount.toFixed(2)}</span>
+                  <span style={{ fontWeight: '600' }}>₹{productSubtotal.toFixed(2)}</span>
                 </div>
+
+                {deliveryChargesTotal > 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px', color: '#0369a1' }}>
+                    <span>Delivery Charges:</span>
+                    <span style={{ fontWeight: '600' }}>+ ₹{deliveryChargesTotal.toFixed(2)}</span>
+                  </div>
+                )}
                 
                 {hasAdvance && (
                   <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '4px', padding: '6px 8px', margin: '6px 0' }}>

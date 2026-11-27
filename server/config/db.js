@@ -266,6 +266,22 @@ if (isProduction && process.env.DATABASE_URL) {
             );
             CREATE INDEX IF NOT EXISTS idx_email_logs_date ON email_report_logs(report_date, report_type);
 
+            CREATE TABLE IF NOT EXISTS excel_reports (
+              id SERIAL PRIMARY KEY,
+              billing_month TEXT NOT NULL,
+              file_name TEXT NOT NULL,
+              file_url TEXT NOT NULL,
+              file_path TEXT,
+              file_size INTEGER DEFAULT 0,
+              status TEXT NOT NULL DEFAULT 'COMPLETED',
+              trigger_type TEXT NOT NULL DEFAULT 'MANUAL',
+              summary_json TEXT,
+              agent_id INTEGER DEFAULT 1,
+              created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS'),
+              updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS')
+            );
+            CREATE INDEX IF NOT EXISTS idx_excel_reports_month ON excel_reports(billing_month);
+
             CREATE TABLE IF NOT EXISTS audit_logs (
               id SERIAL PRIMARY KEY,
               user_id INTEGER REFERENCES users(id),
@@ -832,6 +848,23 @@ if (isProduction && process.env.DATABASE_URL) {
         created_at TEXT NOT NULL
       );
 
+      -- Persistent Monthly Excel Reports
+      CREATE TABLE IF NOT EXISTS excel_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        billing_month TEXT NOT NULL,
+        file_name TEXT NOT NULL,
+        file_url TEXT NOT NULL,
+        file_path TEXT,
+        file_size INTEGER DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'COMPLETED',
+        trigger_type TEXT NOT NULL DEFAULT 'MANUAL',
+        summary_json TEXT,
+        agent_id INTEGER DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_excel_reports_month ON excel_reports(billing_month);
+
       -- Daily Indent & Daily Profit Tracking
       CREATE TABLE IF NOT EXISTS daily_indents (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1218,6 +1251,22 @@ if (isProduction && process.env.DATABASE_URL) {
           created_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_email_logs_date ON email_report_logs(report_date, report_type);
+
+        CREATE TABLE IF NOT EXISTS excel_reports (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          billing_month TEXT NOT NULL,
+          file_name TEXT NOT NULL,
+          file_url TEXT NOT NULL,
+          file_path TEXT,
+          file_size INTEGER DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'COMPLETED',
+          trigger_type TEXT NOT NULL DEFAULT 'MANUAL',
+          summary_json TEXT,
+          agent_id INTEGER DEFAULT 1,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_excel_reports_month ON excel_reports(billing_month);
       `);
     } catch (e) {}
 
@@ -1233,7 +1282,8 @@ if (isProduction && process.env.DATABASE_URL) {
       'expenses',
       'daily_delivery_requirements',
       'delivery_corrections',
-      'email_report_logs'
+      'email_report_logs',
+      'excel_reports'
     ];
 
     for (const tbl of tenantTables) {
