@@ -34,14 +34,18 @@ function renderBillingBadge(c) {
   if (c.billing_type === 'COUPON') {
     const bal = parseInt(c.coupon_balance, 10) || 0;
     const isLegacy = bal === 0;
+    const breakdown = c.coupon_breakdown?.by_category;
+    const breakdownText = breakdown && bal > 0
+      ? ` • Milk: ${breakdown.Milk || 0}, Curd: ${breakdown.Curd || 0}`
+      : '';
     return (
       <span
         className="badge"
         style={{ background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-        title={isLegacy ? 'Using physical coupons given offline. Payments start from next book.' : `${bal} coupons remaining.`}
+        title={isLegacy ? 'Using physical coupons given offline. Payments start from next book.' : `${bal} coupons remaining${breakdownText}.`}
       >
         <Ticket size={11} />
-        {isLegacy ? 'Coupon (Physical Book)' : `Coupon (${bal} left)`}
+        {isLegacy ? 'Coupon (Physical Book)' : `Coupon (${bal} left${breakdownText})`}
       </span>
     );
   }

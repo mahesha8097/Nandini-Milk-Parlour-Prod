@@ -86,6 +86,37 @@ export default function DeliveryBoyCustomers() {
                 <div>
                   <h3 style={{ fontSize: '1.05rem', fontWeight: '800' }}>{c.name}</h3>
                   <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Route: {c.route || 'General Route'}</div>
+                  {c.billing_type === 'COUPON' && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', marginTop: '4px' }}>
+                      <span style={{
+                        background: (c.coupon_balance || 0) <= 0 ? '#fef2f2' : '#ecfdf5',
+                        color: (c.coupon_balance || 0) <= 0 ? '#b91c1c' : '#047857',
+                        border: (c.coupon_balance || 0) <= 0 ? '1px solid #fecaca' : '1px solid #a7f3d0',
+                        fontSize: '0.72rem',
+                        fontWeight: 800,
+                        padding: '2px 8px',
+                        borderRadius: '4px'
+                      }}>
+                        🎟️ {(c.coupon_balance || 0) <= 0 ? '0 Coupons (Exhausted)' : `${c.coupon_balance} coupons`}
+                      </span>
+                      {c.coupon_breakdown?.by_category && (c.coupon_balance || 0) > 0 && (
+                        <>
+                          <span style={{
+                            background: '#f0fdf4', color: '#15803d', border: '1px solid #bbf7d0',
+                            fontSize: '0.70rem', fontWeight: 800, padding: '2px 6px', borderRadius: '4px'
+                          }}>
+                            🥛 Milk: {c.coupon_breakdown.by_category.Milk || 0}
+                          </span>
+                          <span style={{
+                            background: '#eff6ff', color: '#1d4ed8', border: '1px solid #bfdbfe',
+                            fontSize: '0.70rem', fontWeight: 800, padding: '2px 6px', borderRadius: '4px'
+                          }}>
+                            🥣 Curd: {c.coupon_breakdown.by_category.Curd || 0}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {c.phone && (
