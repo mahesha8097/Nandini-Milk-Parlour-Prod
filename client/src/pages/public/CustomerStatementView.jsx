@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   ArrowLeft, ChevronRight, ChevronDown, Download, Printer, 
   CheckCircle2, Clock, AlertCircle, Calendar, CreditCard, 
-  Smartphone, Share2, Milk, MapPin, Phone, FileText
+  Smartphone, Share2, Milk, MapPin, Phone, FileText, Copy, QrCode, Check
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 
@@ -15,6 +15,8 @@ export default function CustomerStatementView() {
   const [capturingMonthly, setCapturingMonthly] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState('');
   const [activeTab, setActiveTab] = useState('history'); // 'history' | 'upcoming'
+  const [copiedText, setCopiedText] = useState('');
+  const [showQrModal, setShowQrModal] = useState(false);
   const invoiceRef = useRef(null);
   const cleanInvoiceRef = useRef(null);
   const monthlyInvoiceRef = useRef(null);
@@ -267,8 +269,16 @@ export default function CustomerStatementView() {
                  (bill && bill.status !== 'PENDING' && netPayableValue === 0) ||
                  (!bill && netPayableValue === 0 && Number(customer?.pendingBalance || 0) === 0);
 
+  const handleCopy = (text, label) => {
+    if (navigator.clipboard) {
+      navigator.clipboard.writeText(text);
+      setCopiedText(label);
+      setTimeout(() => setCopiedText(''), 3500);
+    }
+  };
+
   const upiLink = parlour.upiId
-    ? `upi://pay?pa=${encodeURIComponent(parlour.upiId)}&pn=${encodeURIComponent(parlour.businessName)}&am=${encodeURIComponent(netPayableValue || 0)}&cu=INR`
+    ? `upi://pay?pa=${encodeURIComponent(parlour.upiId)}&pn=${encodeURIComponent(parlour.businessName || 'Mahesha')}&am=${encodeURIComponent(netPayableValue || 0)}&cu=INR&tn=${encodeURIComponent('Milk Bill Payment')}`
     : null;
 
   const todayStr = data.todayStr || (new Date().toISOString().slice(0, 10));
@@ -872,10 +882,153 @@ export default function CustomerStatementView() {
                 }}
               >
                 <Smartphone size={16} color="#ffffff" />
-                <span>Pay via UPI (GPay/PhonePe)</span>
+                <span>Pay ₹{netPayableValue} via UPI</span>
               </a>
             )}
           </div>
+
+          {/* Quick Payment Options & Direct UPI Assistance Card */}
+          {upiLink && !isPaid && (
+            <div style={{
+              marginTop: '12px',
+              background: '#0f172a',
+              border: '1.5px solid #1e293b',
+              borderRadius: '12px',
+              padding: '14px 16px',
+              color: '#f8fafc'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+                <div style={{ fontSize: '0.85rem', fontWeight: 800, color: '#38bdf8', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <CreditCard size={16} />
+                  <span>Direct UPI Payment Methods</span>
+                </div>
+                <div style={{ fontSize: '0.82rem', fontWeight: 900, color: '#4ade80' }}>
+                  Amount Due: ₹{netPayableValue}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
+                {/* Copy Mobile Number */}
+                <button
+                  type="button"
+                  onClick={() => handleCopy(parlour.upiPhone || parlour.phone || '7022754524', 'Phone Number')}
+                  style={{
+                    flex: '1 1 140px',
+                    padding: '8px 12px',
+                    background: copiedText === 'Phone Number' ? '#166534' : '#1e293b',
+                    color: '#ffffff',
+                    border: '1px solid #334155',
+                    borderRadius: '8px',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px'
+                  }}
+                >
+                  {copiedText === 'Phone Number' ? <Check size={14} color="#4ade80" /> : <Copy size={14} />}
+                  <span>{copiedText === 'Phone Number' ? 'Copied Number!' : `Copy Mobile: ${parlour.upiPhone || parlour.phone || '7022754524'}`}</span>
+                </button>
+
+                {/* Copy UPI ID */}
+                {parlour.upiId && (
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(parlour.upiId, 'UPI ID')}
+                    style={{
+                      flex: '1 1 140px',
+                      padding: '8px 12px',
+                      background: copiedText === 'UPI ID' ? '#166534' : '#1e293b',
+                      color: '#ffffff',
+                      border: '1px solid #334155',
+                      borderRadius: '8px',
+                      fontSize: '0.78rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px'
+                    }}
+                  >
+                    {copiedText === 'UPI ID' ? <Check size={14} color="#4ade80" /> : <Copy size={14} />}
+                    <span>{copiedText === 'UPI ID' ? 'Copied UPI ID!' : `Copy UPI: ${parlour.upiId}`}</span>
+                  </button>
+                )}
+
+                {/* Toggle QR Code */}
+                <button
+                  type="button"
+                  onClick={() => setShowQrModal(prev => !prev)}
+                  style={{
+                    flex: '1 1 120px',
+                    padding: '8px 12px',
+                    background: showQrModal ? '#0284c7' : '#1e293b',
+                    color: '#ffffff',
+                    border: '1px solid #334155',
+                    borderRadius: '8px',
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px'
+                  }}
+                >
+                  <QrCode size={14} />
+                  <span>{showQrModal ? 'Hide QR Code' : 'Scan / View QR Code'}</span>
+                </button>
+              </div>
+
+              {/* QR Code Display when toggled */}
+              {showQrModal && (
+                <div style={{
+                  background: '#ffffff',
+                  borderRadius: '10px',
+                  padding: '14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  marginBottom: '10px',
+                  color: '#0f172a'
+                }}>
+                  <div style={{ width: '180px', height: '180px', background: 'white', padding: '6px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                    <img
+                      src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(upiLink)}`}
+                      alt="Scan QR to Pay"
+                      style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+                    />
+                  </div>
+                  <div style={{ marginTop: '8px', fontSize: '0.76rem', fontWeight: 800, color: '#334155', textAlign: 'center' }}>
+                    Scan using Google Pay, PhonePe, or Paytm camera
+                  </div>
+                  <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '2px' }}>
+                    Exact Bill Amount: <strong>₹{netPayableValue}</strong>
+                  </div>
+                </div>
+              )}
+
+              {/* Helpful Guidance if PhonePe or App shows security decline */}
+              <div style={{
+                background: 'rgba(234, 88, 12, 0.12)',
+                border: '1px solid rgba(234, 88, 12, 0.35)',
+                borderRadius: '8px',
+                padding: '10px 12px',
+                fontSize: '0.76rem',
+                color: '#fdba74',
+                lineHeight: 1.45
+              }}>
+                <strong style={{ color: '#fb923c', display: 'block', marginBottom: '2px' }}>
+                  💡 If PhonePe shows "Payment declined for security reasons":
+                </strong>
+                PhonePe security restricts browser-opened links. Simply open <strong>PhonePe</strong> or <strong>Google Pay</strong> app directly on your phone, tap <strong>"To Mobile Number"</strong>, enter <strong>{parlour.upiPhone || parlour.phone || '7022754524'}</strong> (Mahesha), and pay <strong>₹{netPayableValue}</strong> safely without any error.
+              </div>
+            </div>
+          )}
 
           {/* Payment Records Section (Inside printable/downloadable invoice) */}
           {payments && payments.length > 0 && (
@@ -1393,36 +1546,29 @@ export default function CustomerStatementView() {
                       UPI ID: <strong style={{ color: '#0054a6' }}>{parlour.upiId}</strong>
                     </div>
                   )}
-                  {parlour.upiQr ? (
-                    <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <div style={{
-                        width: '64px',
-                        height: '64px',
-                        background: 'white',
-                        border: '1px solid #cbd5e1',
-                        borderRadius: '4px',
-                        padding: '2px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center'
-                      }}>
-                        <img
-                          src={parlour.upiQr}
-                          alt="UPI QR Code"
-                          style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                          onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                        />
-                      </div>
-                      <div style={{ fontSize: '0.72rem', color: '#475569' }}>
-                        <strong style={{ display: 'block', color: '#0f172a' }}>Scan to Pay</strong>
-                        <span>Accepted: UPI • Cash • Bank</span>
-                      </div>
+                  <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <div style={{
+                      width: '68px',
+                      height: '68px',
+                      background: 'white',
+                      border: '1px solid #cbd5e1',
+                      borderRadius: '4px',
+                      padding: '2px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center'
+                    }}>
+                      <img
+                        src={parlour.upiQr && !parlour.upiQr.startsWith('/uploads') ? parlour.upiQr : `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(upiLink || `upi://pay?pa=${parlour.upiId || '7022754524-2@ybl'}&pn=Mahesha&am=${netPayableValue}&cu=INR`)}`}
+                        alt="UPI QR Code"
+                        style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                      />
                     </div>
-                  ) : (
-                    <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '3px' }}>
-                      Accepted: UPI • Cash • Bank Transfer
+                    <div style={{ fontSize: '0.72rem', color: '#475569' }}>
+                      <strong style={{ display: 'block', color: '#0f172a' }}>Scan QR to Pay</strong>
+                      <span>PhonePe • GPay • Paytm</span>
                     </div>
-                  )}
+                  </div>
                 </div>
 
                 {/* Right: Authorized Signature */}
@@ -2205,36 +2351,29 @@ export default function CustomerStatementView() {
                 UPI ID: <strong style={{ color: '#0054a6' }}>{parlour.upiId}</strong>
               </div>
             )}
-            {parlour.upiQr ? (
-              <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <div style={{
-                  width: '64px',
-                  height: '64px',
-                  background: 'white',
-                  border: '1px solid #cbd5e1',
-                  borderRadius: '4px',
-                  padding: '2px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center'
-                }}>
-                  <img
-                    src={parlour.upiQr}
-                    alt="UPI QR Code"
-                    style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                    onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                  />
-                </div>
-                <div style={{ fontSize: '0.72rem', color: '#475569' }}>
-                  <strong style={{ display: 'block', color: '#0f172a' }}>Scan to Pay</strong>
-                  <span>Accepted: UPI • Cash • Bank</span>
-                </div>
+            <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{
+                width: '68px',
+                height: '68px',
+                background: 'white',
+                border: '1px solid #cbd5e1',
+                borderRadius: '4px',
+                padding: '2px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center'
+              }}>
+                <img
+                  src={parlour.upiQr && !parlour.upiQr.startsWith('/uploads') ? parlour.upiQr : `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(upiLink || `upi://pay?pa=${parlour.upiId || '7022754524-2@ybl'}&pn=Mahesha&am=${netPayableValue}&cu=INR`)}`}
+                  alt="UPI QR Code"
+                  style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                />
               </div>
-            ) : (
-              <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '3px' }}>
-                Accepted: UPI • Cash • Bank Transfer
+              <div style={{ fontSize: '0.72rem', color: '#475569' }}>
+                <strong style={{ display: 'block', color: '#0f172a' }}>Scan QR to Pay</strong>
+                <span>PhonePe • GPay • Paytm</span>
               </div>
-            )}
+            </div>
           </div>
 
           {/* Right: Authorized Signature */}
