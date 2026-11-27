@@ -546,6 +546,88 @@ router.get('/', verifyToken, async (req, res) => {
       console.warn('Fetch day payments for deliveries warning:', payErr.message);
     }
 
+    // Fetch coupon breakdown by category (Milk, Curd) and product for coupon customers
+    try {
+      const distinctCustIds = [...new Set(deliveries.map(d => d.customer_id).filter(Boolean))];
+      if (distinctCustIds.length > 0) {
+        const placeholders = distinctCustIds.map(() => '?').join(', ');
+        const activeBooks = await db.prepare(`
+          SELECT cb.id, cb.customer_id, cb.product_id, cb.remaining_coupons, cb.total_coupons,
+                 p.name as product_name, p.variant_label as product_variant,
+                 COALESCE(p.category, 'Milk') as product_category
+          FROM coupon_books cb
+          LEFT JOIN products p ON cb.product_id = p.id
+          WHERE cb.customer_id IN (${placeholders}) AND cb.status = 'ACTIVE' AND cb.remaining_coupons > 0
+          ORDER BY cb.issue_date ASC, cb.id ASC
+        `).all(...distinctCustIds);
+
+        const couponBreakdownByCustomer = {};
+        for (const b of activeBooks) {
+          const cid = b.customer_id;
+          if (!couponBreakdownByCustomer[cid]) {
+            couponBreakdownByCustomer[cid] = {
+              total: 0,
+              by_category: { Milk: 0, Curd: 0 },
+              by_product: {},
+              books: []
+            };
+          }
+          const cData = couponBreakdownByCustomer[cid];
+          const rem = parseInt(b.remaining_coupons, 10) || 0;
+          cData.total += rem;
+
+          // Categorize as Curd or Milk
+          const isCurd = (b.product_category || '').toLowerCase().includes('curd') || 
+                        (b.product_name || '').toLowerCase().includes('curd');
+          const cat = isCurd ? 'Curd' : 'Milk';
+          cData.by_category[cat] = (cData.by_category[cat] || 0) + rem;
+
+          if (b.product_id) {
+            cData.by_product[b.product_id] = (cData.by_product[b.product_id] || 0) + rem;
+          }
+
+          cData.books.push({
+            id: b.id,
+            product_id: b.product_id,
+            product_name: b.product_name,
+            product_variant: b.product_variant,
+            category: cat,
+            remaining_coupons: rem,
+            total_coupons: b.total_coupons
+          });
+        }
+
+        for (const d of deliveries) {
+          const cBreakdown = couponBreakdownByCustomer[d.customer_id] || {
+            total: parseInt(d.coupon_balance, 10) || 0,
+            by_category: {
+              Milk: parseInt(d.coupon_balance, 10) || 0,
+              Curd: 0
+            },
+            by_product: {},
+            books: []
+          };
+          d.customer_coupon_breakdown = cBreakdown;
+
+          // Determine item coupon balance
+          const isItemCurd = (d.category_snapshot || '').toLowerCase().includes('curd') || 
+                            (d.product_name_snapshot || '').toLowerCase().includes('curd');
+          const itemCat = isItemCurd ? 'Curd' : 'Milk';
+
+          let itemBal = 0;
+          if (d.product_id && cBreakdown.by_product[d.product_id] !== undefined) {
+            itemBal = cBreakdown.by_product[d.product_id];
+          } else {
+            itemBal = cBreakdown.by_category[itemCat] || 0;
+          }
+          d.item_coupon_balance = itemBal;
+          d.item_coupon_category = itemCat;
+        }
+      }
+    } catch (cpnErr) {
+      console.warn('Fetch coupon breakdown warning:', cpnErr.message);
+    }
+
     res.json(deliveries);
   } catch (err) {
     console.error('Fetch deliveries error:', err);

@@ -651,8 +651,15 @@ export default function CustomerProfileModal({
             {(customer.billing_type === 'COUPON' || (customer.coupon_balance !== undefined && customer.coupon_balance > 0)) && (
               <div>
                 <div style={{ fontSize: '0.75rem', fontWeight: '700', color: '#92400e' }}>COUPONS REMAINING</div>
-                <div style={{ fontSize: '1.25rem', fontWeight: '800', color: '#d97706', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  <Ticket size={18} /> {customer.coupon_balance || 0}
+                <div style={{ fontSize: '1.25rem', fontWeight: '800', color: '#d97706', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <Ticket size={18} /> {customer.coupon_balance || 0}
+                  </span>
+                  {customer.coupon_breakdown?.by_category && (
+                    <span style={{ fontSize: '0.80rem', fontWeight: '700', color: '#475569' }}>
+                      (🥛 Milk: {customer.coupon_breakdown.by_category.Milk || 0} • 🥣 Curd: {customer.coupon_breakdown.by_category.Curd || 0})
+                    </span>
+                  )}
                 </div>
               </div>
             )}

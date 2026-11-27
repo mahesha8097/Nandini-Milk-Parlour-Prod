@@ -351,10 +351,24 @@ async function syncCouponsForDelivery(deliveryId, options = {}) {
     isCouponEligible = nameLower.includes('milk') && !nameLower.includes('curd');
   }
 
-  // Also check if customer specifically holds a coupon book for this product_id (e.g. Curd 500g book)
+  // Also check if customer holds a coupon book for this product_id or for Curd category
   if (!isCouponEligible && delivery.product_id) {
-    const hasProductBook = await db.prepare('SELECT 1 FROM coupon_books WHERE customer_id = ? AND product_id = ? LIMIT 1').get(customer.id, delivery.product_id);
-    if (hasProductBook) isCouponEligible = true;
+    const isCurd = (delivery.category_snapshot || '').toLowerCase().includes('curd') || 
+                   (prodObj?.category || '').toLowerCase().includes('curd') ||
+                   (delivery.product_name_snapshot || '').toLowerCase().includes('curd');
+    if (isCurd) {
+      const hasCurdBook = await db.prepare(`
+        SELECT 1 FROM coupon_books cb
+        LEFT JOIN products p ON cb.product_id = p.id
+        WHERE cb.customer_id = ? AND cb.status = 'ACTIVE' AND cb.remaining_coupons > 0
+          AND (cb.product_id = ? OR p.category IN ('Curd', 'CURD') OR p.name LIKE '%curd%')
+        LIMIT 1
+      `).get(customer.id, delivery.product_id);
+      if (hasCurdBook) isCouponEligible = true;
+    } else {
+      const hasProductBook = await db.prepare('SELECT 1 FROM coupon_books WHERE customer_id = ? AND product_id = ? AND status = \'ACTIVE\' AND remaining_coupons > 0 LIMIT 1').get(customer.id, delivery.product_id);
+      if (hasProductBook) isCouponEligible = true;
+    }
   }
 
   // 1. Determine target coupons to deduct for this delivery
@@ -400,27 +414,48 @@ async function syncCouponsForDelivery(deliveryId, options = {}) {
     let activeBooks = [];
 
     if (prodId) {
-      activeBooks = await db.prepare(`
-        SELECT cb.*, p.category as prod_category, p.name as prod_name
-        FROM coupon_books cb
-        LEFT JOIN products p ON cb.product_id = p.id
-        WHERE cb.customer_id = ? AND cb.status = 'ACTIVE' AND cb.remaining_coupons > 0
-          AND (
-            cb.product_id = ?
-            OR cb.product_id IS NULL
-            OR (
-              NOT EXISTS (
-                SELECT 1 FROM coupon_books cb2 
-                WHERE cb2.customer_id = cb.customer_id 
-                  AND cb2.status = 'ACTIVE' 
-                  AND cb2.remaining_coupons > 0 
-                  AND (cb2.product_id = ? OR cb2.product_id IS NULL)
-              )
-              AND (p.category IN ('Milk', 'MILK') OR p.is_coupon_eligible = 1)
+      const isCurd = (delivery.category_snapshot || '').toLowerCase().includes('curd') || 
+                     (prodObj?.category || '').toLowerCase().includes('curd') ||
+                     (delivery.product_name_snapshot || '').toLowerCase().includes('curd');
+
+      if (isCurd) {
+        // For curd deliveries, only deduct from Curd coupon books (or exact product)
+        activeBooks = await db.prepare(`
+          SELECT cb.*, p.category as prod_category, p.name as prod_name
+          FROM coupon_books cb
+          LEFT JOIN products p ON cb.product_id = p.id
+          WHERE cb.customer_id = ? AND cb.status = 'ACTIVE' AND cb.remaining_coupons > 0
+            AND (
+              cb.product_id = ?
+              OR p.category IN ('Curd', 'CURD')
+              OR p.name LIKE '%curd%'
             )
-          )
-        ORDER BY (CASE WHEN cb.product_id = ? THEN 0 WHEN cb.product_id IS NULL THEN 1 ELSE 2 END), cb.issue_date ASC, cb.id ASC
-      `).all(customer.id, prodId, prodId, prodId);
+          ORDER BY (CASE WHEN cb.product_id = ? THEN 0 ELSE 1 END), cb.issue_date ASC, cb.id ASC
+        `).all(customer.id, prodId, prodId);
+      } else {
+        // For milk deliveries, deduct from exact product, universal book, or milk books
+        activeBooks = await db.prepare(`
+          SELECT cb.*, p.category as prod_category, p.name as prod_name
+          FROM coupon_books cb
+          LEFT JOIN products p ON cb.product_id = p.id
+          WHERE cb.customer_id = ? AND cb.status = 'ACTIVE' AND cb.remaining_coupons > 0
+            AND (
+              cb.product_id = ?
+              OR cb.product_id IS NULL
+              OR (
+                NOT EXISTS (
+                  SELECT 1 FROM coupon_books cb2 
+                  WHERE cb2.customer_id = cb.customer_id 
+                    AND cb2.status = 'ACTIVE' 
+                    AND cb2.remaining_coupons > 0 
+                    AND (cb2.product_id = ? OR cb2.product_id IS NULL)
+                )
+                AND (p.category IN ('Milk', 'MILK') OR p.is_coupon_eligible = 1)
+              )
+            )
+          ORDER BY (CASE WHEN cb.product_id = ? THEN 0 WHEN cb.product_id IS NULL THEN 1 ELSE 2 END), cb.issue_date ASC, cb.id ASC
+        `).all(customer.id, prodId, prodId, prodId);
+      }
     } else {
       activeBooks = await db.prepare(`
         SELECT cb.*, p.category as prod_category, p.name as prod_name

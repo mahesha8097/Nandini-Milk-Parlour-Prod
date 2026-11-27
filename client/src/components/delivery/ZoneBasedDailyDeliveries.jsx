@@ -694,6 +694,12 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
             coupon_balance: first.coupon_balance !== undefined && first.coupon_balance !== null
               ? Number(first.coupon_balance)
               : (Number(customers.find((c) => String(c.id) === String(cid))?.coupon_balance) || 0),
+            coupon_breakdown: first.customer_coupon_breakdown || customers.find((c) => String(c.id) === String(cid))?.coupon_breakdown || {
+              total: Number(first.coupon_balance || 0),
+              by_category: { Milk: Number(first.coupon_balance || 0), Curd: 0 },
+              by_product: {},
+              books: []
+            },
             items: validItems,
             rawItems: items,
             hasSpecialInstructions: items.some((it) => it.requirement_reason || (it.requirement_type && it.requirement_type !== 'NORMAL')),
@@ -3199,20 +3205,50 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                           </span>
                         )}
                         {cust.billing_type === 'COUPON' && (
-                          <span style={{
-                            background: (cust.coupon_balance || 0) <= 0 ? '#fef2f2' : '#ecfdf5',
-                            color: (cust.coupon_balance || 0) <= 0 ? '#b91c1c' : '#047857',
-                            border: (cust.coupon_balance || 0) <= 0 ? '1px solid #fecaca' : '1px solid #a7f3d0',
-                            fontSize: '0.72rem',
-                            fontWeight: 800,
-                            padding: '2px 8px',
-                            borderRadius: '4px',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px'
-                          }}>
-                            🎟️ {(cust.coupon_balance || 0) <= 0 ? '0 Coupons (Exhausted)' : `${cust.coupon_balance} cpn`}
-                          </span>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                            <span style={{
+                              background: (cust.coupon_balance || 0) <= 0 ? '#fef2f2' : '#ecfdf5',
+                              color: (cust.coupon_balance || 0) <= 0 ? '#b91c1c' : '#047857',
+                              border: (cust.coupon_balance || 0) <= 0 ? '1px solid #fecaca' : '1px solid #a7f3d0',
+                              fontSize: '0.72rem',
+                              fontWeight: 800,
+                              padding: '2px 8px',
+                              borderRadius: '4px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px'
+                            }}>
+                              🎟️ {(cust.coupon_balance || 0) <= 0 ? '0 Coupons (Exhausted)' : `${cust.coupon_balance} total`}
+                            </span>
+                            {(cust.coupon_balance || 0) > 0 && cust.coupon_breakdown?.by_category && (
+                              <>
+                                <span style={{
+                                  background: (cust.coupon_breakdown.by_category.Milk || 0) > 0 ? '#f0fdf4' : '#fef2f2',
+                                  color: (cust.coupon_breakdown.by_category.Milk || 0) > 0 ? '#15803d' : '#b91c1c',
+                                  border: (cust.coupon_breakdown.by_category.Milk || 0) > 0 ? '1px solid #bbf7d0' : '1px solid #fecaca',
+                                  fontSize: '0.70rem',
+                                  fontWeight: 800,
+                                  padding: '2px 6px',
+                                  borderRadius: '4px'
+                                }}>
+                                  🥛 Milk: {cust.coupon_breakdown.by_category.Milk || 0}
+                                </span>
+                                {(cust.coupon_breakdown.by_category.Curd !== undefined || cust.items.some(it => (it.category_snapshot || '').toLowerCase().includes('curd') || (it.product_name_snapshot || '').toLowerCase().includes('curd'))) && (
+                                  <span style={{
+                                    background: (cust.coupon_breakdown.by_category.Curd || 0) > 0 ? '#eff6ff' : '#fff7ed',
+                                    color: (cust.coupon_breakdown.by_category.Curd || 0) > 0 ? '#1d4ed8' : '#c2410c',
+                                    border: (cust.coupon_breakdown.by_category.Curd || 0) > 0 ? '1px solid #bfdbfe' : '1px solid #fed7aa',
+                                    fontSize: '0.70rem',
+                                    fontWeight: 800,
+                                    padding: '2px 6px',
+                                    borderRadius: '4px'
+                                  }}>
+                                    🥣 Curd: {cust.coupon_breakdown.by_category.Curd || 0}
+                                  </span>
+                                )}
+                              </>
+                            )}
+                          </div>
                         )}
                       </div>
 
@@ -3338,6 +3374,54 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                         gap: '6px'
                       }}>
                         <span>📝 {cust.specialInstructions || 'Special delivery instructions for today'}</span>
+                      </div>
+                    )}
+
+                    {/* Scheduled Items Preview with individual Milk / Curd coupon counts */}
+                    {cust.items && cust.items.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '4px' }}>
+                        {cust.items.map((it) => {
+                          const isCurd = (it.category_snapshot || '').toLowerCase().includes('curd') || 
+                                        (it.product_name_snapshot || '').toLowerCase().includes('curd');
+                          const catName = isCurd ? 'Curd' : 'Milk';
+                          const itBal = it.item_coupon_balance !== undefined 
+                            ? it.item_coupon_balance 
+                            : (cust.coupon_breakdown?.by_category?.[catName] ?? 0);
+                          const isDelivered = it.status === 'DELIVERED';
+                          const isSkipped = it.status === 'SKIPPED';
+
+                          return (
+                            <div
+                              key={it.id || it.product_id}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                background: isDelivered ? '#f0fdf4' : isSkipped ? '#fef2f2' : 'var(--bg-main, #f8fafc)',
+                                border: `1px solid ${isDelivered ? '#bbf7d0' : isSkipped ? '#fecaca' : 'var(--border-color, #e2e8f0)'}`,
+                                borderRadius: '6px',
+                                padding: '3px 8px',
+                                fontSize: '0.76rem',
+                                fontWeight: 700
+                              }}
+                            >
+                              <span>{isCurd ? '🥣' : '🥛'} {it.quantity}x {it.product_name_snapshot || (isCurd ? 'Curd' : 'Milk')}</span>
+                              {cust.billing_type === 'COUPON' && (
+                                <span style={{
+                                  background: itBal > 0 ? '#dcfce7' : '#fee2e2',
+                                  color: itBal > 0 ? '#15803d' : '#b91c1c',
+                                  border: `1px solid ${itBal > 0 ? '#86efac' : '#fca5a5'}`,
+                                  padding: '1px 5px',
+                                  borderRadius: '4px',
+                                  fontSize: '0.70rem',
+                                  fontWeight: 800
+                                }}>
+                                  🎟️ {itBal > 0 ? `${itBal} left` : '0 left!'}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
 
@@ -3946,17 +4030,47 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                     💰 Due: ₹{activeCustomer.totalAmount?.toFixed(2) || '0.00'}
                   </span>
                 ) : activeCustomer.billing_type === 'COUPON' ? (
-                  <span style={{
-                    color: (activeCustomer.coupon_balance || 0) > 0 ? '#047857' : '#dc2626',
-                    fontWeight: 800,
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px'
-                  }}>
-                    🎟️ {(activeCustomer.coupon_balance || 0) > 0
-                      ? `Coupon Customer (Bal: ${activeCustomer.coupon_balance})`
-                      : 'Coupons Exhausted (0 Bal)!'}
-                  </span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <span style={{
+                      color: (activeCustomer.coupon_balance || 0) > 0 ? '#047857' : '#dc2626',
+                      fontWeight: 800,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px'
+                    }}>
+                      🎟️ {(activeCustomer.coupon_balance || 0) > 0
+                        ? `Total: ${activeCustomer.coupon_balance} coupons`
+                        : 'Coupons Exhausted (0 Bal)!'}
+                    </span>
+                    {(activeCustomer.coupon_balance || 0) > 0 && activeCustomer.coupon_breakdown?.by_category && (
+                      <>
+                        <span style={{
+                          background: (activeCustomer.coupon_breakdown.by_category.Milk || 0) > 0 ? '#f0fdf4' : '#fef2f2',
+                          color: (activeCustomer.coupon_breakdown.by_category.Milk || 0) > 0 ? '#15803d' : '#b91c1c',
+                          border: (activeCustomer.coupon_breakdown.by_category.Milk || 0) > 0 ? '1px solid #bbf7d0' : '1px solid #fecaca',
+                          fontSize: '0.74rem',
+                          fontWeight: 800,
+                          padding: '2px 7px',
+                          borderRadius: '4px'
+                        }}>
+                          🥛 Milk: {activeCustomer.coupon_breakdown.by_category.Milk || 0}
+                        </span>
+                        {(activeCustomer.coupon_breakdown.by_category.Curd !== undefined || activeCustomer.items.some(it => (it.category_snapshot || '').toLowerCase().includes('curd') || (it.product_name_snapshot || '').toLowerCase().includes('curd'))) && (
+                          <span style={{
+                            background: (activeCustomer.coupon_breakdown.by_category.Curd || 0) > 0 ? '#eff6ff' : '#fff7ed',
+                            color: (activeCustomer.coupon_breakdown.by_category.Curd || 0) > 0 ? '#1d4ed8' : '#c2410c',
+                            border: (activeCustomer.coupon_breakdown.by_category.Curd || 0) > 0 ? '1px solid #bfdbfe' : '1px solid #fed7aa',
+                            fontSize: '0.74rem',
+                            fontWeight: 800,
+                            padding: '2px 7px',
+                            borderRadius: '4px'
+                          }}>
+                            🥣 Curd: {activeCustomer.coupon_breakdown.by_category.Curd || 0}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
                 ) : (
                   <span style={{ color: 'var(--text-secondary)', fontWeight: 700 }}>
                     📅 Monthly • Today: ₹{activeCustomer.totalAmount?.toFixed(2) || '0.00'}
@@ -4116,9 +4230,32 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                               🚚 Del: ₹{Number(item.delivery_charge_snapshot).toFixed(2)}
                             </span>
                           )}
-                          {activeCustomer?.billing_type === 'COUPON' && (
-                            <span style={{ color: '#059669', fontWeight: 800, fontSize: '0.78rem' }}>🎟️ Coupon</span>
-                          )}
+                          {activeCustomer?.billing_type === 'COUPON' && (() => {
+                            const isCurd = (item.category_snapshot || '').toLowerCase().includes('curd') || 
+                                          (item.product_name_snapshot || '').toLowerCase().includes('curd');
+                            const catName = isCurd ? 'Curd' : 'Milk';
+                            const itBal = item.item_coupon_balance !== undefined 
+                              ? item.item_coupon_balance 
+                              : (activeCustomer.coupon_breakdown?.by_category?.[catName] ?? 0);
+                            const isExhausted = itBal <= 0;
+
+                            return (
+                              <span style={{
+                                background: isExhausted ? '#fef2f2' : (isCurd ? '#eff6ff' : '#ecfdf5'),
+                                color: isExhausted ? '#b91c1c' : (isCurd ? '#1d4ed8' : '#047857'),
+                                border: `1px solid ${isExhausted ? '#fecaca' : (isCurd ? '#bfdbfe' : '#a7f3d0')}`,
+                                borderRadius: '6px',
+                                padding: '2px 8px',
+                                fontSize: '0.80rem',
+                                fontWeight: 800,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px'
+                              }}>
+                                🎟️ {isExhausted ? `0 ${catName} coupons (Exhausted)` : `${itBal} ${catName} ${itBal === 1 ? 'coupon' : 'coupons'} left`}
+                              </span>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>
@@ -6365,7 +6502,13 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                   marginTop: '2px',
                   display: 'inline-block'
                 }}>
-                  {(couponModalCustomer?.coupon_balance || 0) <= 0 ? '0 (Exhausted)' : `${couponModalCustomer?.coupon_balance} coupons`}
+                  {(couponModalCustomer?.coupon_balance || 0) <= 0 
+                    ? '0 (Exhausted)' 
+                    : `${couponModalCustomer?.coupon_balance} total` + (
+                        couponModalCustomer?.coupon_breakdown?.by_category
+                          ? ` (Milk: ${couponModalCustomer.coupon_breakdown.by_category.Milk || 0}, Curd: ${couponModalCustomer.coupon_breakdown.by_category.Curd || 0})`
+                          : ''
+                      )}
                 </div>
               </div>
             </div>
@@ -6388,7 +6531,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
           {/* Product Selection */}
           <div className="form-group" style={{ marginBottom: 0 }}>
             <label className="form-label" style={{ fontWeight: 800, fontSize: '0.85rem' }}>
-              Select Milk Product *
+              Select Product (Milk or Curd) *
             </label>
             <select
               className="form-input"
@@ -6397,9 +6540,9 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
               onChange={(e) => handleCouponProductChange(e.target.value)}
               required
             >
-              <option value="">-- Choose Milk Product --</option>
+              <option value="">-- Choose Product (Milk or Curd) --</option>
               {products
-                .filter((p) => p.is_coupon_eligible === 1 || p.category === 'Milk' || p.category === 'MILK')
+                .filter((p) => p.is_coupon_eligible === 1 || p.category === 'Milk' || p.category === 'MILK' || p.category === 'Curd' || p.category === 'CURD' || p.name?.toLowerCase().includes('curd'))
                 .map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} {p.variant_label ? `(${p.variant_label})` : ''} — ₹{parseFloat(p.selling_price || 0).toFixed(2)}
