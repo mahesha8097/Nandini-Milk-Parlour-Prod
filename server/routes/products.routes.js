@@ -136,6 +136,8 @@ router.post('/', requireAdmin, async (req, res) => {
       category,
       variant_label,
       unit_volume_litres,
+      purchase_price,
+      retail_price_from_dairy,
       selling_price,
       delivery_charge_type,
       fixed_delivery_charge,
@@ -154,6 +156,9 @@ router.post('/', requireAdmin, async (req, res) => {
     if (isNaN(price) || price < 0) {
       return res.status(400).json({ error: 'Valid selling price is required' });
     }
+
+    const rawPurchasePrice = purchase_price !== undefined ? purchase_price : retail_price_from_dairy;
+    const pPrice = Math.max(0, parseFloat(rawPurchasePrice) || 0);
 
     let vol = parseFloat(unit_volume_litres || 0);
     const combinedText = `${name} ${variant_label}`.toLowerCase();
@@ -184,10 +189,10 @@ router.post('/', requireAdmin, async (req, res) => {
 
     const stmt = db.prepare(`
       INSERT INTO products (
-        name, category, variant_label, unit_volume_litres, selling_price,
+        name, category, variant_label, unit_volume_litres, purchase_price, selling_price,
         delivery_charge_type, fixed_delivery_charge, is_coupon_eligible, is_delivery_available, is_active, image_url,
         agent_id, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
     `);
 
     const result = await stmt.run(
@@ -195,6 +200,7 @@ router.post('/', requireAdmin, async (req, res) => {
       category.trim(),
       variant_label.trim(),
       vol,
+      pPrice,
       price,
       chargeType,
       fixedCharge,
@@ -239,6 +245,8 @@ router.put('/:id', requireAdmin, async (req, res) => {
       category,
       variant_label,
       unit_volume_litres,
+      purchase_price,
+      retail_price_from_dairy,
       selling_price,
       delivery_charge_type,
       fixed_delivery_charge,
@@ -248,6 +256,9 @@ router.put('/:id', requireAdmin, async (req, res) => {
       is_delivery_available,
       apply_to_today
     } = req.body;
+
+    const rawPurchasePrice = purchase_price !== undefined ? purchase_price : (retail_price_from_dairy !== undefined ? retail_price_from_dairy : existing.purchase_price);
+    const pPrice = Math.max(0, parseFloat(rawPurchasePrice) || 0);
 
     const rawPrice = selling_price !== undefined ? selling_price : existing.selling_price;
     const price = parseFloat(rawPrice);
@@ -300,7 +311,7 @@ router.put('/:id', requireAdmin, async (req, res) => {
 
     await db.prepare(`
       UPDATE products
-      SET name = ?, category = ?, variant_label = ?, unit_volume_litres = ?,
+      SET name = ?, category = ?, variant_label = ?, unit_volume_litres = ?, purchase_price = ?,
           selling_price = ?, delivery_charge_type = ?, fixed_delivery_charge = ?,
           is_coupon_eligible = ?, is_delivery_available = ?, image_url = ?, is_active = ?, updated_at = datetime('now', 'localtime')
       WHERE id = ?
@@ -309,6 +320,7 @@ router.put('/:id', requireAdmin, async (req, res) => {
       trimmedCategory,
       trimmedVariant,
       vol,
+      pPrice,
       price,
       chargeType,
       fixedCharge,

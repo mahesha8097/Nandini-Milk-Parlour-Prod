@@ -151,6 +151,7 @@ if (isProduction && process.env.DATABASE_URL) {
           await pool.query(`
             ALTER TABLE products ADD COLUMN IF NOT EXISTS is_coupon_eligible INTEGER DEFAULT 0;
             ALTER TABLE products ADD COLUMN IF NOT EXISTS is_delivery_available INTEGER DEFAULT 1;
+            ALTER TABLE products ADD COLUMN IF NOT EXISTS purchase_price DOUBLE PRECISION DEFAULT 0;
             UPDATE products SET is_coupon_eligible = 1 WHERE is_coupon_eligible = 0 AND (category = 'Milk' OR category = 'MILK' OR LOWER(name) LIKE '%milk%');
           `);
         } catch (e) {
@@ -532,6 +533,7 @@ if (isProduction && process.env.DATABASE_URL) {
         category TEXT NOT NULL,
         variant_label TEXT NOT NULL,
         unit_volume_litres REAL DEFAULT 0,
+        purchase_price REAL DEFAULT 0,
         selling_price REAL NOT NULL,
         delivery_charge_type TEXT DEFAULT 'MILK_RULE' CHECK(delivery_charge_type IN ('MILK_RULE', 'FIXED_PER_UNIT', 'NONE')),
         fixed_delivery_charge REAL DEFAULT 0,
@@ -1115,6 +1117,10 @@ if (isProduction && process.env.DATABASE_URL) {
       const hasDeliveryAvailable = prodTableInfo.some(col => col.name === 'is_delivery_available');
       if (!hasDeliveryAvailable) {
         db.prepare("ALTER TABLE products ADD COLUMN is_delivery_available INTEGER DEFAULT 1").run();
+      }
+      const hasPurchasePrice = prodTableInfo.some(col => col.name === 'purchase_price');
+      if (!hasPurchasePrice) {
+        db.prepare("ALTER TABLE products ADD COLUMN purchase_price REAL DEFAULT 0").run();
       }
       db.prepare("UPDATE products SET is_coupon_eligible = 1 WHERE is_coupon_eligible = 0 AND (category = 'Milk' OR category = 'MILK' OR LOWER(name) LIKE '%milk%')").run();
       db.prepare("UPDATE products SET is_coupon_eligible = 0 WHERE category != 'Milk' AND category != 'MILK' AND LOWER(name) NOT LIKE '%milk%'").run();

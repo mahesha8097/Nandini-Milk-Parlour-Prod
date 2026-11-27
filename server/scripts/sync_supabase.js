@@ -12,18 +12,22 @@ async function syncSupabase() {
     const connCheck = await pool.query('SELECT NOW() as now, current_database() as db');
     console.log('Connected to Supabase:', connCheck.rows[0]);
 
-    // 1. Check & add is_delivery_available to products table
+    // 1. Check & add is_delivery_available and purchase_price to products table
     const colCheck = await pool.query(`
       SELECT column_name 
       FROM information_schema.columns 
-      WHERE table_name = 'products' AND column_name = 'is_delivery_available'
+      WHERE table_name = 'products' AND column_name IN ('is_delivery_available', 'purchase_price')
     `);
-    if (colCheck.rows.length === 0) {
+    const existingCols = colCheck.rows.map(r => r.column_name);
+    if (!existingCols.includes('is_delivery_available')) {
       console.log('Adding is_delivery_available column to products table in Supabase...');
       await pool.query('ALTER TABLE products ADD COLUMN IF NOT EXISTS is_delivery_available INTEGER DEFAULT 1;');
       console.log('Successfully added is_delivery_available to products table!');
-    } else {
-      console.log('is_delivery_available column already exists in Supabase products table.');
+    }
+    if (!existingCols.includes('purchase_price')) {
+      console.log('Adding purchase_price column to products table in Supabase...');
+      await pool.query('ALTER TABLE products ADD COLUMN IF NOT EXISTS purchase_price DOUBLE PRECISION DEFAULT 0;');
+      console.log('Successfully added purchase_price to products table!');
     }
 
     // 2. Check & create daily_indents and daily_indent_items tables

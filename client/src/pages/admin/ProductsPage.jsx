@@ -42,6 +42,7 @@ export default function ProductsPage({ initialOpenAdd = false }) {
     category: 'Milk',
     variant_label: '500 ml',
     unit_volume_litres: 0.5,
+    purchase_price: '',
     selling_price: '',
     delivery_charge_type: 'MILK_RULE',
     fixed_delivery_charge: 0,
@@ -99,6 +100,7 @@ export default function ProductsPage({ initialOpenAdd = false }) {
       category: 'Milk',
       variant_label: '500 ml',
       unit_volume_litres: 0.5,
+      purchase_price: '',
       selling_price: '',
       delivery_charge_type: 'MILK_RULE',
       fixed_delivery_charge: 0,
@@ -148,6 +150,7 @@ export default function ProductsPage({ initialOpenAdd = false }) {
       category: p.category,
       variant_label: p.variant_label,
       unit_volume_litres: p.unit_volume_litres || 0,
+      purchase_price: p.purchase_price !== null && p.purchase_price !== undefined ? p.purchase_price : '',
       selling_price: p.selling_price,
       delivery_charge_type: p.delivery_charge_type,
       fixed_delivery_charge: p.fixed_delivery_charge || 0,
@@ -300,6 +303,9 @@ export default function ProductsPage({ initialOpenAdd = false }) {
       variant_label: finalVariant,
       unit_volume_litres: volInLitres,
       selling_price: parseFloat(formData.selling_price),
+      purchase_price: formData.purchase_price !== '' && !isNaN(parseFloat(formData.purchase_price))
+        ? Math.max(0, parseFloat(formData.purchase_price))
+        : 0,
       apply_to_today: editingProduct ? applyToToday : false
     };
 
@@ -565,7 +571,7 @@ export default function ProductsPage({ initialOpenAdd = false }) {
                   <th>Product</th>
                   <th>Category</th>
                   <th>Variant / Vol</th>
-                  <th>Selling Price</th>
+                  <th>Price & Profit</th>
                   <th>Delivery Charge Rule</th>
                   <th>Delivery Boy Extra</th>
                   <th>Status</th>
@@ -640,9 +646,23 @@ export default function ProductsPage({ initialOpenAdd = false }) {
                       )}
                     </td>
                     <td>
-                      <span style={{ fontWeight: '800', fontSize: '1rem', color: 'var(--primary)' }}>
-                        ₹{Number(p.selling_price || 0).toFixed(2)}
-                      </span>
+                      <div>
+                        <div style={{ fontWeight: '800', fontSize: '1rem', color: 'var(--primary)' }}>
+                          ₹{Number(p.selling_price || 0).toFixed(2)}
+                        </div>
+                        {Number(p.purchase_price || 0) > 0 ? (
+                          <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '1px' }}>
+                            <span>Dairy: ₹{Number(p.purchase_price).toFixed(2)}</span>
+                            <span style={{ color: (p.selling_price - p.purchase_price) >= 0 ? '#059669' : '#dc2626', fontWeight: 700 }}>
+                              +₹{(p.selling_price - p.purchase_price).toFixed(2)} ({p.selling_price > 0 ? (((p.selling_price - p.purchase_price) / p.selling_price) * 100).toFixed(1) : 0}%)
+                            </span>
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: '0.70rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                            Dairy cost: —
+                          </div>
+                        )}
+                      </div>
                     </td>
                     <td>
                       {p.delivery_charge_type === 'MILK_RULE' ? (
@@ -781,10 +801,19 @@ export default function ProductsPage({ initialOpenAdd = false }) {
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 12px', background: '#f8fafc', borderRadius: '10px', border: '1px solid #e2e8f0', marginTop: '4px' }}>
                   <div>
-                    <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: '700', textTransform: 'uppercase' }}>Current Price</div>
+                    <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)', fontWeight: '700', textTransform: 'uppercase' }}>Price & Profit</div>
                     <div style={{ fontSize: '1.15rem', fontWeight: '800', color: 'var(--primary-dark)' }}>
                       ₹{Number(p.selling_price || 0).toFixed(2)}
                     </div>
+                    {Number(p.purchase_price || 0) > 0 ? (
+                      <div style={{ fontSize: '0.72rem', color: '#059669', fontWeight: 700, marginTop: '2px' }}>
+                        Dairy ₹{Number(p.purchase_price).toFixed(2)} • +₹{(p.selling_price - p.purchase_price).toFixed(2)} ({p.selling_price > 0 ? (((p.selling_price - p.purchase_price) / p.selling_price) * 100).toFixed(1) : 0}%)
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: '0.70rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                        Dairy cost: —
+                      </div>
+                    )}
                   </div>
 
                   <div style={{ textAlign: 'right' }}>
@@ -1052,52 +1081,123 @@ export default function ProductsPage({ initialOpenAdd = false }) {
             </div>
           </div>
 
-          {/* Unit Volume in Litres & Selling Price Row */}
-          <div className="form-row">
-            {/* Unit Volume in Litres */}
-            <div className="form-group">
-              <label className="form-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>Unit Volume in Litres</span>
-                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>e.g. 0.5 (500ml), 0.13 (130g)</span>
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                className="form-input"
-                placeholder="0.5, 1.0, 0.13"
-                value={formData.unit_volume_litres}
-                onChange={(e) => setFormData({ ...formData, unit_volume_litres: parseFloat(e.target.value) || 0 })}
-              />
-              <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
-                {[0, 0.5, 1.0, 1.5, 2.0].map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => setFormData({ ...formData, unit_volume_litres: v })}
-                    className={`btn btn-sm ${formData.unit_volume_litres === v ? 'btn-primary' : 'btn-outline'}`}
-                    style={{ padding: '2px 8px', fontSize: '0.72rem' }}
-                  >
-                    {v === 0 ? '0 L' : `${v} L`}
-                  </button>
-                ))}
+          {/* Unit Volume in Litres */}
+          <div className="form-group">
+            <label className="form-label" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span>Unit Volume in Litres</span>
+              <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>e.g. 0.5 (500ml), 1.0 (1L), 0.13 (130g)</span>
+            </label>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              className="form-input"
+              placeholder="0.5, 1.0, 0.13"
+              value={formData.unit_volume_litres}
+              onChange={(e) => setFormData({ ...formData, unit_volume_litres: parseFloat(e.target.value) || 0 })}
+            />
+            <div style={{ display: 'flex', gap: '6px', marginTop: '6px' }}>
+              {[0, 0.5, 1.0, 1.5, 2.0].map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setFormData({ ...formData, unit_volume_litres: v })}
+                  className={`btn btn-sm ${formData.unit_volume_litres === v ? 'btn-primary' : 'btn-outline'}`}
+                  style={{ padding: '2px 8px', fontSize: '0.72rem' }}
+                >
+                  {v === 0 ? '0 L' : `${v} L`}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Pricing & Dairy Purchase Profit Section */}
+          <div style={{
+            background: '#f8fafc',
+            border: '1px solid #e2e8f0',
+            borderRadius: '12px',
+            padding: '16px',
+            marginBottom: '16px'
+          }}>
+            <div style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--text-primary)', marginBottom: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span>💰 Pricing & Dairy Purchase Profit</span>
+            </div>
+
+            <div className="form-row" style={{ marginBottom: 0 }}>
+              {/* Retail Price from Dairy */}
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">
+                  Retail Price we get from Dairy (₹)
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'block' }}>
+                    Cost / purchase price paid to Dairy
+                  </span>
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  className="form-input"
+                  placeholder="e.g. 25.65"
+                  value={formData.purchase_price}
+                  onChange={(e) => setFormData({ ...formData, purchase_price: e.target.value })}
+                />
+              </div>
+
+              {/* Selling Price */}
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">
+                  Selling Price to Customer (₹) *
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'block' }}>
+                    Consumer MRP / billed price
+                  </span>
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  className="form-input"
+                  placeholder="e.g. 27.00"
+                  value={formData.selling_price}
+                  onChange={(e) => setFormData({ ...formData, selling_price: e.target.value })}
+                  required
+                />
               </div>
             </div>
 
-            {/* Selling Price */}
-            <div className="form-group">
-              <label className="form-label">Selling Price (₹) *</label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                className="form-input"
-                placeholder="e.g. 27.00"
-                value={formData.selling_price}
-                onChange={(e) => setFormData({ ...formData, selling_price: e.target.value })}
-                required
-              />
-            </div>
+            {/* Profit & Margin live preview badge */}
+            {Boolean(formData.selling_price && !isNaN(parseFloat(formData.selling_price)) && formData.purchase_price !== '' && !isNaN(parseFloat(formData.purchase_price))) && (
+              <div style={{
+                marginTop: '12px',
+                padding: '10px 14px',
+                borderRadius: '8px',
+                background: (parseFloat(formData.selling_price) - parseFloat(formData.purchase_price)) >= 0 ? '#ecfdf5' : '#fef2f2',
+                border: (parseFloat(formData.selling_price) - parseFloat(formData.purchase_price)) >= 0 ? '1px solid #a7f3d0' : '1px solid #fecaca',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '8px'
+              }}>
+                <div>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 600, color: (parseFloat(formData.selling_price) - parseFloat(formData.purchase_price)) >= 0 ? '#065f46' : '#991b1b', textTransform: 'uppercase' }}>
+                    Profit per Packet:
+                  </span>
+                  <div style={{ fontSize: '1.05rem', fontWeight: 800, color: (parseFloat(formData.selling_price) - parseFloat(formData.purchase_price)) >= 0 ? '#047857' : '#b91c1c' }}>
+                    ₹{(parseFloat(formData.selling_price) - parseFloat(formData.purchase_price)).toFixed(2)}
+                  </div>
+                </div>
+                <div>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 600, color: (parseFloat(formData.selling_price) - parseFloat(formData.purchase_price)) >= 0 ? '#065f46' : '#991b1b', textTransform: 'uppercase' }}>
+                    Profit Margin:
+                  </span>
+                  <div style={{ fontSize: '1.05rem', fontWeight: 800, color: (parseFloat(formData.selling_price) - parseFloat(formData.purchase_price)) >= 0 ? '#047857' : '#b91c1c' }}>
+                    {parseFloat(formData.selling_price) > 0
+                      ? `${(((parseFloat(formData.selling_price) - parseFloat(formData.purchase_price)) / parseFloat(formData.selling_price)) * 100).toFixed(1)}%`
+                      : '0.0%'}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Delivery Charge Rule */}
