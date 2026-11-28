@@ -17,7 +17,7 @@ async function runTests() {
 
     // [TEST 1] Default Template Verification
     console.log('[TEST 1] Verify Nandini KMF Default Indent Template');
-    const template = indentService.getDefaultTemplate();
+    const template = await indentService.getDefaultTemplate();
     assert.strictEqual(Array.isArray(template), true, 'Template must be an array');
     assert.strictEqual(template.length >= 11, true, 'Template must include at least 11 Nandini products');
 

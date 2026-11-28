@@ -424,6 +424,13 @@ router.post('/vacations', verifyToken, async (req, res) => {
             `DO NOT DELIVER - Milk Paused (${d}): ${reason || 'Customer request'}`,
             delRow.id
           );
+
+          try {
+            const { syncCouponsForDelivery } = require('../services/couponService');
+            await syncCouponsForDelivery(delRow.id);
+          } catch (cpnErr) {
+            console.warn('Coupon sync on vacation pause warning:', cpnErr.message);
+          }
         }
       }
     }

@@ -598,15 +598,24 @@ router.get('/', verifyToken, async (req, res) => {
         }
 
         for (const d of deliveries) {
-          const cBreakdown = couponBreakdownByCustomer[d.customer_id] || {
-            total: parseInt(d.coupon_balance, 10) || 0,
-            by_category: {
-              Milk: parseInt(d.coupon_balance, 10) || 0,
-              Curd: 0
-            },
-            by_product: {},
-            books: []
-          };
+          const custBal = parseInt(d.coupon_balance, 10) || 0;
+          let cBreakdown = couponBreakdownByCustomer[d.customer_id];
+          if (!cBreakdown) {
+            cBreakdown = {
+              total: custBal,
+              by_category: {
+                Milk: custBal,
+                Curd: 0
+              },
+              by_product: {},
+              books: []
+            };
+          } else if (custBal > cBreakdown.total) {
+            // Include any unbooked or leftover physical coupon balance in Milk category
+            const excess = custBal - cBreakdown.total;
+            cBreakdown.total = custBal;
+            cBreakdown.by_category.Milk = (cBreakdown.by_category.Milk || 0) + excess;
+          }
           d.customer_coupon_breakdown = cBreakdown;
 
           // Determine item coupon balance
@@ -1067,10 +1076,14 @@ router.post('/bulk-status', verifyToken, async (req, res) => {
       }
     }
 
-    // Sync coupons in parallel
-    await Promise.all(authorizedIds.map(id => 
-      syncCouponsForDelivery(id).catch(e => console.warn('Coupon sync warning:', e.message))
-    ));
+    // Sync coupons sequentially to prevent race conditions on customer balances & books
+    for (const id of authorizedIds) {
+      try {
+        await syncCouponsForDelivery(id);
+      } catch (e) {
+        console.warn('Coupon sync warning on bulk status for delivery', id, ':', e.message);
+      }
+    }
 
     const customerDaysToRecalc = new Map();
     for (const d of authorizedDels) {
@@ -1177,7 +1190,13 @@ router.post('/record-payment', verifyToken, async (req, res) => {
         `).run(customer_id, delivery_date);
 
         const dayDels = await db.prepare('SELECT id FROM deliveries WHERE customer_id = ? AND delivery_date = ?').all(customer_id, delivery_date);
-        await Promise.all(dayDels.map(d => syncCouponsForDelivery(d.id).catch(e => console.warn(e.message))));
+        for (const d of dayDels) {
+          try {
+            await syncCouponsForDelivery(d.id);
+          } catch (e) {
+            console.warn('Coupon sync on delivery payment:', e.message);
+          }
+        }
       }
       await recalculateCustomerDayDeliveries(customer_id, delivery_date);
     }
@@ -1597,8 +1616,8 @@ router.post('/temporary-change', verifyToken, async (req, res) => {
       }
     }
 
-    // Synchronize coupons if customer uses coupons
-    if (targetDel && customer.billing_type === 'COUPON') {
+    // Synchronize coupons if customer uses coupons or has coupon books / balance
+    if (targetDel) {
       try {
         await syncCouponsForDelivery(targetDel.id);
       } catch (cpnErr) {

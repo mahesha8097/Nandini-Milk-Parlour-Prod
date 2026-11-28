@@ -103,73 +103,113 @@ function addDays(dateStr, days) {
 
 class IndentService {
   /**
-   * Return standard Nandini items template merged with all active catalogue products
+   * Return standard Nandini items template merged with active catalogue products
    */
-  getDefaultTemplate(agentId = 1) {
-    const templateItems = DEFAULT_NANDINI_TEMPLATE.map(it => ({
-      ...it,
-      product_id: null,
-      opening_stock: 0,
-      inward_qty: 0,
-      closing_stock: 0,
-      damaged_qty: 0,
-      missing_qty: 0,
-      sold_qty: 0,
-      margin_per_unit: Number((it.selling_price - it.purchase_price).toFixed(2))
-    }));
+  async getDefaultTemplate(agentId = null) {
+    const norm = (str) => (str || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-    try {
-      const activeProducts = db.prepare(
-        'SELECT * FROM products WHERE is_active = 1 AND (agent_id = ? OR agent_id = 1) ORDER BY category ASC, name ASC, variant_label ASC'
-      ).all(agentId);
-
-      const norm = (str) => (str || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-
-      for (const prod of activeProducts) {
-        const prodNorm = norm(prod.name);
-        const varNorm = norm(prod.variant_label);
-
-        // Try finding matching item in templateItems
-        const match = templateItems.find(t => {
-          const tNorm = norm(t.product_name);
-          const tVar = norm(t.unit_label);
-          const nameMatches = tNorm.includes(prodNorm) || prodNorm.includes(tNorm);
-          const varMatches = !varNorm || !tVar || tVar.includes(varNorm) || varNorm.includes(tVar) || tNorm.includes(varNorm);
-          return nameMatches && varMatches;
-        });
-
-        if (match) {
-          if (!match.product_id) match.product_id = prod.id;
-        } else {
-          // If this active product is not already in templateItems (by product_id or exact name + variant)
-          const alreadyIn = templateItems.some(t =>
-            (t.product_id && t.product_id === prod.id) ||
-            (norm(t.product_name) === prodNorm && norm(t.unit_label) === varNorm)
-          );
-          if (!alreadyIn) {
-            const purchase = Number(prod.purchase_price || 0);
-            const selling = Number(prod.selling_price || 0);
-            templateItems.push({
-              product_id: prod.id,
-              item_code: prod.variant_label ? `[${prod.variant_label}]` : '',
-              product_name: prod.name.toUpperCase(),
-              category: prod.category || 'Dairy',
-              unit_label: prod.variant_label || 'Pkt',
-              purchase_price: purchase,
-              selling_price: selling,
-              margin_per_unit: Number((selling - purchase).toFixed(2)),
-              opening_stock: 0,
-              inward_qty: 0,
-              closing_stock: 0,
-              damaged_qty: 0,
-              missing_qty: 0,
-              sold_qty: 0
-            });
+    let activeProducts = [];
+    if (agentId) {
+      try {
+        const rows = await db.prepare(
+          'SELECT * FROM products WHERE is_active = 1 AND agent_id = ? ORDER BY category ASC, name ASC, variant_label ASC'
+        ).all(agentId);
+        if (Array.isArray(rows) && rows.length > 0) {
+          activeProducts = rows;
+        } else if (agentId !== 1) {
+          const fallbackRows = await db.prepare(
+            'SELECT * FROM products WHERE is_active = 1 AND agent_id = 1 ORDER BY category ASC, name ASC, variant_label ASC'
+          ).all();
+          if (Array.isArray(fallbackRows)) {
+            activeProducts = fallbackRows;
           }
         }
+      } catch (e) {
+        console.warn('Could not query active products for template:', e.message);
       }
-    } catch (e) {
-      console.warn('Could not query active products for template:', e.message);
+    }
+
+    const templateItems = [];
+    const matchedTemplateIndices = new Set();
+
+    // 1. If active catalog products exist, build the template based directly on them
+    for (const prod of activeProducts) {
+      const prodNorm = norm(prod.name);
+      const varNorm = norm(prod.variant_label);
+
+      // Find matching item in DEFAULT_NANDINI_TEMPLATE to borrow official item code/default purchase price if needed
+      let matchedIdx = -1;
+      for (let i = 0; i < DEFAULT_NANDINI_TEMPLATE.length; i++) {
+        if (matchedTemplateIndices.has(i)) continue;
+        const t = DEFAULT_NANDINI_TEMPLATE[i];
+        const tNorm = norm(t.product_name);
+        const tVar = norm(t.unit_label);
+
+        const nameMatches = tNorm.includes(prodNorm) || prodNorm.includes(tNorm) ||
+          (prodNorm.includes('toned') && tNorm.includes('toned')) ||
+          (prodNorm.includes('shubham') && tNorm.includes('shub')) ||
+          (prodNorm.includes('special') && tNorm.includes('special')) ||
+          (prodNorm.includes('cow') && tNorm.includes('cow'));
+        const varMatches = !varNorm || !tVar || tVar.includes(varNorm) || varNorm.includes(tVar) || tNorm.includes(varNorm);
+
+        if (nameMatches && varMatches) {
+          matchedIdx = i;
+          break;
+        }
+      }
+
+      let itemCode = prod.variant_label ? `[${prod.variant_label}]` : `[${prod.id}]`;
+      let purchase = Number(prod.purchase_price || 0);
+      let selling = Number(prod.selling_price || 0);
+
+      if (matchedIdx !== -1) {
+        matchedTemplateIndices.add(matchedIdx);
+        const t = DEFAULT_NANDINI_TEMPLATE[matchedIdx];
+        itemCode = t.item_code;
+        if (purchase <= 0 && t.purchase_price) {
+          purchase = Number(t.purchase_price);
+        }
+        if (selling <= 0 && t.selling_price) {
+          selling = Number(t.selling_price);
+        }
+      }
+
+      const margin = Number((selling - purchase).toFixed(2));
+
+      templateItems.push({
+        product_id: prod.id,
+        item_code: itemCode,
+        product_name: prod.name.toUpperCase(),
+        category: prod.category || 'Dairy',
+        unit_label: prod.variant_label || 'Pkt',
+        purchase_price: purchase,
+        selling_price: selling,
+        margin_per_unit: margin,
+        opening_stock: 0,
+        inward_qty: 0,
+        closing_stock: 0,
+        damaged_qty: 0,
+        missing_qty: 0,
+        sold_qty: 0
+      });
+    }
+
+    // 2. Append any unmapped standard Nandini items so the parlour always has all KMF options available
+    for (let i = 0; i < DEFAULT_NANDINI_TEMPLATE.length; i++) {
+      if (!matchedTemplateIndices.has(i)) {
+        const t = DEFAULT_NANDINI_TEMPLATE[i];
+        templateItems.push({
+          ...t,
+          product_id: null,
+          opening_stock: 0,
+          inward_qty: 0,
+          closing_stock: 0,
+          damaged_qty: 0,
+          missing_qty: 0,
+          sold_qty: 0,
+          margin_per_unit: Number((t.selling_price - t.purchase_price).toFixed(2))
+        });
+      }
     }
 
     return templateItems;
@@ -194,7 +234,7 @@ class IndentService {
         'SELECT id FROM daily_indents WHERE agent_id = ? AND indent_date = ?'
       ).get(agentId, prevDate);
 
-      const defaultTemplate = this.getDefaultTemplate(agentId);
+      const defaultTemplate = await this.getDefaultTemplate(agentId);
       let suggestedItems = [];
 
       if (prevIndent) {

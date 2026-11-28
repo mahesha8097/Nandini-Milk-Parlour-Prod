@@ -179,6 +179,14 @@ async function updatePendingDeliveryForRequirement(customerId, productId, delive
       delivery.id
     );
   }
+
+  // Synchronize coupons if status, quantity or product changed
+  try {
+    const { syncCouponsForDelivery } = require('../services/couponService');
+    await syncCouponsForDelivery(delivery.id);
+  } catch (cpnErr) {
+    console.warn('Coupon sync warning on daily requirement sync:', cpnErr.message);
+  }
 }
 
 /**

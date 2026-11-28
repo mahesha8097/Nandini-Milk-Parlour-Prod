@@ -181,37 +181,54 @@ export default function DailyIndentPage() {
     }
   };
 
-  // Quantity modification handlers
-  const handleUpdateItemQty = (index, val) => {
+  // Quantity modification handlers by item object (immune to filtering index mismatches)
+  const handleUpdateItemQty = (targetItem, val) => {
     setItems((prev) => {
-      const updated = [...prev];
       const numVal = Math.max(0, isNaN(val) ? 0 : Number(val));
-      updated[index] = { ...updated[index], inward_qty: numVal };
-      return updated;
+      return prev.map((item) => {
+        const isMatch = (targetItem.product_id && item.product_id === targetItem.product_id) ||
+                        (targetItem.item_code && item.item_code === targetItem.item_code) ||
+                        (item.product_name === targetItem.product_name && item.unit_label === targetItem.unit_label);
+        return isMatch ? { ...item, inward_qty: numVal } : item;
+      });
     });
   };
 
-  const handleAdjustItemQty = (index, delta) => {
+  const handleAdjustItemQty = (targetItem, delta) => {
     setItems((prev) => {
-      const updated = [...prev];
-      const cur = Number(updated[index].inward_qty || 0);
-      const nextVal = Math.max(0, cur + delta);
-      updated[index] = { ...updated[index], inward_qty: nextVal };
-      return updated;
+      return prev.map((item) => {
+        const isMatch = (targetItem.product_id && item.product_id === targetItem.product_id) ||
+                        (targetItem.item_code && item.item_code === targetItem.item_code) ||
+                        (item.product_name === targetItem.product_name && item.unit_label === targetItem.unit_label);
+        if (isMatch) {
+          const cur = Number(item.inward_qty || 0);
+          const nextVal = Math.max(0, cur + delta);
+          return { ...item, inward_qty: nextVal };
+        }
+        return item;
+      });
     });
   };
 
-  const handleUpdateStockField = (index, field, val) => {
+  const handleUpdateStockField = (targetItem, field, val) => {
     setItems((prev) => {
-      const updated = [...prev];
       const numVal = Math.max(0, isNaN(val) ? 0 : Number(val));
-      updated[index] = { ...updated[index], [field]: numVal };
-      return updated;
+      return prev.map((item) => {
+        const isMatch = (targetItem.product_id && item.product_id === targetItem.product_id) ||
+                        (targetItem.item_code && item.item_code === targetItem.item_code) ||
+                        (item.product_name === targetItem.product_name && item.unit_label === targetItem.unit_label);
+        return isMatch ? { ...item, [field]: numVal } : item;
+      });
     });
   };
 
-  const handleRemoveItem = (indexToRemove) => {
-    setItems((prev) => prev.filter((_, idx) => idx !== indexToRemove));
+  const handleRemoveItem = (targetItem) => {
+    setItems((prev) => prev.filter((item) => {
+      const isMatch = (targetItem.product_id && item.product_id === targetItem.product_id) ||
+                      (targetItem.item_code && item.item_code === targetItem.item_code) ||
+                      (item.product_name === targetItem.product_name && item.unit_label === targetItem.unit_label);
+      return !isMatch;
+    }));
     showToast('Product removed from today\'s indent');
   };
 
@@ -373,8 +390,13 @@ export default function DailyIndentPage() {
     items.forEach((it) => {
       if (it.category) cats.add(it.category.toUpperCase().trim());
     });
+    if (Array.isArray(catalogProducts)) {
+      catalogProducts.forEach((p) => {
+        if (p.category) cats.add(p.category.toUpperCase().trim());
+      });
+    }
     return Array.from(cats);
-  }, [items]);
+  }, [items, catalogProducts]);
 
   // Unadded catalog products that can be added to indent
   const availableCatalogProducts = useMemo(() => {
@@ -776,7 +798,7 @@ export default function DailyIndentPage() {
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '4px' }}>
                       <button
                         type="button"
-                        onClick={() => handleAdjustItemQty(idx, -1)}
+                        onClick={() => handleAdjustItemQty(it, -1)}
                         style={{
                           width: '28px',
                           height: '28px',
@@ -801,7 +823,7 @@ export default function DailyIndentPage() {
                         step="1"
                         value={it.inward_qty === 0 ? '' : it.inward_qty}
                         placeholder="0"
-                        onChange={(e) => handleUpdateItemQty(idx, e.target.value)}
+                        onChange={(e) => handleUpdateItemQty(it, e.target.value)}
                         style={{
                           width: '56px',
                           textAlign: 'center',
@@ -822,7 +844,7 @@ export default function DailyIndentPage() {
 
                       <button
                         type="button"
-                        onClick={() => handleAdjustItemQty(idx, 1)}
+                        onClick={() => handleAdjustItemQty(it, 1)}
                         style={{
                           width: '28px',
                           height: '28px',
@@ -844,7 +866,7 @@ export default function DailyIndentPage() {
                       {inwardQty === 0 && Number(it.opening_stock || 0) === 0 && (
                         <button
                           type="button"
-                          onClick={() => handleRemoveItem(idx)}
+                          onClick={() => handleRemoveItem(it)}
                           style={{
                             width: '26px',
                             height: '26px',
@@ -1101,7 +1123,7 @@ export default function DailyIndentPage() {
                           min="0"
                           value={it.closing_stock === 0 ? '' : it.closing_stock}
                           placeholder="0"
-                          onChange={(e) => handleUpdateStockField(idx, 'closing_stock', e.target.value)}
+                          onChange={(e) => handleUpdateStockField(it, 'closing_stock', e.target.value)}
                           style={{
                             width: '60px',
                             padding: '4px',
@@ -1118,7 +1140,7 @@ export default function DailyIndentPage() {
                           min="0"
                           value={it.damaged_qty === 0 ? '' : it.damaged_qty}
                           placeholder="0"
-                          onChange={(e) => handleUpdateStockField(idx, 'damaged_qty', e.target.value)}
+                          onChange={(e) => handleUpdateStockField(it, 'damaged_qty', e.target.value)}
                           style={{
                             width: '50px',
                             padding: '4px',

@@ -277,6 +277,15 @@ export default function CustomerStatementView() {
     }
   };
 
+  const handleCopyAndOpenApp = (text, label, appScheme) => {
+    handleCopy(text, label);
+    if (appScheme) {
+      setTimeout(() => {
+        window.location.href = appScheme;
+      }, 350);
+    }
+  };
+
   const upiLink = parlour.upiId
     ? `upi://pay?pa=${encodeURIComponent(parlour.upiId)}&pn=${encodeURIComponent(parlour.businessName || 'Mahesha')}&am=${encodeURIComponent(netPayableValue || 0)}&cu=INR&tn=${encodeURIComponent('Milk Bill Payment')}`
     : null;
@@ -900,11 +909,62 @@ export default function CustomerStatementView() {
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
                 <div style={{ fontSize: '0.85rem', fontWeight: 800, color: '#38bdf8', display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <CreditCard size={16} />
-                  <span>Direct UPI Payment Methods</span>
+                  <span>Direct UPI Payment Options</span>
                 </div>
                 <div style={{ fontSize: '0.82rem', fontWeight: 900, color: '#4ade80' }}>
                   Amount Due: ₹{netPayableValue}
                 </div>
+              </div>
+
+              {/* 1-Tap App Opener Buttons for Instant Payment */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '12px' }}>
+                <button
+                  type="button"
+                  onClick={() => handleCopyAndOpenApp(parlour.upiPhone || parlour.phone || '7022754524', 'Phone Number', 'phonepe://')}
+                  style={{
+                    flex: '1 1 140px',
+                    padding: '9px 12px',
+                    background: '#5f259f',
+                    color: '#ffffff',
+                    border: '1px solid #7c3aed',
+                    borderRadius: '8px',
+                    fontSize: '0.78rem',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                    boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
+                  }}
+                >
+                  <Smartphone size={14} />
+                  <span>Pay via PhonePe</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleCopyAndOpenApp(parlour.upiPhone || parlour.phone || '7022754524', 'Phone Number', 'gpay://')}
+                  style={{
+                    flex: '1 1 140px',
+                    padding: '9px 12px',
+                    background: '#1a73e8',
+                    color: '#ffffff',
+                    border: '1px solid #3b82f6',
+                    borderRadius: '8px',
+                    fontSize: '0.78rem',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                    boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
+                  }}
+                >
+                  <Smartphone size={14} />
+                  <span>Pay via Google Pay</span>
+                </button>
               </div>
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
@@ -996,9 +1056,9 @@ export default function CustomerStatementView() {
                   marginBottom: '10px',
                   color: '#0f172a'
                 }}>
-                  <div style={{ width: '180px', height: '180px', background: 'white', padding: '6px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                  <div style={{ width: '180px', height: '180px', background: 'white', padding: '6px', borderRadius: '8px', border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                     <img
-                      src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(upiLink)}`}
+                      src={parlour.upiQr && !parlour.upiQr.startsWith('/uploads') ? parlour.upiQr : `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(upiLink)}`}
                       alt="Scan QR to Pay"
                       style={{ width: '100%', height: '100%', objectFit: 'contain' }}
                     />
@@ -1014,18 +1074,30 @@ export default function CustomerStatementView() {
 
               {/* Helpful Guidance if PhonePe or App shows security decline */}
               <div style={{
-                background: 'rgba(234, 88, 12, 0.12)',
-                border: '1px solid rgba(234, 88, 12, 0.35)',
-                borderRadius: '8px',
-                padding: '10px 12px',
-                fontSize: '0.76rem',
-                color: '#fdba74',
-                lineHeight: 1.45
+                background: 'rgba(234, 88, 12, 0.14)',
+                border: '1.5px solid rgba(249, 115, 22, 0.5)',
+                borderRadius: '10px',
+                padding: '12px 14px',
+                fontSize: '0.78rem',
+                color: '#fed7aa',
+                lineHeight: 1.5,
+                marginTop: '10px'
               }}>
-                <strong style={{ color: '#fb923c', display: 'block', marginBottom: '2px' }}>
-                  💡 If PhonePe shows "Payment declined for security reasons":
-                </strong>
-                PhonePe security restricts browser-opened links. Simply open <strong>PhonePe</strong> or <strong>Google Pay</strong> app directly on your phone, tap <strong>"To Mobile Number"</strong>, enter <strong>{parlour.upiPhone || parlour.phone || '7022754524'}</strong> (Mahesha), and pay <strong>₹{netPayableValue}</strong> safely without any error.
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+                  <AlertCircle size={15} color="#fb923c" />
+                  <strong style={{ color: '#fb923c' }}>
+                    Seeing "Payment declined for security reasons" in PhonePe?
+                  </strong>
+                </div>
+                <div style={{ color: '#f1f5f9', fontSize: '0.76rem', marginBottom: '6px' }}>
+                  NPCI & PhonePe security block browser links for personal accounts. Your bill and payment are 100% safe!
+                </div>
+                <div style={{ background: 'rgba(15, 23, 42, 0.75)', padding: '8px 10px', borderRadius: '6px', border: '1px solid rgba(255, 255, 255, 0.1)' }}>
+                  <strong style={{ color: '#38bdf8', display: 'block', marginBottom: '2px' }}>Easy 10-Second Solution:</strong>
+                  1. Open <strong>PhonePe</strong> or <strong>Google Pay</strong> app directly.<br />
+                  2. Tap <strong>"To Mobile Number"</strong> and enter <strong style={{ color: '#4ade80' }}>{parlour.upiPhone || parlour.phone || '7022754524'}</strong> (Mahesha).<br />
+                  3. Enter <strong style={{ color: '#4ade80' }}>₹{netPayableValue}</strong> and tap Pay safely!
+                </div>
               </div>
             </div>
           )}
