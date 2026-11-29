@@ -1365,7 +1365,7 @@ export default function DailyRequirementsPage() {
                             </span>
                           ) : isExtra ? (
                             <span className="badge badge-success" style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                              <PlusCircle size={12} /> EXTRA: +{draft.additional_quantity}
+                              <PlusCircle size={12} /> EXTRA: {draft.additional_quantity}
                             </span>
                           ) : (
                             <span className="badge badge-gray">NORMAL DELIVERY</span>
@@ -1411,7 +1411,7 @@ export default function DailyRequirementsPage() {
                 onChange={(e) => handleBulkCustomerChange(e.target.value)}
                 required
               >
-                <option value="">-- Choose Customer --</option>
+                <option value="">Select Customer</option>
                 {allCustomers.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.customer_category === 'BULK_HOTEL' ? '🏨 [BULK] ' : '🏠 '}
@@ -1441,7 +1441,7 @@ export default function DailyRequirementsPage() {
               value={bulkForm.delivery_boy_id}
               onChange={(e) => setBulkForm({ ...bulkForm, delivery_boy_id: e.target.value })}
             >
-              <option value="">-- Assigned Route Delivery Boy --</option>
+              <option value="">Assigned Route Delivery Boy</option>
               {deliveryBoys.map((dboy) => (
                 <option key={dboy.id} value={dboy.id}>
                   {dboy.name} ({dboy.assigned_route || 'All Routes'})

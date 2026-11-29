@@ -3567,7 +3567,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
               {totalDeliveryCharges > 0 && (
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px', color: '#0369a1' }}>
                   <span>Delivery Charges:</span>
-                  <span style={{ fontWeight: '600' }}>+ ₹{totalDeliveryCharges.toFixed(2)}</span>
+                  <span style={{ fontWeight: '600' }}>₹{totalDeliveryCharges.toFixed(2)}</span>
                 </div>
               )}
 
@@ -3584,7 +3584,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
               {advanceAdjusted > 0 && (
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: '#16a34a', marginBottom: '3px' }}>
                   <span>Deducted from Advance:</span>
-                  <span style={{ fontWeight: '700' }}>-₹{advanceAdjusted.toFixed(2)}</span>
+                  <span style={{ fontWeight: '700' }}>₹{advanceAdjusted.toFixed(2)}</span>
                 </div>
               )}
 

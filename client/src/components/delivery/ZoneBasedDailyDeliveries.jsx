@@ -3579,7 +3579,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                             title="Coupons exhausted! Hand over and record new coupon book"
                           >
                             <Ticket size={13} />
-                            <span>+ Give Coupon Book</span>
+                            <span>Give Coupon Book</span>
                           </button>
                         )}
 
@@ -4102,7 +4102,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                     title="Give & Add New Coupon Book to customer directly"
                   >
                     <Ticket size={14} />
-                    <span>+ Give Book</span>
+                    <span>Give Book</span>
                   </button>
                 )}
 
@@ -4153,7 +4153,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                   onClick={() => handleOpenExtra(activeCustomer)}
                   style={{ marginLeft: '10px', background: 'var(--primary-light)', color: 'var(--primary)', border: '1px solid var(--border-color)', padding: '4px 10px', borderRadius: '6px', fontWeight: 800, cursor: 'pointer', fontSize: '0.8rem' }}
                 >
-                  + Add Extra Product
+                  Add Extra Product
                 </button>
               </div>
             ) : (
@@ -4677,7 +4677,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                 }}
               >
                 <PlusCircle size={16} color="#d97706" style={{ flexShrink: 0 }} />
-                <span>+ Extra Product</span>
+                <span>Extra Product</span>
               </button>
 
               {/* Delivery Person Key: Handover & Add New Coupon Book */}
@@ -4703,7 +4703,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                 title="Give & Record New Coupon Book directly while delivering"
               >
                 <Ticket size={16} color={activeCustomer.billing_type === 'COUPON' && (activeCustomer.coupon_balance || 0) <= 0 ? '#dc2626' : '#059669'} style={{ flexShrink: 0 }} />
-                <span>+ Coupon Book</span>
+                <span>Coupon Book</span>
               </button>
 
               {activeCustomer.customer_category === 'BULK_HOTEL' && (
@@ -5169,7 +5169,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                 }}
                 style={{ fontWeight: 800 }}
               >
-                <option value="">-- Choose Customer --</option>
+                <option value="">Select Customer</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.flat_no ? `[${c.flat_no}] ` : ''}{c.name} - {c.address}
@@ -5648,7 +5648,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                 onChange={(e) => setNewBulkProductId(e.target.value)}
               >
                 {products.map((p) => (
-                  <option key={p.id} value={p.id}>{p.name} ({p.variant_label}) - ₹{p.selling_price}</option>
+                  <option key={p.id} value={p.id}>{p.name} ({p.variant_label}) • ₹{p.selling_price}</option>
                 ))}
               </select>
               <input
@@ -6540,7 +6540,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
               onChange={(e) => handleCouponProductChange(e.target.value)}
               required
             >
-              <option value="">-- Choose Product (Milk or Curd) --</option>
+              <option value="">Select Product (Milk or Curd)</option>
               {products
                 .filter((p) => p.is_coupon_eligible === 1 || p.category === 'Milk' || p.category === 'MILK' || p.category === 'Curd' || p.category === 'CURD' || p.name?.toLowerCase().includes('curd'))
                 .map((p) => (

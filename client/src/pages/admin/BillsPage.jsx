@@ -492,7 +492,7 @@ export default function BillsPage() {
                     </td>
                     <td style={{ fontWeight: '700' }}>₹{formatMoney(bill.gross_amount)}</td>
                     <td style={{ color: '#16a34a', fontWeight: '700' }}>
-                      {Number(bill.advance_adjusted) > 0 ? `- ₹${formatMoney(bill.advance_adjusted)}` : '₹0.00'}
+                      {Number(bill.advance_adjusted) > 0 ? `₹${formatMoney(bill.advance_adjusted)}` : '₹0.00'}
                     </td>
                     <td>
                       <span style={{ fontWeight: '800', fontSize: '0.95rem', color: Number(bill.net_payable) > 0 ? '#dc2626' : 'inherit' }}>
@@ -613,7 +613,7 @@ export default function BillsPage() {
                   {Number(bill.advance_adjusted) > 0 && (
                     <div style={{ textAlign: 'center' }}>
                       <div style={{ fontSize: '0.68rem', color: '#16a34a', fontWeight: '700', textTransform: 'uppercase' }}>Advance Deducted</div>
-                      <div style={{ fontSize: '0.9rem', fontWeight: '800', color: '#16a34a' }}>-₹{formatMoney(bill.advance_adjusted)}</div>
+                      <div style={{ fontSize: '0.9rem', fontWeight: '800', color: '#16a34a' }}>₹{formatMoney(bill.advance_adjusted)}</div>
                     </div>
                   )}
                   <div style={{ textAlign: 'right' }}>

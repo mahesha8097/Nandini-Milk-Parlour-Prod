@@ -1695,7 +1695,7 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
                       <>
                         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                           <span>Reduces previous bill(s) by:</span>
-                          <strong style={{ color: '#16a34a' }}>- ₹{reducesDues.toFixed(2)}</strong>
+                          <strong style={{ color: '#16a34a' }}>₹{reducesDues.toFixed(2)}</strong>
                         </div>
                         <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                           <span>Remaining pending due after this payment:</span>
@@ -1715,7 +1715,7 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
                         {surplusToAdvance > 0 && (
                           <div style={{ display: 'flex', justifyContent: 'space-between', color: '#2563eb', borderTop: '1px solid #e2e8f0', paddingTop: '4px', marginTop: '2px' }}>
                             <span>Surplus credited to Advance Balance:</span>
-                            <strong>+ ₹{surplusToAdvance.toFixed(2)}</strong>
+                            <strong>₹{surplusToAdvance.toFixed(2)}</strong>
                           </div>
                         )}
                       </>

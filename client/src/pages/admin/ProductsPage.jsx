@@ -654,7 +654,7 @@ export default function ProductsPage({ initialOpenAdd = false }) {
                           <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '2px', display: 'flex', flexDirection: 'column', gap: '1px' }}>
                             <span>Dairy: ₹{Number(p.purchase_price).toFixed(2)}</span>
                             <span style={{ color: (p.selling_price - p.purchase_price) >= 0 ? '#059669' : '#dc2626', fontWeight: 700 }}>
-                              +₹{(p.selling_price - p.purchase_price).toFixed(2)} ({p.selling_price > 0 ? (((p.selling_price - p.purchase_price) / p.selling_price) * 100).toFixed(1) : 0}%)
+                              Profit: ₹{(p.selling_price - p.purchase_price).toFixed(2)} ({p.selling_price > 0 ? (((p.selling_price - p.purchase_price) / p.selling_price) * 100).toFixed(1) : 0}%)
                             </span>
                           </div>
                         ) : (
@@ -807,7 +807,7 @@ export default function ProductsPage({ initialOpenAdd = false }) {
                     </div>
                     {Number(p.purchase_price || 0) > 0 ? (
                       <div style={{ fontSize: '0.72rem', color: '#059669', fontWeight: 700, marginTop: '2px' }}>
-                        Dairy ₹{Number(p.purchase_price).toFixed(2)} • +₹{(p.selling_price - p.purchase_price).toFixed(2)} ({p.selling_price > 0 ? (((p.selling_price - p.purchase_price) / p.selling_price) * 100).toFixed(1) : 0}%)
+                        Dairy ₹{Number(p.purchase_price).toFixed(2)} • Margin ₹{(p.selling_price - p.purchase_price).toFixed(2)} ({p.selling_price > 0 ? (((p.selling_price - p.purchase_price) / p.selling_price) * 100).toFixed(1) : 0}%)
                       </div>
                     ) : (
                       <div style={{ fontSize: '0.70rem', color: 'var(--text-muted)', marginTop: '2px' }}>

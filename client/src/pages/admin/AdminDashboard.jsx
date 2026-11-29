@@ -26,6 +26,14 @@ import {
   Check
 } from 'lucide-react';
 
+const formatMoneyINR = (val) => {
+  const num = Number(val || 0);
+  if (num < 0) {
+    return `-₹${Math.abs(num).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  return `₹${num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+};
+
 export default function AdminDashboard({ onNavigate }) {
   const [data, setData] = useState(null);
   const [indentSummary, setIndentSummary] = useState(null);
@@ -416,37 +424,37 @@ export default function AdminDashboard({ onNavigate }) {
           <div style={{ background: 'rgba(255,255,255,0.05)', borderRadius: '12px', padding: '12px 14px', border: '1px solid rgba(255,255,255,0.1)' }}>
             <span style={{ fontSize: '0.72rem', color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700 }}>Today's Net Profit</span>
             <div style={{ fontSize: '1.3rem', fontWeight: 900, color: '#4ade80', marginTop: '2px' }}>
-              ₹{Number(indentSummary?.today?.net_daily_profit || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {formatMoneyINR(indentSummary?.today?.net_daily_profit)}
             </div>
             <span style={{ fontSize: '0.72rem', color: '#cbd5e1' }}>
-              Sales: ₹{Number(indentSummary?.today?.total_sales_amount || 0).toFixed(0)}
+              Sales: {formatMoneyINR(indentSummary?.today?.total_sales_amount)}
             </span>
           </div>
 
           <div style={{ background: 'rgba(255,255,255,0.05)', borderRadius: '12px', padding: '12px 14px', border: '1px solid rgba(255,255,255,0.1)' }}>
             <span style={{ fontSize: '0.72rem', color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700 }}>This Week's Net Profit</span>
             <div style={{ fontSize: '1.3rem', fontWeight: 900, color: '#38bdf8', marginTop: '2px' }}>
-              ₹{Number(indentSummary?.weekly?.netProfit || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {formatMoneyINR(indentSummary?.weekly?.netProfit)}
             </div>
             <span style={{ fontSize: '0.72rem', color: '#cbd5e1' }}>
-              Weekly Sales: ₹{Number(indentSummary?.weekly?.sales || 0).toFixed(0)}
+              Weekly Sales: {formatMoneyINR(indentSummary?.weekly?.sales)}
             </span>
           </div>
 
           <div style={{ background: 'rgba(255,255,255,0.05)', borderRadius: '12px', padding: '12px 14px', border: '1px solid rgba(255,255,255,0.1)' }}>
             <span style={{ fontSize: '0.72rem', color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700 }}>This Month's Net Profit</span>
             <div style={{ fontSize: '1.3rem', fontWeight: 900, color: '#a78bfa', marginTop: '2px' }}>
-              ₹{Number(indentSummary?.monthly?.netProfit || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {formatMoneyINR(indentSummary?.monthly?.netProfit)}
             </div>
             <span style={{ fontSize: '0.72rem', color: '#cbd5e1' }}>
-              Monthly Sales: ₹{Number(indentSummary?.monthly?.sales || 0).toFixed(0)}
+              Monthly Sales: {formatMoneyINR(indentSummary?.monthly?.sales)}
             </span>
           </div>
 
           <div style={{ background: 'rgba(255,255,255,0.05)', borderRadius: '12px', padding: '12px 14px', border: '1px solid rgba(255,255,255,0.1)' }}>
             <span style={{ fontSize: '0.72rem', color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700 }}>Today's Inward (KMF)</span>
             <div style={{ fontSize: '1.3rem', fontWeight: 900, color: '#fbbf24', marginTop: '2px' }}>
-              ₹{Number(indentSummary?.today?.total_inward_amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {formatMoneyINR(indentSummary?.today?.total_inward_amount)}
             </div>
             <span style={{ fontSize: '0.72rem', color: '#cbd5e1' }}>
               Status: {indentSummary?.today?.status === 'CLOSED' ? '✓ Reconciled' : 'Open'}

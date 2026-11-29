@@ -650,7 +650,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                 {deliveryChargesTotal > 0 && (
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px', color: '#0369a1' }}>
                     <span>Delivery Charges:</span>
-                    <span style={{ fontWeight: '600' }}>+ ₹{deliveryChargesTotal.toFixed(2)}</span>
+                    <span style={{ fontWeight: '600' }}>₹{deliveryChargesTotal.toFixed(2)}</span>
                   </div>
                 )}
                 
@@ -662,7 +662,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: '#dc2626', marginBottom: '3px', fontWeight: '700' }}>
                       <span>{isDeliveredBill ? 'Delivered Milk Deducted:' : (bill.billing_type === 'PREPAID' ? 'Advance Settled / Deducted:' : 'Delivered Milk Deducted:')}</span>
-                      <span>- ₹{advanceAdjusted.toFixed(2)}</span>
+                      <span>₹{advanceAdjusted.toFixed(2)}</span>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#15803d', fontWeight: '800', borderTop: '1px dashed #86efac', paddingTop: '3px' }}>
                       <span>Remaining Advance Balance:</span>

@@ -1010,7 +1010,7 @@ export default function ZonesPage({ onNavigate }) {
               value={zoneForm.route_id}
               onChange={(e) => setZoneForm({ ...zoneForm, route_id: e.target.value })}
             >
-              <option value="">-- No Route Assigned (Assign Later) --</option>
+              <option value="">No Route Assigned (Assign Later)</option>
               {routes.map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.name} {r.delivery_boy_name ? `(${r.delivery_boy_name})` : '(No Delivery Boy Assigned)'}
@@ -1101,7 +1101,7 @@ export default function ZonesPage({ onNavigate }) {
               value={zoneForm.route_id}
               onChange={(e) => setZoneForm({ ...zoneForm, route_id: e.target.value })}
             >
-              <option value="">-- No Route Assigned (Assign Later) --</option>
+              <option value="">No Route Assigned (Assign Later)</option>
               {routes.map((r) => (
                 <option key={r.id} value={r.id}>
                   {r.name} {r.delivery_boy_name ? `(${r.delivery_boy_name})` : '(No Delivery Boy Assigned)'}

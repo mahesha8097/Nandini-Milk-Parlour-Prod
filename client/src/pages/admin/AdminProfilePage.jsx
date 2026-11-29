@@ -989,7 +989,7 @@ export default function AdminProfilePage() {
                       value={newRouteForm.delivery_boy_id}
                       onChange={(e) => setNewRouteForm({ ...newRouteForm, delivery_boy_id: e.target.value })}
                     >
-                      <option value="">-- None / Unassigned --</option>
+                      <option value="">None / Unassigned</option>
                       {deliveryBoysList.map((db) => (
                         <option key={db.id} value={db.id}>
                           {db.name} ({db.phone || db.username})
@@ -1103,7 +1103,7 @@ export default function AdminProfilePage() {
                               value={editingRouteForm.delivery_boy_id || ''}
                               onChange={(e) => setEditingRouteForm({ ...editingRouteForm, delivery_boy_id: e.target.value })}
                             >
-                              <option value="">-- Unassigned --</option>
+                              <option value="">Unassigned</option>
                               {deliveryBoysList.map((db) => (
                                 <option key={db.id} value={db.id}>
                                   {db.name} ({db.phone || db.username})

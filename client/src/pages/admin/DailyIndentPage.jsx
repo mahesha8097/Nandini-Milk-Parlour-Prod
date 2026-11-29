@@ -22,6 +22,9 @@ import {
 
 const formatINR = (val) => {
   const num = Number(val || 0);
+  if (num < 0) {
+    return `-₹${Math.abs(num).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
   return `₹${num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 };
 
@@ -1165,7 +1168,7 @@ export default function DailyIndentPage() {
                                   cursor: 'pointer'
                                 }}
                               >
-                                + Enter Quantities
+                                Enter Quantities
                               </button>
                             </div>
                           </div>
@@ -1493,10 +1496,11 @@ export default function DailyIndentPage() {
                             <button
                               type="button"
                               onClick={() => handleAdjustItemQty(it, 10)}
+                              title="Add 10 packets"
                               style={{
-                                padding: '3px 5px',
+                                padding: '3px 6px',
                                 background: '#f8fafc',
-                                color: '#64748b',
+                                color: '#475569',
                                 border: '1px solid #cbd5e1',
                                 borderRadius: '4px',
                                 fontSize: '0.66rem',
@@ -1504,7 +1508,7 @@ export default function DailyIndentPage() {
                                 cursor: 'pointer'
                               }}
                             >
-                              +10
+                              10
                             </button>
                           </div>
                         </td>

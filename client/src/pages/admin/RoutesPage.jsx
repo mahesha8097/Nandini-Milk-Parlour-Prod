@@ -1620,7 +1620,7 @@ export default function RoutesPage({ onNavigate }) {
                 onChange={(e) => setTargetShiftZoneId(e.target.value)}
                 required
               >
-                <option value="">-- Choose New Zone / Apartment --</option>
+                <option value="">Select New Zone / Apartment</option>
                 {allParlourZones
                   .filter(z => {
                     if (!shiftZoneSearch.trim()) return true;

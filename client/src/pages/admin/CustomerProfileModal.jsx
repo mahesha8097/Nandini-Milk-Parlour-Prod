@@ -1932,8 +1932,8 @@ export default function CustomerProfileModal({
                             <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>{l.transaction_date}</div>
                           </div>
                           <div style={{ textAlign: 'right' }}>
-                            {Number(l.debit) > 0 && <span style={{ color: '#dc2626', fontWeight: '800' }}>+₹{formatMoney(l.debit)}</span>}
-                            {Number(l.credit) > 0 && <span style={{ color: '#16a34a', fontWeight: '800' }}>-₹{formatMoney(l.credit)}</span>}
+                            {Number(l.debit) > 0 && <span style={{ color: '#dc2626', fontWeight: '800' }}>₹{formatMoney(l.debit)}</span>}
+                            {Number(l.credit) > 0 && <span style={{ color: '#16a34a', fontWeight: '800' }}>₹{formatMoney(l.credit)}</span>}
                           </div>
                         </div>
                         {l.description && <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{l.description}</div>}

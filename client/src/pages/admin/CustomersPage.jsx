@@ -2465,7 +2465,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                   }));
                 }}
               >
-                <option value="">-- No Zone (Unassigned / Independent) --</option>
+                <option value="">No Zone (Unassigned / Independent)</option>
                 {zones.map((z) => (
                   <option key={z.id} value={z.id}>
                     {z.name} {z.address ? `(${z.address})` : ''} {z.delivery_boy_name ? `— 🚴 ${z.delivery_boy_name}` : ''}
@@ -2740,7 +2740,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                 value={formData.delivery_boy_id}
                 onChange={(e) => setFormData({ ...formData, delivery_boy_id: e.target.value })}
               >
-                <option value="">-- Unassigned --</option>
+                <option value="">Unassigned</option>
                 {deliveryBoys.map((dboy) => (
                   <option key={dboy.id} value={dboy.id}>{dboy.name} ({dboy.assigned_route || 'All Routes'})</option>
                 ))}

@@ -2047,7 +2047,7 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
                     <optgroup label="🏷️ Coupon Eligible Milk Products">
                       {allProducts.filter(p => p.is_coupon_eligible === 1 || p.category === 'Milk').map((p) => (
                         <option key={p.id} value={p.id}>
-                          🥛 {p.name} {p.variant_label ? `(${p.variant_label})` : ''} - ₹{p.selling_price}/unit
+                          🥛 {p.name} {p.variant_label ? `(${p.variant_label})` : ''} • ₹{p.selling_price}/unit
                         </option>
                       ))}
                     </optgroup>
@@ -2197,7 +2197,7 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
                           </div>
                           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px' }}>
                             <span>Coupon Delivery Charge (₹3.00/L bulk rate):</span>
-                            <strong>+ ₹{delCharge.toFixed(2)} / coupon</strong>
+                            <strong>₹{delCharge.toFixed(2)} / coupon</strong>
                           </div>
                           <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: '4px', borderTop: '1px dashed #86efac', fontWeight: 700, fontSize: '13px' }}>
                             <span>Total Rate per Packet / Coupon:</span>
@@ -2358,7 +2358,7 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
                       <optgroup label="🏷️ Coupon Eligible Milk Products">
                         {allProducts.filter(p => p.is_coupon_eligible === 1 || p.category === 'Milk').map((p) => (
                           <option key={p.id} value={p.id}>
-                            🥛 {p.name} {p.variant_label ? `(${p.variant_label})` : ''} - ₹{p.selling_price}/unit
+                            🥛 {p.name} {p.variant_label ? `(${p.variant_label})` : ''} • ₹{p.selling_price}/unit
                           </option>
                         ))}
                       </optgroup>
@@ -2533,7 +2533,7 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px' }}>
                         <span>Coupon Delivery Charge (₹3.00/L bulk rate):</span>
-                        <strong>+ ₹{delCharge.toFixed(2)} / coupon</strong>
+                        <strong>₹{delCharge.toFixed(2)} / coupon</strong>
                       </div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: '4px', borderTop: '1px dashed #93c5fd', fontWeight: 700, fontSize: '13px' }}>
                         <span>Total Rate per Packet / Coupon:</span>
