@@ -126,28 +126,33 @@ class IndentService {
       console.warn('Could not query business_profile for indent routes:', e.message);
     }
 
-    const incharge = (profile && profile.incharge_name) || 'SUBRAMANI';
-    const amRoute = (profile && profile.agent_route_am) || '151';
-    const pmRoute = (profile && profile.agent_route_pm) || '144';
+    const incharge = (profile && profile.incharge_name) ? String(profile.incharge_name).trim() : '';
+    const amRoute = (profile && profile.agent_route_am) ? String(profile.agent_route_am).trim() : '';
+    const pmRoute = (profile && profile.agent_route_pm) ? String(profile.agent_route_pm).trim() : '';
 
-    return [
-      {
+    const routes = [];
+    if (amRoute) {
+      routes.push({
         id: amRoute,
         name: String(amRoute),
         shift: 'AM',
         description: `Nandini Agent AM Indent Route ${amRoute}`,
         status: 'ACTIVE',
         incharge_name: incharge
-      },
-      {
+      });
+    }
+    if (pmRoute) {
+      routes.push({
         id: pmRoute,
         name: String(pmRoute),
         shift: 'PM',
         description: `Nandini Agent PM Indent Route ${pmRoute}`,
         status: 'ACTIVE',
         incharge_name: incharge
-      }
-    ];
+      });
+    }
+
+    return routes;
   }
 
   /**

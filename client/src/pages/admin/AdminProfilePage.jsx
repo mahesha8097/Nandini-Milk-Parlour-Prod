@@ -42,9 +42,9 @@ export default function AdminProfilePage() {
     upi_phone: '7022754524',
     signature: '',
     invoice_footer: 'Thank you for choosing Nandini Milk! Pure & Fresh.',
-    agent_route_am: '151',
-    agent_route_pm: '144',
-    incharge_name: 'SUBRAMANI'
+    agent_route_am: '',
+    agent_route_pm: '',
+    incharge_name: ''
   });
 
   const [passwordForm, setPasswordForm] = useState({
@@ -226,9 +226,9 @@ export default function AdminProfilePage() {
           upi_phone: res.upi_phone || '7022754524',
           signature: res.signature || '',
           invoice_footer: res.invoice_footer || '',
-          agent_route_am: res.agent_route_am || '151',
-          agent_route_pm: res.agent_route_pm || '144',
-          incharge_name: res.incharge_name || 'SUBRAMANI'
+          agent_route_am: res.agent_route_am || '',
+          agent_route_pm: res.agent_route_pm || '',
+          incharge_name: res.incharge_name || ''
         });
       }
     } catch (err) {

@@ -715,8 +715,39 @@ export default function DailyIndentPage() {
                 </div>
               )
             ) : (
-              <div style={{ textAlign: 'center', padding: '40px 20px', color: '#94a3b8' }}>
-                No delivery routes found. Please add routes in Settings.
+              <div style={{
+                textAlign: 'center',
+                padding: '36px 20px',
+                background: '#fff7ed',
+                border: '1.5px dashed #fdba74',
+                borderRadius: '12px',
+                margin: '12px 0'
+              }}>
+                <div style={{ fontSize: '1.75rem', marginBottom: '8px' }}>📋</div>
+                <h3 style={{ fontSize: '1.05rem', fontWeight: 800, color: '#9a3412', margin: '0 0 6px 0' }}>
+                  No Agent Indent Routes Configured Yet
+                </h3>
+                <p style={{ fontSize: '0.84rem', color: '#c2410c', maxWidth: '420px', margin: '0 auto 16px auto', lineHeight: 1.4 }}>
+                  Please add your official KMF Agent Indent Route (AM/PM) and Incharge Name in your Profile to start entering daily indents.
+                </p>
+                <a
+                  href="/admin/profile"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '8px 18px',
+                    background: '#ea580c',
+                    color: '#ffffff',
+                    borderRadius: '8px',
+                    fontWeight: 700,
+                    fontSize: '0.86rem',
+                    textDecoration: 'none',
+                    boxShadow: '0 2px 6px rgba(234, 88, 12, 0.3)'
+                  }}
+                >
+                  Configure Agent Indent Routes in Profile →
+                </a>
               </div>
             )}
 

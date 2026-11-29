@@ -238,9 +238,9 @@ router.put('/', requireAdmin, async (req, res) => {
         upi_qr !== undefined ? upi_qr : '',
         upi_phone !== undefined ? upi_phone : '7022754524',
         invoice_footer || 'Thank you for choosing Nandini Milk! Pure & Fresh.',
-        agent_route_am || '151',
-        agent_route_pm || '144',
-        incharge_name || 'SUBRAMANI',
+        agent_route_am !== undefined ? agent_route_am : '',
+        agent_route_pm !== undefined ? agent_route_pm : '',
+        incharge_name !== undefined ? incharge_name : '',
         agentId
       );
     } else {
@@ -269,9 +269,9 @@ router.put('/', requireAdmin, async (req, res) => {
         upi_qr !== undefined ? upi_qr : '',
         upi_phone !== undefined ? upi_phone : '7022754524',
         invoice_footer || 'Thank you for choosing Nandini Milk! Pure & Fresh.',
-        agent_route_am || '151',
-        agent_route_pm || '144',
-        incharge_name || 'SUBRAMANI'
+        agent_route_am !== undefined ? agent_route_am : '',
+        agent_route_pm !== undefined ? agent_route_pm : '',
+        incharge_name !== undefined ? incharge_name : ''
       );
     }
 
