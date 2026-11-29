@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS routes (
   name TEXT NOT NULL,
   description TEXT,
   delivery_boy_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  incharge_name TEXT,
   status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'INACTIVE')),
   agent_id INTEGER DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS'),
@@ -391,6 +392,9 @@ CREATE TABLE IF NOT EXISTS daily_indents (
   id SERIAL PRIMARY KEY,
   agent_id INTEGER DEFAULT 1,
   indent_date TEXT NOT NULL,
+  route_id INTEGER REFERENCES routes(id) ON DELETE SET NULL,
+  route_name TEXT,
+  shift TEXT NOT NULL DEFAULT 'AM' CHECK(shift IN ('AM', 'PM')),
   invoice_no TEXT,
   supplier_name TEXT DEFAULT 'KMF / Nandini Mother Dairy',
   crate_deposit_amount NUMERIC(10,2) DEFAULT 0,
@@ -406,7 +410,7 @@ CREATE TABLE IF NOT EXISTS daily_indents (
   notes TEXT,
   created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS'),
   updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS'),
-  UNIQUE(agent_id, indent_date)
+  UNIQUE(agent_id, indent_date, route_id, shift)
 );
 
 -- 20. Daily Indent Line Items
@@ -438,6 +442,7 @@ CREATE TABLE IF NOT EXISTS daily_indent_items (
 
 -- 21. Performance Indexes
 CREATE INDEX IF NOT EXISTS idx_pg_daily_indents_date ON daily_indents(agent_id, indent_date);
+CREATE INDEX IF NOT EXISTS idx_pg_daily_indents_route_shift ON daily_indents(agent_id, indent_date, route_id, shift);
 CREATE INDEX IF NOT EXISTS idx_pg_daily_indent_items_indent ON daily_indent_items(indent_id);
 CREATE INDEX IF NOT EXISTS idx_email_logs_date ON email_report_logs(report_date, report_type);
 CREATE INDEX IF NOT EXISTS idx_deliveries_date ON deliveries(delivery_date);

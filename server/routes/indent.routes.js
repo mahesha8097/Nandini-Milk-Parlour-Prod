@@ -3,12 +3,50 @@ const router = express.Router();
 const indentService = require('../services/indentService');
 const { requireAdmin } = require('../middleware/auth');
 
-// Get indent by date (Admin only)
+// Get monthly calendar grid with route-wise AM/PM indents
+router.get('/calendar', requireAdmin, async (req, res) => {
+  try {
+    const { month } = req.query; // e.g. '2026-11'
+    const agentId = req.agentId || 1;
+    const calendar = await indentService.getMonthlyCalendar(month, agentId);
+    res.json(calendar);
+  } catch (err) {
+    console.error('Fetch calendar indents error:', err);
+    res.status(500).json({ error: err.message || 'Failed to fetch calendar indents' });
+  }
+});
+
+// Get daily shop profit summary for selected date (across all routes & AM/PM shifts)
+router.get('/daily-summary', requireAdmin, async (req, res) => {
+  try {
+    const { date } = req.query; // e.g. '2026-11-29'
+    const agentId = req.agentId || 1;
+    const summary = await indentService.getDailySummary(date, agentId);
+    res.json(summary);
+  } catch (err) {
+    console.error('Fetch daily summary error:', err);
+    res.status(500).json({ error: err.message || 'Failed to fetch daily summary' });
+  }
+});
+
+// Get active routes for indent
+router.get('/routes', requireAdmin, async (req, res) => {
+  try {
+    const agentId = req.agentId || 1;
+    const routes = await indentService.getActiveRoutes(agentId);
+    res.json(routes);
+  } catch (err) {
+    console.error('Fetch routes error:', err);
+    res.status(500).json({ error: err.message || 'Failed to fetch routes' });
+  }
+});
+
+// Get indent by date, route, and shift (Admin only)
 router.get('/', requireAdmin, async (req, res) => {
   try {
-    const { date } = req.query;
+    const { date, route_id, shift } = req.query;
     const agentId = req.agentId || 1;
-    const result = await indentService.getIndentByDate(date, agentId);
+    const result = await indentService.getIndentByDate(date, agentId, route_id, shift);
     res.json(result);
   } catch (err) {
     console.error('Fetch indent error:', err);

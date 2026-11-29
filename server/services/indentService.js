@@ -103,6 +103,46 @@ function addDays(dateStr, days) {
 
 class IndentService {
   /**
+   * Return active routes for agent
+   */
+  async getActiveRoutes(agentId = 1) {
+    let routes = [];
+    try {
+      routes = await db.prepare(`
+        SELECT r.id, r.name, r.description, r.status, r.delivery_boy_id,
+               COALESCE(NULLIF(r.incharge_name, ''), u.name, 'SUBRAMANI') as incharge_name
+        FROM routes r
+        LEFT JOIN users u ON r.delivery_boy_id = u.id
+        WHERE r.agent_id = ? AND r.status = 'ACTIVE'
+        ORDER BY r.id ASC
+      `).all(agentId);
+    } catch (e) {
+      console.warn('Could not query active routes:', e.message);
+    }
+
+    if (!routes || routes.length === 0) {
+      try {
+        routes = await db.prepare(`
+          SELECT r.id, r.name, r.description, r.status, r.delivery_boy_id,
+                 COALESCE(NULLIF(r.incharge_name, ''), u.name, 'SUBRAMANI') as incharge_name
+          FROM routes r
+          LEFT JOIN users u ON r.delivery_boy_id = u.id
+          WHERE r.status = 'ACTIVE'
+          ORDER BY r.id ASC
+        `).all();
+      } catch (e) { }
+    }
+
+    if (!routes || routes.length === 0) {
+      routes = [
+        { id: 151, name: '151', description: 'Main delivery route 151', status: 'ACTIVE', incharge_name: 'SUBRAMANI' },
+        { id: 144, name: '144', description: 'Delivery route 144', status: 'ACTIVE', incharge_name: 'SUBRAMANI' }
+      ];
+    }
+    return routes;
+  }
+
+  /**
    * Return standard Nandini items template merged with active catalogue products
    */
   async getDefaultTemplate(agentId = null) {
@@ -131,13 +171,26 @@ class IndentService {
 
     const templateItems = [];
     const matchedTemplateIndices = new Set();
+    const seenProductKeys = new Set();
+
+    // Deduplicate active catalog products by normalized name and variant label
+    const uniqueProducts = [];
+    for (const prod of activeProducts) {
+      const key = `${prod.name.toLowerCase().trim()}___${(prod.variant_label || '').toLowerCase().trim()}`;
+      if (!seenProductKeys.has(key)) {
+        seenProductKeys.add(key);
+        uniqueProducts.push(prod);
+      }
+    }
 
     // 1. If active catalog products exist, build the template based directly on them
-    for (const prod of activeProducts) {
+    for (const prod of uniqueProducts) {
       const prodNorm = norm(prod.name);
       const varNorm = norm(prod.variant_label);
 
-      // Find matching item in DEFAULT_NANDINI_TEMPLATE to borrow official item code/default purchase price if needed
+      const isCurd = prodNorm.includes('curd');
+      const isButter = prodNorm.includes('butter');
+
       let matchedIdx = -1;
       for (let i = 0; i < DEFAULT_NANDINI_TEMPLATE.length; i++) {
         if (matchedTemplateIndices.has(i)) continue;
@@ -145,7 +198,12 @@ class IndentService {
         const tNorm = norm(t.product_name);
         const tVar = norm(t.unit_label);
 
+        // Keep curd separate from milk
+        if (isCurd && !tNorm.includes('curd')) continue;
+        if (!isCurd && tNorm.includes('curd')) continue;
+
         const nameMatches = tNorm.includes(prodNorm) || prodNorm.includes(tNorm) ||
+          (isCurd && tNorm.includes('curd')) ||
           (prodNorm.includes('toned') && tNorm.includes('toned')) ||
           (prodNorm.includes('shubham') && tNorm.includes('shub')) ||
           (prodNorm.includes('special') && tNorm.includes('special')) ||
@@ -174,6 +232,11 @@ class IndentService {
         }
       }
 
+      // If purchase price is missing/0 but selling price exists, apply standard 6% dairy trade margin
+      if (purchase <= 0 && selling > 0) {
+        purchase = Number((selling * 0.94).toFixed(2));
+      }
+
       const margin = Number((selling - purchase).toFixed(2));
 
       templateItems.push({
@@ -194,10 +257,14 @@ class IndentService {
       });
     }
 
-    // 2. Append any unmapped standard Nandini items so the parlour always has all KMF options available
+    // 2. Append any unmapped standard Nandini items
     for (let i = 0; i < DEFAULT_NANDINI_TEMPLATE.length; i++) {
       if (!matchedTemplateIndices.has(i)) {
         const t = DEFAULT_NANDINI_TEMPLATE[i];
+        const key = `${t.product_name.toLowerCase().trim()}___${(t.unit_label || '').toLowerCase().trim()}`;
+        if (seenProductKeys.has(key)) continue;
+        seenProductKeys.add(key);
+
         templateItems.push({
           ...t,
           product_id: null,
@@ -216,72 +283,49 @@ class IndentService {
   }
 
   /**
-   * Fetch an indent for a specific date with all its line items
+   * Fetch an indent for a specific (date, route_id, shift) with all line items
    */
-  async getIndentByDate(date, agentId = 1) {
+  async getIndentByDate(date, agentId = 1, routeId = null, shift = 'AM') {
     const indentDate = date || getLocalDateString();
+    const activeRoutes = await this.getActiveRoutes(agentId);
+
+    let targetRoute = null;
+    if (routeId) {
+      targetRoute = activeRoutes.find(r => Number(r.id) === Number(routeId));
+    }
+    if (!targetRoute && activeRoutes.length > 0) {
+      targetRoute = activeRoutes[0];
+    }
+    const targetRouteId = targetRoute ? targetRoute.id : 1;
+    const targetRouteName = targetRoute ? targetRoute.name : 'Route 1';
+    const normShift = (shift || 'AM').toUpperCase() === 'PM' ? 'PM' : 'AM';
 
     const indentQuery = `
       SELECT * FROM daily_indents
-      WHERE agent_id = ? AND indent_date = ?
+      WHERE agent_id = ? AND indent_date = ? AND route_id = ? AND shift = ?
     `;
-    const indent = await db.prepare(indentQuery).get(agentId, indentDate);
+    let indent = await db.prepare(indentQuery).get(agentId, indentDate, targetRouteId, normShift);
+
+    // Backward-compatibility: if not found, check legacy record where route_id is NULL or shift is DEFAULT
+    if (!indent) {
+      const legacy = await db.prepare(`
+        SELECT * FROM daily_indents
+        WHERE agent_id = ? AND indent_date = ? AND (route_id IS NULL OR route_id = ?)
+      `).get(agentId, indentDate, targetRouteId);
+      if (legacy && (legacy.shift === normShift || !legacy.shift)) {
+        indent = legacy;
+      }
+    }
 
     if (!indent) {
-      // Check previous day for any leftover closing stock
-      const prevDate = addDays(indentDate, -1);
-      const prevIndent = await db.prepare(
-        'SELECT id FROM daily_indents WHERE agent_id = ? AND indent_date = ?'
-      ).get(agentId, prevDate);
-
       const defaultTemplate = await this.getDefaultTemplate(agentId);
-      let suggestedItems = [];
-
-      if (prevIndent) {
-        const prevItems = await db.prepare(
-          'SELECT * FROM daily_indent_items WHERE indent_id = ?'
-        ).all(prevIndent.id);
-
-        suggestedItems = prevItems.map(p => ({
-          product_id: p.product_id,
-          product_name: p.product_name,
-          item_code: p.item_code,
-          category: p.category,
-          unit_label: p.unit_label,
-          opening_stock: Number(p.closing_stock || 0),
-          inward_qty: 0,
-          total_available: Number(p.closing_stock || 0),
-          purchase_price: Number(p.purchase_price || 0),
-          selling_price: Number(p.selling_price || 0),
-          margin_per_unit: Number((p.selling_price - p.purchase_price).toFixed(2)),
-          closing_stock: 0,
-          damaged_qty: 0,
-          missing_qty: 0,
-          sold_qty: 0,
-          sales_revenue: 0,
-          cost_of_goods_sold: 0,
-          profit_earned: 0,
-          notes: ''
-        }));
-
-        // Merge any active products from defaultTemplate not in prevItems
-        for (const tmpl of defaultTemplate) {
-          const alreadyExists = suggestedItems.some(s =>
-            (tmpl.product_id && s.product_id === tmpl.product_id) ||
-            s.product_name.toLowerCase().trim() === tmpl.product_name.toLowerCase().trim()
-          );
-          if (!alreadyExists) {
-            suggestedItems.push(tmpl);
-          }
-        }
-      } else {
-        suggestedItems = defaultTemplate;
-      }
-
       return {
         exists: false,
         indent: {
           indent_date: indentDate,
+          route_id: targetRouteId,
+          route_name: targetRouteName,
+          shift: normShift,
           supplier_name: 'KMF / Nandini Mother Dairy',
           invoice_no: '',
           crate_deposit_amount: 0,
@@ -296,7 +340,7 @@ class IndentService {
           status: 'OPEN',
           notes: ''
         },
-        items: suggestedItems
+        items: defaultTemplate
       };
     }
 
@@ -306,17 +350,25 @@ class IndentService {
 
     return {
       exists: true,
-      indent,
+      indent: {
+        ...indent,
+        route_id: indent.route_id || targetRouteId,
+        route_name: indent.route_name || targetRouteName,
+        shift: indent.shift || normShift
+      },
       items
     };
   }
 
   /**
-   * Save or update an indent and its line items with full recalculation
+   * Save or update an indent for (agent_id, indent_date, route_id, shift) with full recalculation
    */
   async saveOrUpdateIndent(payload, agentId = 1) {
     const {
       indent_date,
+      route_id,
+      route_name,
+      shift = 'AM',
       invoice_no = '',
       supplier_name = 'KMF / Nandini Mother Dairy',
       crate_deposit_amount = 0,
@@ -330,10 +382,21 @@ class IndentService {
       throw new Error('Indent date is required');
     }
 
+    const activeRoutes = await this.getActiveRoutes(agentId);
+    let targetRoute = null;
+    if (route_id) {
+      targetRoute = activeRoutes.find(r => Number(r.id) === Number(route_id));
+    }
+    if (!targetRoute && activeRoutes.length > 0) {
+      targetRoute = activeRoutes[0];
+    }
+    const finalRouteId = targetRoute ? targetRoute.id : (Number(route_id) || 1);
+    const finalRouteName = (route_name || (targetRoute ? targetRoute.name : `Route ${finalRouteId}`)).trim();
+    const finalShift = (shift || 'AM').toUpperCase() === 'PM' ? 'PM' : 'AM';
+
     const depositAmt = Math.max(0, parseFloat(crate_deposit_amount) || 0);
     const otherAmt = Math.max(0, parseFloat(other_charges) || 0);
 
-    // Calculate all items
     let totalInwardAmount = depositAmt + otherAmt;
     let totalSalesAmount = 0;
     let totalProcurementCost = 0;
@@ -354,8 +417,11 @@ class IndentService {
       const damagedQty = Math.max(0, parseFloat(it.damaged_qty) || 0);
       const missingQty = Math.max(0, parseFloat(it.missing_qty) || 0);
 
-      // Sold Quantity = Available - Leftover - Damaged - Missing
-      const soldQty = Math.max(0, Number((totalAvail - (closingStock + damagedQty + missingQty)).toFixed(2)));
+      // In pure indent workflow without manual sales entry, soldQty is expected inwardQty
+      const hasStockEntries = (closingStock > 0 || damagedQty > 0 || missingQty > 0);
+      const soldQty = hasStockEntries
+        ? Math.max(0, Number((totalAvail - (closingStock + damagedQty + missingQty)).toFixed(2)))
+        : inwardQty;
 
       const salesRevenue = Number((soldQty * sPrice).toFixed(2));
       const cogs = Number((soldQty * pPrice).toFixed(2));
@@ -396,10 +462,10 @@ class IndentService {
 
     const netDailyProfit = Number((totalMarginProfit - totalDamageLoss - totalMissingLoss - otherAmt).toFixed(2));
 
-    // Check if indent exists
+    // Check if indent exists for this (agent_id, indent_date, route_id, shift)
     const existing = await db.prepare(
-      'SELECT id FROM daily_indents WHERE agent_id = ? AND indent_date = ?'
-    ).get(agentId, indent_date);
+      'SELECT id FROM daily_indents WHERE agent_id = ? AND indent_date = ? AND route_id = ? AND shift = ?'
+    ).get(agentId, indent_date, finalRouteId, finalShift);
 
     let indentId;
     const nowStr = new Date().toISOString();
@@ -408,6 +474,9 @@ class IndentService {
       indentId = existing.id;
       await db.prepare(`
         UPDATE daily_indents SET
+          route_id = ?,
+          route_name = ?,
+          shift = ?,
           invoice_no = ?,
           supplier_name = ?,
           crate_deposit_amount = ?,
@@ -424,6 +493,9 @@ class IndentService {
           updated_at = ?
         WHERE id = ?
       `).run(
+        finalRouteId,
+        finalRouteName,
+        finalShift,
         invoice_no.trim(),
         supplier_name.trim(),
         depositAmt,
@@ -446,15 +518,18 @@ class IndentService {
     } else {
       const insertResult = await db.prepare(`
         INSERT INTO daily_indents (
-          agent_id, indent_date, invoice_no, supplier_name,
+          agent_id, indent_date, route_id, route_name, shift, invoice_no, supplier_name,
           crate_deposit_amount, other_charges,
           total_inward_amount, total_sales_amount, total_procurement_cost,
           total_margin_profit, total_damage_loss, total_missing_loss,
           net_daily_profit, status, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         agentId,
         indent_date,
+        finalRouteId,
+        finalRouteName,
+        finalShift,
         invoice_no.trim(),
         supplier_name.trim(),
         depositAmt,
@@ -511,97 +586,278 @@ class IndentService {
       );
     }
 
-    return this.getIndentByDate(indent_date, agentId);
+    return this.getIndentByDate(indent_date, agentId, finalRouteId, finalShift);
   }
 
   /**
-   * Push unsold leftovers (closing stock) to next day's opening stock
+   * Calendar Monthly Overview: All dates for given month with route-wise AM/PM summary
    */
-  async pushLeftoversToNextDay(date, agentId = 1) {
-    const current = await this.getIndentByDate(date, agentId);
-    if (!current.exists) {
-      throw new Error(`No indent found for date ${date} to push leftovers from.`);
+  async getMonthlyCalendar(monthStr = null, agentId = 1) {
+    const today = getLocalDateString();
+    const activeMonth = monthStr || today.substring(0, 7); // 'YYYY-MM'
+    const [yearNum, monthNum] = activeMonth.split('-').map(Number);
+
+    const daysInMonth = new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate();
+    const activeRoutes = await this.getActiveRoutes(agentId);
+
+    // Fetch all indents for the month
+    const indentsInMonth = await db.prepare(`
+      SELECT di.*,
+             COALESCE(SUM(dii.inward_qty), 0) as total_packets,
+             COALESCE(SUM(dii.inward_qty * dii.purchase_price), 0) as calc_procurement_cost,
+             COALESCE(SUM(dii.inward_qty * dii.selling_price), 0) as calc_selling_value,
+             COALESCE(SUM(dii.inward_qty * (dii.selling_price - dii.purchase_price)), 0) as calc_margin_profit
+      FROM daily_indents di
+      LEFT JOIN daily_indent_items dii ON di.id = dii.indent_id
+      WHERE di.agent_id = ? AND di.indent_date LIKE ?
+      GROUP BY di.id
+      ORDER BY di.indent_date ASC, di.route_id ASC, di.shift ASC
+    `).all(agentId, `${activeMonth}%`);
+
+    // Index indents by key: `${indent_date}_${route_id}_${shift}`
+    const indentsMap = new Map();
+    for (const ind of indentsInMonth) {
+      const rId = ind.route_id || (activeRoutes[0] ? activeRoutes[0].id : 1);
+      const sh = (ind.shift || 'AM').toUpperCase();
+      const key = `${ind.indent_date}_${rId}_${sh}`;
+      indentsMap.set(key, ind);
     }
 
-    const nextDate = addDays(date, 1);
-    const nextIndent = await this.getIndentByDate(nextDate, agentId);
+    const days = [];
+    let monthTotalPackets = 0;
+    let monthTotalCost = 0;
+    let monthTotalSelling = 0;
+    let monthTotalProfit = 0;
 
-    // Build map of current items with closing_stock > 0
-    const closingMap = {};
-    for (const it of current.items) {
-      if (it.closing_stock > 0) {
-        closingMap[it.product_name] = it;
-      }
-    }
+    for (let day = 1; day <= daysInMonth; day++) {
+      const dayStr = String(day).padStart(2, '0');
+      const dateStr = `${activeMonth}-${dayStr}`;
+      const dObj = new Date(dateStr + 'T12:00:00Z');
+      const dayOfWeek = dObj.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
 
-    let updatedNextItems = [];
+      let dayPackets = 0;
+      let dayCost = 0;
+      let daySelling = 0;
+      let dayProfit = 0;
 
-    if (nextIndent.exists && nextIndent.items && nextIndent.items.length > 0) {
-      // Merge into next day's items
-      updatedNextItems = nextIndent.items.map(it => {
-        const carry = closingMap[it.product_name];
+      let totalSlots = activeRoutes.length * 2; // AM and PM for each route
+      let filledSlots = 0;
+
+      const routeSummaries = activeRoutes.map(r => {
+        const amIndent = indentsMap.get(`${dateStr}_${r.id}_AM`);
+        const pmIndent = indentsMap.get(`${dateStr}_${r.id}_PM`);
+
+        if (amIndent) {
+          filledSlots++;
+          const cost = Number(amIndent.calc_procurement_cost || amIndent.total_procurement_cost || 0);
+          const pkts = Number(amIndent.total_packets || 0);
+          const profit = Number(amIndent.calc_margin_profit || amIndent.total_margin_profit || 0);
+          const selling = Number(amIndent.calc_selling_value || amIndent.total_sales_amount || 0);
+          dayPackets += pkts;
+          dayCost += cost;
+          daySelling += selling;
+          dayProfit += profit;
+        }
+
+        if (pmIndent) {
+          filledSlots++;
+          const cost = Number(pmIndent.calc_procurement_cost || pmIndent.total_procurement_cost || 0);
+          const pkts = Number(pmIndent.total_packets || 0);
+          const profit = Number(pmIndent.calc_margin_profit || pmIndent.total_margin_profit || 0);
+          const selling = Number(pmIndent.calc_selling_value || pmIndent.total_sales_amount || 0);
+          dayPackets += pkts;
+          dayCost += cost;
+          daySelling += selling;
+          dayProfit += profit;
+        }
+
         return {
-          ...it,
-          opening_stock: carry ? Number(carry.closing_stock) : Number(it.opening_stock || 0)
+          route_id: r.id,
+          route_name: r.name,
+          am: amIndent ? {
+            exists: true,
+            id: amIndent.id,
+            status: amIndent.status,
+            packets: Number(amIndent.total_packets || 0),
+            cost: Number((amIndent.calc_procurement_cost || amIndent.total_procurement_cost || 0).toFixed(2)),
+            profit: Number((amIndent.calc_margin_profit || amIndent.total_margin_profit || 0).toFixed(2))
+          } : {
+            exists: false,
+            packets: 0,
+            cost: 0,
+            profit: 0
+          },
+          pm: pmIndent ? {
+            exists: true,
+            id: pmIndent.id,
+            status: pmIndent.status,
+            packets: Number(pmIndent.total_packets || 0),
+            cost: Number((pmIndent.calc_procurement_cost || pmIndent.total_procurement_cost || 0).toFixed(2)),
+            profit: Number((pmIndent.calc_margin_profit || pmIndent.total_margin_profit || 0).toFixed(2))
+          } : {
+            exists: false,
+            packets: 0,
+            cost: 0,
+            profit: 0
+          }
         };
       });
 
-      // Add any products from today that aren't yet in tomorrow's list
-      for (const [prodName, carryItem] of Object.entries(closingMap)) {
-        const alreadyExists = updatedNextItems.some(it => it.product_name === prodName);
-        if (!alreadyExists) {
-          updatedNextItems.push({
-            product_id: carryItem.product_id,
-            product_name: carryItem.product_name,
-            item_code: carryItem.item_code,
-            category: carryItem.category,
-            unit_label: carryItem.unit_label,
-            opening_stock: Number(carryItem.closing_stock),
-            inward_qty: 0,
-            purchase_price: carryItem.purchase_price,
-            selling_price: carryItem.selling_price,
-            closing_stock: 0,
-            damaged_qty: 0,
-            missing_qty: 0
-          });
-        }
+      let status = 'NONE';
+      if (filledSlots === totalSlots && totalSlots > 0) {
+        status = 'SAVED'; // Complete
+      } else if (filledSlots > 0) {
+        status = 'PARTIAL'; // Incomplete
       }
 
-      await this.saveOrUpdateIndent({
-        ...nextIndent.indent,
-        indent_date: nextDate,
-        items: updatedNextItems
-      }, agentId);
-    } else {
-      // Create new next day indent with opening stocks carried over
-      updatedNextItems = current.items.map(it => ({
-        product_id: it.product_id,
-        product_name: it.product_name,
-        item_code: it.item_code,
-        category: it.category,
-        unit_label: it.unit_label,
-        opening_stock: Number(it.closing_stock || 0),
-        inward_qty: 0,
-        purchase_price: it.purchase_price,
-        selling_price: it.selling_price,
-        closing_stock: 0,
-        damaged_qty: 0,
-        missing_qty: 0
-      }));
+      monthTotalPackets += dayPackets;
+      monthTotalCost += dayCost;
+      monthTotalSelling += daySelling;
+      monthTotalProfit += dayProfit;
 
-      await this.saveOrUpdateIndent({
-        indent_date: nextDate,
-        supplier_name: current.indent.supplier_name || 'KMF / Nandini Mother Dairy',
-        invoice_no: '',
-        crate_deposit_amount: 0,
-        other_charges: 0,
-        status: 'OPEN',
-        notes: `Carried forward opening stock from ${date}`,
-        items: updatedNextItems
-      }, agentId);
+      days.push({
+        date: dateStr,
+        dayNumber: day,
+        dayOfWeek,
+        isToday: dateStr === today,
+        status, // 'SAVED' (complete), 'PARTIAL' (incomplete), 'NONE' (not entered)
+        filledSlots,
+        totalSlots,
+        totalPackets: dayPackets,
+        totalCost: Number(dayCost.toFixed(2)),
+        sellingValue: Number(daySelling.toFixed(2)),
+        expectedProfit: Number(dayProfit.toFixed(2)),
+        routes: routeSummaries
+      });
     }
 
-    return this.getIndentByDate(nextDate, agentId);
+    return {
+      month: activeMonth,
+      year: yearNum,
+      monthNumber: monthNum,
+      daysInMonth,
+      activeRoutes,
+      days,
+      summary: {
+        totalPackets: monthTotalPackets,
+        totalCost: Number(monthTotalCost.toFixed(2)),
+        sellingValue: Number(monthTotalSelling.toFixed(2)),
+        expectedProfit: Number(monthTotalProfit.toFixed(2))
+      }
+    };
+  }
+
+  /**
+   * Daily Shop Profit Summary for a selected date
+   */
+  async getDailySummary(dateStr = null, agentId = 1) {
+    const today = dateStr || getLocalDateString();
+    const activeRoutes = await this.getActiveRoutes(agentId);
+
+    // Fetch all indents with their line items for this date
+    const indents = await db.prepare(`
+      SELECT di.*,
+             COALESCE(SUM(dii.inward_qty), 0) as total_packets,
+             COALESCE(SUM(dii.inward_qty * dii.purchase_price), 0) as calc_procurement_cost,
+             COALESCE(SUM(dii.inward_qty * dii.selling_price), 0) as calc_selling_value,
+             COALESCE(SUM(dii.inward_qty * (dii.selling_price - dii.purchase_price)), 0) as calc_margin_profit
+      FROM daily_indents di
+      LEFT JOIN daily_indent_items dii ON di.id = dii.indent_id
+      WHERE di.agent_id = ? AND di.indent_date = ?
+      GROUP BY di.id
+      ORDER BY di.route_id ASC, di.shift ASC
+    `).all(agentId, today);
+
+    let totalPackets = 0;
+    let totalProcurementCost = 0;
+    let expectedSellingValue = 0;
+    let expectedGrossProfit = 0;
+    let amExpectedProfit = 0;
+    let pmExpectedProfit = 0;
+    let amProcurementCost = 0;
+    let pmProcurementCost = 0;
+
+    const indentsMap = new Map();
+    for (const ind of indents) {
+      const rId = ind.route_id || (activeRoutes[0] ? activeRoutes[0].id : 1);
+      const sh = (ind.shift || 'AM').toUpperCase();
+      const key = `${rId}_${sh}`;
+      indentsMap.set(key, ind);
+
+      const pkts = Number(ind.total_packets || 0);
+      const cost = Number(ind.calc_procurement_cost || ind.total_procurement_cost || 0);
+      const selling = Number(ind.calc_selling_value || ind.total_sales_amount || 0);
+      const profit = Number(ind.calc_margin_profit || ind.total_margin_profit || 0);
+
+      totalPackets += pkts;
+      totalProcurementCost += cost;
+      expectedSellingValue += selling;
+      expectedGrossProfit += profit;
+
+      if (sh === 'AM') {
+        amExpectedProfit += profit;
+        amProcurementCost += cost;
+      } else {
+        pmExpectedProfit += profit;
+        pmProcurementCost += cost;
+      }
+    }
+
+    const routeSummaries = activeRoutes.map(r => {
+      const am = indentsMap.get(`${r.id}_AM`);
+      const pm = indentsMap.get(`${r.id}_PM`);
+
+      const amPkts = am ? Number(am.total_packets || 0) : 0;
+      const amCost = am ? Number((am.calc_procurement_cost || am.total_procurement_cost || 0).toFixed(2)) : 0;
+      const amSelling = am ? Number((am.calc_selling_value || am.total_sales_amount || 0).toFixed(2)) : 0;
+      const amProfit = am ? Number((am.calc_margin_profit || am.total_margin_profit || 0).toFixed(2)) : 0;
+
+      const pmPkts = pm ? Number(pm.total_packets || 0) : 0;
+      const pmCost = pm ? Number((pm.calc_procurement_cost || pm.total_procurement_cost || 0).toFixed(2)) : 0;
+      const pmSelling = pm ? Number((pm.calc_selling_value || pm.total_sales_amount || 0).toFixed(2)) : 0;
+      const pmProfit = pm ? Number((pm.calc_margin_profit || pm.total_margin_profit || 0).toFixed(2)) : 0;
+
+      return {
+        route_id: r.id,
+        route_name: r.name,
+        incharge_name: r.incharge_name || 'SUBRAMANI',
+        total_packets: amPkts + pmPkts,
+        total_cost: Number((amCost + pmCost).toFixed(2)),
+        expected_selling_value: Number((amSelling + pmSelling).toFixed(2)),
+        expected_gross_profit: Number((amProfit + pmProfit).toFixed(2)),
+        am: {
+          exists: !!am,
+          id: am ? am.id : null,
+          packets: amPkts,
+          cost: amCost,
+          profit: amProfit,
+          status: am ? am.status : 'NOT_ENTERED',
+          type_label: 'AM(TRIP1_DEFAULT)'
+        },
+        pm: {
+          exists: !!pm,
+          id: pm ? pm.id : null,
+          packets: pmPkts,
+          cost: pmCost,
+          profit: pmProfit,
+          status: pm ? pm.status : 'NOT_ENTERED',
+          type_label: 'PM(TRIP1_DEFAULT)'
+        }
+      };
+    });
+
+    return {
+      selectedDate: today,
+      totalPackets,
+      totalProcurementCost: Number(totalProcurementCost.toFixed(2)),
+      expectedSellingValue: Number(expectedSellingValue.toFixed(2)),
+      expectedGrossProfit: Number(expectedGrossProfit.toFixed(2)),
+      amExpectedProfit: Number(amExpectedProfit.toFixed(2)),
+      pmExpectedProfit: Number(pmExpectedProfit.toFixed(2)),
+      amProcurementCost: Number(amProcurementCost.toFixed(2)),
+      pmProcurementCost: Number(pmProcurementCost.toFixed(2)),
+      routes: routeSummaries
+    };
   }
 
   /**
@@ -612,16 +868,25 @@ class IndentService {
     const currentMonth = today.substring(0, 7); // YYYY-MM
     const sevenDaysAgo = addDays(today, -6);
 
-    // 1. Today's indent
-    const todayData = await db.prepare(`
-      SELECT * FROM daily_indents
+    // 1. Today's aggregated indents across routes/shifts
+    const todayAgg = await db.prepare(`
+      SELECT
+        COUNT(id) as indents_count,
+        COALESCE(SUM(total_inward_amount), 0) as total_inward_amount,
+        COALESCE(SUM(total_sales_amount), 0) as total_sales_amount,
+        COALESCE(SUM(total_procurement_cost), 0) as total_procurement_cost,
+        COALESCE(SUM(total_margin_profit), 0) as total_margin_profit,
+        COALESCE(SUM(total_damage_loss), 0) as total_damage_loss,
+        COALESCE(SUM(total_missing_loss), 0) as total_missing_loss,
+        COALESCE(SUM(net_daily_profit), 0) as net_daily_profit
+      FROM daily_indents
       WHERE agent_id = ? AND indent_date = ?
     `).get(agentId, today);
 
     // 2. Weekly summary (Last 7 days ending on targetDate)
     const weeklyData = await db.prepare(`
       SELECT
-        COUNT(id) as total_days_recorded,
+        COUNT(DISTINCT indent_date) as total_days_recorded,
         COALESCE(SUM(total_inward_amount), 0) as total_inward_amount,
         COALESCE(SUM(total_sales_amount), 0) as total_sales_amount,
         COALESCE(SUM(total_procurement_cost), 0) as total_procurement_cost,
@@ -636,7 +901,7 @@ class IndentService {
     // 3. Monthly summary (Current calendar month)
     const monthlyData = await db.prepare(`
       SELECT
-        COUNT(id) as total_days_recorded,
+        COUNT(DISTINCT indent_date) as total_days_recorded,
         COALESCE(SUM(total_inward_amount), 0) as total_inward_amount,
         COALESCE(SUM(total_sales_amount), 0) as total_sales_amount,
         COALESCE(SUM(total_procurement_cost), 0) as total_procurement_cost,
@@ -652,16 +917,16 @@ class IndentService {
     const past30DaysAgo = addDays(today, -29);
     const trendList = await db.prepare(`
       SELECT
-        id, indent_date, invoice_no, status,
+        id, indent_date, route_name, shift, invoice_no, status,
         total_inward_amount, total_sales_amount,
         total_margin_profit, total_damage_loss, total_missing_loss,
         net_daily_profit
       FROM daily_indents
       WHERE agent_id = ? AND indent_date >= ? AND indent_date <= ?
-      ORDER BY indent_date DESC
+      ORDER BY indent_date DESC, route_id ASC, shift ASC
     `).all(agentId, past30DaysAgo, today);
 
-    // Also get today's app delivered deliveries packet count for comparison
+    // Delivery comparison for today
     const delivSummary = await db.prepare(`
       SELECT
         COUNT(id) as total_deliveries,
@@ -674,7 +939,16 @@ class IndentService {
     return {
       selectedDate: today,
       month: currentMonth,
-      today: todayData || {
+      today: todayAgg && todayAgg.indents_count > 0 ? {
+        indent_date: today,
+        total_inward_amount: Number(todayAgg.total_inward_amount.toFixed(2)),
+        total_sales_amount: Number(todayAgg.total_sales_amount.toFixed(2)),
+        total_margin_profit: Number(todayAgg.total_margin_profit.toFixed(2)),
+        total_damage_loss: Number(todayAgg.total_damage_loss.toFixed(2)),
+        total_missing_loss: Number(todayAgg.total_missing_loss.toFixed(2)),
+        net_daily_profit: Number(todayAgg.net_daily_profit.toFixed(2)),
+        status: 'RECORDED'
+      } : {
         indent_date: today,
         total_inward_amount: 0,
         total_sales_amount: 0,
@@ -719,6 +993,101 @@ class IndentService {
       },
       trend: trendList
     };
+  }
+
+  /**
+   * Push unsold leftovers (closing stock) to next day's opening stock
+   */
+  async pushLeftoversToNextDay(date, agentId = 1, routeId = null, shift = 'AM') {
+    const current = await this.getIndentByDate(date, agentId, routeId, shift);
+    if (!current.exists) {
+      throw new Error(`No indent found for date ${date} to push leftovers from.`);
+    }
+
+    const nextDate = addDays(date, 1);
+    const targetRouteId = current.indent.route_id || (routeId || 1);
+    const targetShift = current.indent.shift || (shift || 'AM');
+    const nextIndent = await this.getIndentByDate(nextDate, agentId, targetRouteId, targetShift);
+
+    // Build map of current items with closing_stock > 0
+    const closingMap = {};
+    for (const it of current.items) {
+      if (it.closing_stock > 0) {
+        closingMap[it.product_name] = it;
+      }
+    }
+
+    let updatedNextItems = [];
+
+    if (nextIndent.exists && nextIndent.items && nextIndent.items.length > 0) {
+      updatedNextItems = nextIndent.items.map(it => {
+        const carry = closingMap[it.product_name];
+        return {
+          ...it,
+          opening_stock: carry ? Number(carry.closing_stock) : Number(it.opening_stock || 0)
+        };
+      });
+
+      for (const [prodName, carryItem] of Object.entries(closingMap)) {
+        const alreadyExists = updatedNextItems.some(it => it.product_name === prodName);
+        if (!alreadyExists) {
+          updatedNextItems.push({
+            product_id: carryItem.product_id,
+            product_name: carryItem.product_name,
+            item_code: carryItem.item_code,
+            category: carryItem.category,
+            unit_label: carryItem.unit_label,
+            opening_stock: Number(carryItem.closing_stock),
+            inward_qty: 0,
+            purchase_price: carryItem.purchase_price,
+            selling_price: carryItem.selling_price,
+            closing_stock: 0,
+            damaged_qty: 0,
+            missing_qty: 0
+          });
+        }
+      }
+
+      await this.saveOrUpdateIndent({
+        ...nextIndent.indent,
+        indent_date: nextDate,
+        route_id: targetRouteId,
+        route_name: current.indent.route_name,
+        shift: targetShift,
+        items: updatedNextItems
+      }, agentId);
+    } else {
+      updatedNextItems = current.items.map(it => ({
+        product_id: it.product_id,
+        product_name: it.product_name,
+        item_code: it.item_code,
+        category: it.category,
+        unit_label: it.unit_label,
+        opening_stock: Number(it.closing_stock || 0),
+        inward_qty: 0,
+        purchase_price: it.purchase_price,
+        selling_price: it.selling_price,
+        closing_stock: 0,
+        damaged_qty: 0,
+        missing_qty: 0
+      }));
+
+      await this.saveOrUpdateIndent({
+        indent_date: nextDate,
+        route_id: targetRouteId,
+        route_name: current.indent.route_name,
+        shift: targetShift,
+        supplier_name: current.indent.supplier_name || 'KMF / Nandini Mother Dairy',
+        invoice_no: '',
+        crate_deposit_amount: 0,
+        other_charges: 0,
+        status: 'OPEN',
+        notes: `Carried forward opening stock from ${date}`,
+        items: updatedNextItems
+      }, agentId);
+    }
+
+    return this.getIndentByDate(nextDate, agentId, targetRouteId, targetShift);
   }
 
   /**

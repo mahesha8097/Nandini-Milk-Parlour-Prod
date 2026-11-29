@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
-  ArrowLeft, ChevronRight, ChevronDown, Download, Printer, 
+  ArrowLeft, ChevronRight, ChevronDown, ChevronUp, Download, Printer, 
   CheckCircle2, Clock, AlertCircle, Calendar, CreditCard, 
-  Smartphone, Share2, Milk, MapPin, Phone, FileText, Copy, QrCode, Check
+  Smartphone, Share2, Milk, MapPin, Phone, FileText, Copy, QrCode, Check,
+  Eye, Minimize2
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 
@@ -1197,158 +1198,414 @@ export default function CustomerStatementView() {
         </div>
 
         {/* ========================================================================= */}
-        {/* FULL MONTHLY INVOICE DOWNLOAD SECTION (Matching Official Parlour Invoice) */}
+        {/* OFFICIAL MINIMIZED INVOICE FOR CUSTOMER (100% MOBILE-RESPONSIVE)          */}
         {/* ========================================================================= */}
         <section style={{
-          marginTop: '24px',
-          marginBottom: '28px',
-          background: '#0a0a0a',
-          border: '1px solid #1e293b',
-          borderRadius: '16px',
-          padding: '20px',
-          boxShadow: '0 4px 24px rgba(0,0,0,0.4)'
+          marginTop: '16px',
+          marginBottom: '24px'
         }}>
-          {/* Section Header with Download & Print action buttons */}
+          {/* Action Header */}
           <div style={{
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            marginBottom: '16px',
+            marginBottom: '10px',
             flexWrap: 'wrap',
-            gap: '12px'
+            gap: '8px',
+            padding: '0 4px'
           }}>
-            <div>
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px'
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <FileText size={18} color="#38bdf8" />
+              <h3 style={{
+                margin: 0,
+                fontSize: '1rem',
+                fontWeight: 900,
+                color: '#ffffff'
               }}>
-                <FileText size={20} color="#38bdf8" />
-                <h3 style={{
-                  margin: 0,
-                  fontSize: '1.1rem',
-                  fontWeight: 900,
-                  color: '#ffffff'
-                }}>
-                  Full Monthly Invoice
-                </h3>
-                <span style={{
-                  fontSize: '0.7rem',
-                  fontWeight: 800,
-                  padding: '2px 8px',
-                  borderRadius: '4px',
-                  backgroundColor: isPaid ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)',
-                  color: isPaid ? '#4ade80' : '#facc15',
-                  border: `1px solid ${isPaid ? '#22c55e' : '#eab308'}`
-                }}>
-                  {isPaid ? 'PAID ✓' : (bill ? 'PAYMENT DUE' : 'OFFICIAL BILL')}
-                </span>
-              </div>
-              <div style={{ fontSize: '0.78rem', color: '#94a3b8', marginTop: '3px' }}>
-                Complete monthly tax invoice & scheduled deliveries bill for {bill?.billingMonth || selectedMonth}
-              </div>
+                Online Invoice
+              </h3>
+              <span style={{
+                fontSize: '0.68rem',
+                fontWeight: 800,
+                padding: '2px 8px',
+                borderRadius: '4px',
+                backgroundColor: isPaid ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)',
+                color: isPaid ? '#4ade80' : '#facc15',
+                border: `1px solid ${isPaid ? '#22c55e' : '#eab308'}`
+              }}>
+                {isPaid ? 'PAID ✓' : (bill ? 'PAYMENT DUE' : 'OFFICIAL BILL')}
+              </span>
             </div>
 
-            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
               <button
                 type="button"
                 onClick={handleDownloadFullMonthlyInvoice}
                 disabled={capturingMonthly}
                 style={{
-                  display: 'flex',
+                  display: 'inline-flex',
                   alignItems: 'center',
                   gap: '6px',
-                  padding: '9px 16px',
+                  padding: '7px 12px',
                   backgroundColor: '#0284c7',
                   color: '#ffffff',
                   border: 'none',
-                  borderRadius: '8px',
+                  borderRadius: '6px',
                   fontWeight: 800,
-                  fontSize: '0.82rem',
+                  fontSize: '0.78rem',
                   cursor: 'pointer',
-                  boxShadow: '0 2px 10px rgba(2, 132, 199, 0.4)'
+                  boxShadow: '0 2px 8px rgba(2, 132, 199, 0.3)'
                 }}
               >
-                <Download size={15} color="#ffffff" />
-                <span>{capturingMonthly ? 'Saving...' : 'Download Full Monthly Invoice'}</span>
+                <Download size={13} color="#ffffff" />
+                <span>{capturingMonthly ? 'Saving...' : 'Download Picture'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => window.print()}
                 style={{
-                  display: 'flex',
+                  display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '6px',
-                  padding: '9px 14px',
+                  gap: '5px',
+                  padding: '7px 10px',
                   backgroundColor: '#1e293b',
                   color: '#e2e8f0',
                   border: '1px solid #334155',
-                  borderRadius: '8px',
+                  borderRadius: '6px',
                   fontWeight: 700,
-                  fontSize: '0.82rem',
+                  fontSize: '0.78rem',
                   cursor: 'pointer'
                 }}
               >
-                <Printer size={15} color="#94a3b8" />
+                <Printer size={13} color="#94a3b8" />
                 <span>Print</span>
               </button>
             </div>
           </div>
 
-          {/* Full Monthly Invoice Rendered Preview Card (Matches User Attached Image Exactly) */}
-          <div style={{
-            overflowX: 'auto',
-            WebkitOverflowScrolling: 'touch',
-            paddingBottom: '4px'
-          }}>
-            <div
-              id="official-full-monthly-invoice"
-              ref={monthlyInvoiceRef}
-              style={{
-                backgroundColor: '#ffffff',
-                color: '#0f172a',
-                borderRadius: '8px',
-                border: '1px solid #cbd5e1',
-                padding: '24px 22px',
-                width: '100%',
-                maxWidth: '780px',
-                minWidth: '580px',
-                margin: '0 auto',
-                boxShadow: '0 2px 14px rgba(0, 0, 0, 0.3)',
-                fontFamily: 'system-ui, -apple-system, sans-serif',
-                boxSizing: 'border-box'
-              }}
-            >
-              {/* Top Centered Header: INVOICE */}
-              <div style={{ textAlign: 'center', marginBottom: '14px' }}>
-                <span style={{
-                  fontSize: '1.25rem',
-                  fontWeight: 900,
-                  letterSpacing: '0.12em',
-                  color: '#0054a6',
-                  textTransform: 'uppercase'
+          {/* MINIMIZED WHITE INVOICE (VISIBLE & FIT FOR ALL MOBILE SCREENS) */}
+          <div
+            id="official-full-monthly-invoice"
+            ref={monthlyInvoiceRef}
+            style={{
+              backgroundColor: '#ffffff',
+              color: '#0f172a',
+              borderRadius: '10px',
+              border: '1px solid #cbd5e1',
+              padding: '14px 12px',
+              width: '100%',
+              maxWidth: '680px',
+              margin: '0 auto',
+              boxShadow: '0 2px 14px rgba(0, 0, 0, 0.15)',
+              fontFamily: 'system-ui, -apple-system, sans-serif',
+              boxSizing: 'border-box',
+              overflow: 'hidden'
+            }}
+          >
+            {/* Top Centered Header: INVOICE */}
+            <div style={{ textAlign: 'center', marginBottom: '8px' }}>
+              <span style={{
+                fontSize: '1.15rem',
+                fontWeight: 900,
+                letterSpacing: '0.12em',
+                color: '#0054a6',
+                textTransform: 'uppercase'
+              }}>
+                INVOICE
+              </span>
+            </div>
+
+            {/* Business Header & Invoice Meta Info */}
+            <div style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'flex-start',
+              flexWrap: 'wrap',
+              gap: '10px',
+              paddingBottom: '10px',
+              borderBottom: '2px solid #0054a6',
+              marginBottom: '10px'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: '180px', flex: 1 }}>
+                <div style={{
+                  width: '42px',
+                  height: '42px',
+                  borderRadius: '50%',
+                  background: '#ffffff',
+                  border: '1px solid #cbd5e1',
+                  padding: '2px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0
                 }}>
-                  INVOICE
-                </span>
+                  <img
+                    src={parlour.logo || '/nandini-logo.png'}
+                    alt="Nandini Logo"
+                    style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: '50%' }}
+                    onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                  />
+                </div>
+                <div>
+                  <h2 style={{
+                    fontSize: '1rem',
+                    fontWeight: 900,
+                    color: '#0054a6',
+                    margin: 0,
+                    textTransform: 'uppercase',
+                    letterSpacing: '-0.01em',
+                    lineHeight: 1.2
+                  }}>
+                    {parlour.businessName || 'SS AGENCY [NANDINI MILK PARLOUR]'}
+                  </h2>
+                  <div style={{ fontSize: '0.7rem', color: '#475569', marginTop: '2px', lineHeight: 1.3 }}>
+                    {parlour.address && `${parlour.address}, `}{parlour.state || 'Karnataka'} {parlour.pincode && `- ${parlour.pincode}`}
+                  </div>
+                  <div style={{ fontSize: '0.7rem', color: '#475569', marginTop: '1px' }}>
+                    Phone: <strong>{parlour.phone || '7022754524'}</strong>
+                  </div>
+                </div>
               </div>
 
-              {/* Business Header & Invoice Meta Info */}
-              <div style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'flex-start',
-                paddingBottom: '12px',
-                borderBottom: '2px solid #0054a6',
-                marginBottom: '14px'
-              }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                <div style={{ fontSize: '0.8rem', fontWeight: 800, color: '#0f172a' }}>
+                  Inv No: <span style={{ color: '#0054a6' }}>{invoiceNumberStr}</span>
+                </div>
+                <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '1px' }}>
+                  Date: <strong>{invoiceDateStr}</strong>
+                </div>
+                <div style={{ fontSize: '0.74rem', color: '#475569' }}>
+                  Month: <strong>{bill?.billingMonth || selectedMonth}</strong>
+                </div>
+                <div style={{ marginTop: '3px' }}>
+                  <span style={{
+                    display: 'inline-block',
+                    padding: '1px 6px',
+                    borderRadius: '4px',
+                    fontSize: '0.68rem',
+                    fontWeight: 800,
+                    background: isPaid ? '#dcfce7' : '#fee2e2',
+                    color: isPaid ? '#15803d' : '#b91c1c',
+                    border: `1px solid ${isPaid ? '#86efac' : '#fca5a5'}`
+                  }}>
+                    {isPaid ? 'PAID' : (bill?.status || 'PENDING')}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Bill To & Delivery Details (Clean, full-width responsive) */}
+            <div style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+              gap: '8px',
+              padding: '8px 10px',
+              background: '#f8fafc',
+              borderRadius: '6px',
+              border: '1px solid #e2e8f0',
+              marginBottom: '10px'
+            }}>
+              <div>
+                <div style={{ fontSize: '0.65rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  BILL TO:
+                </div>
+                <div style={{ fontSize: '0.88rem', fontWeight: 900, color: '#0f172a', marginTop: '1px' }}>
+                  {customer.name}
+                </div>
+                <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '1px' }}>
+                  Contact: {customer.phone || '9099497014'}
+                </div>
+                <div style={{ fontSize: '0.74rem', color: '#475569' }}>
+                  Address: {customer.flatNo ? `Flat ${customer.flatNo}, ` : ''}{customer.address || customer.route || 'seegehalli'}
+                </div>
+              </div>
+
+              <div>
+                <div style={{ fontSize: '0.65rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  DELIVERY DETAILS:
+                </div>
+                <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '1px' }}>
+                  Route: <strong>{customer.route || 'Route 2'}</strong>
+                </div>
+                <div style={{ fontSize: '0.74rem', color: '#475569' }}>
+                  Plan: <strong>{isPrepaid ? 'Prepaid (Advance)' : (isWeekly ? 'Weekly' : 'Postpaid')}</strong>
+                </div>
+                <div style={{ fontSize: '0.74rem', color: '#475569' }}>
+                  Schedule: <strong style={{ color: '#0054a6' }}>{summary.totalScheduledDays || summary.totalDeliveredDays || days.length || 30} Days (Daily)</strong>
+                </div>
+              </div>
+            </div>
+
+            {/* Item & Schedule Table (Streamlined 4 Columns: 100% Fit On Mobile) */}
+            <div style={{ width: '100%', marginBottom: '8px' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.76rem', tableLayout: 'fixed' }}>
+                <thead>
+                  <tr style={{ background: '#f1f5f9', borderTop: '1px solid #cbd5e1', borderBottom: '2px solid #cbd5e1' }}>
+                    <th style={{ padding: '6px 6px', textAlign: 'left', width: '48%' }}>ITEM & SCHEDULE</th>
+                    <th style={{ padding: '6px 4px', textAlign: 'center', width: '18%' }}>QTY</th>
+                    <th style={{ padding: '6px 4px', textAlign: 'right', width: '16%' }}>PRICE</th>
+                    <th style={{ padding: '6px 6px', textAlign: 'right', width: '18%' }}>AMOUNT</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {invoiceItems.map((item, idx) => (
+                    <tr key={idx} style={{ borderBottom: '1px solid #e2e8f0', background: idx % 2 === 0 ? '#ffffff' : '#fcfcfd' }}>
+                      <td style={{ padding: '6px 6px' }}>
+                        <div style={{ fontWeight: 800, color: '#0f172a', fontSize: '0.8rem', wordBreak: 'break-word' }}>
+                          {item.name}
+                        </div>
+                        <div style={{ marginTop: '2px', display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' }}>
+                          <span style={{ fontSize: '0.68rem', color: '#64748b', fontWeight: 600 }}>
+                            {item.variant}
+                          </span>
+                          <span style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '2px',
+                            background: '#eff6ff',
+                            border: '1px solid #bfdbfe',
+                            color: '#0054a6',
+                            fontSize: '0.65rem',
+                            fontWeight: 700,
+                            padding: '1px 4px',
+                            borderRadius: '3px'
+                          }}>
+                            📅 {item.daysActive}d ({item.frequency || 'Daily'})
+                          </span>
+                        </div>
+                      </td>
+                      <td style={{ padding: '6px 4px', textAlign: 'center', fontWeight: 800, color: '#0f172a', fontSize: '0.8rem' }}>
+                        {item.quantity} pkts
+                      </td>
+                      <td style={{ padding: '6px 4px', textAlign: 'right', color: '#475569', fontSize: '0.76rem' }}>
+                        ₹{Number(item.price || item.mrp || 0).toFixed(2)}
+                      </td>
+                      <td style={{ padding: '6px 6px', textAlign: 'right', fontWeight: 800, color: '#0f172a', fontSize: '0.8rem' }}>
+                        ₹{Number(item.amount || 0).toFixed(2)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Delivery Schedule Bar */}
+            <div style={{
+              marginTop: '-2px',
+              marginBottom: '10px',
+              padding: '5px 8px',
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: '4px',
+              fontSize: '0.72rem',
+              color: '#334155',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '4px'
+            }}>
+              <div>
+                🗓️ <strong>Schedule:</strong> {summary.totalScheduledDays || summary.totalDeliveredDays || days.length || 30} Days ({bill?.billingMonth || selectedMonth})
+              </div>
+              <div style={{ color: '#0054a6', fontWeight: 800 }}>
+                Total: {totalVolumeStr}
+              </div>
+            </div>
+
+            {/* Bill Summary Breakdown (100% Mobile Full-Width) */}
+            <div style={{ width: '100%', marginBottom: '12px' }}>
+              <div style={{ width: '100%', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '8px 12px', boxSizing: 'border-box' }}>
+                {(() => {
+                  const prodSubtotal = invoiceItems.reduce((acc, it) => acc + (Number(it.amount) || 0), 0);
+                  const delCharges = Math.max(0, parseFloat((monthBillValue - prodSubtotal).toFixed(2)));
+                  return (
+                    <>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', marginBottom: '3px' }}>
+                        <span style={{ color: '#64748b' }}>
+                          {isPrepaid ? 'Sub Total (Scheduled):' : 'Sub Total (Delivered):'}
+                        </span>
+                        <span style={{ fontWeight: 600 }}>₹{prodSubtotal.toFixed(2)}</span>
+                      </div>
+                      {delCharges > 0 && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', marginBottom: '3px', color: '#0369a1' }}>
+                          <span>Delivery Charges:</span>
+                          <span style={{ fontWeight: 600 }}>+ ₹{delCharges.toFixed(2)}</span>
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+
+                {isPrepaid && (
+                  <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '4px', padding: '4px 6px', margin: '4px 0' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: '#0369a1', fontWeight: 700 }}>
+                      <span>Advance Deposited:</span>
+                      <span>₹{Number(customer.advanceBalance || 0).toFixed(2)}</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.72rem', color: '#dc2626', fontWeight: 700, marginTop: '1px' }}>
+                      <span>Advance Settled:</span>
+                      <span>- ₹{advanceSettledValue.toFixed(2)}</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: '#15803d', fontWeight: 800, borderTop: '1px dashed #86efac', paddingTop: '1px', marginTop: '1px' }}>
+                      <span>Remaining Advance:</span>
+                      <span>₹{Math.max(0, Number(customer.advanceBalance || 0) - advanceSettledValue).toFixed(2)}</span>
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.74rem', marginBottom: '2px' }}>
+                  <span style={{ color: '#64748b' }}>Round Off:</span>
+                  <span style={{ fontWeight: 600 }}>₹0.00</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', fontWeight: 800, borderTop: '1px solid #cbd5e1', paddingTop: '3px', marginBottom: '2px', color: '#0f172a' }}>
+                  <span>Total Bill:</span>
+                  <span>₹{monthBillValue.toFixed(2)}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', color: '#16a34a', marginBottom: '2px' }}>
+                  <span>Received / Adjusted:</span>
+                  <span style={{ fontWeight: 700 }}>₹{Number(bill?.paidAmount || 0).toFixed(2)}</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', fontWeight: 900, borderTop: '1px solid #e2e8f0', paddingTop: '3px', marginTop: '2px', color: netPayableValue > 0 ? '#dc2626' : '#15803d' }}>
+                  <span>Net Due (Payable):</span>
+                  <span>₹{netPayableValue.toFixed(2)}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Payment Details & Authorized Signatory Section (Responsive) */}
+            <div style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+              gap: '10px',
+              padding: '10px',
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: '6px',
+              marginBottom: '10px',
+              alignItems: 'center'
+            }}>
+              {/* Left: Payment Info */}
+              <div>
+                <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  PAYMENT DETAILS
+                </div>
+                <div style={{ fontSize: '0.76rem', marginTop: '2px', color: '#0f172a' }}>
+                  Gpay / PhonePe / Paytm: <strong style={{ color: '#0054a6' }}>{parlour.upiPhone || parlour.phone || '7022754524'}</strong>
+                </div>
+                {parlour.upiId && (
+                  <div style={{ fontSize: '0.76rem', marginTop: '1px' }}>
+                    UPI ID: <strong style={{ color: '#0054a6' }}>{parlour.upiId}</strong>
+                  </div>
+                )}
+                <div style={{ marginTop: '5px', display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <div style={{
-                    width: '52px',
-                    height: '52px',
-                    borderRadius: '50%',
-                    background: '#ffffff',
+                    width: '60px',
+                    height: '60px',
+                    background: 'white',
                     border: '1px solid #cbd5e1',
+                    borderRadius: '4px',
                     padding: '2px',
                     display: 'flex',
                     alignItems: 'center',
@@ -1356,320 +1613,44 @@ export default function CustomerStatementView() {
                     flexShrink: 0
                   }}>
                     <img
-                      src={parlour.logo || '/nandini-logo.png'}
-                      alt="Nandini Logo"
-                      style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: '50%' }}
+                      src={parlour.upiQr && !parlour.upiQr.startsWith('/uploads') ? parlour.upiQr : `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(upiLink || `upi://pay?pa=${parlour.upiId || '7022754524-2@ybl'}&pn=Mahesha&am=${netPayableValue}&cu=INR`)}`}
+                      alt="UPI QR Code"
+                      style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                    />
+                  </div>
+                  <div style={{ fontSize: '0.7rem', color: '#475569' }}>
+                    <strong style={{ display: 'block', color: '#0f172a' }}>Scan QR to Pay</strong>
+                    <span>PhonePe • GPay • Paytm</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Right: Authorized Signature */}
+              <div style={{ textAlign: 'left', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'center' }}>
+                {parlour.signature ? (
+                  <div style={{ height: '36px', marginBottom: '2px', display: 'flex', alignItems: 'flex-end' }}>
+                    <img
+                      src={parlour.signature}
+                      alt="Signature"
+                      style={{ maxHeight: '36px', maxWidth: '120px', objectFit: 'contain' }}
                       onError={(e) => { e.currentTarget.style.display = 'none'; }}
                     />
                   </div>
-                  <div>
-                    <h2 style={{
-                      fontSize: '1.18rem',
-                      fontWeight: 900,
-                      color: '#0054a6',
-                      margin: 0,
-                      textTransform: 'uppercase',
-                      letterSpacing: '-0.01em'
-                    }}>
-                      {parlour.businessName || 'SS AGENCY [NANDINI MILK PARLOUR]'}
-                    </h2>
-                    <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '3px', lineHeight: 1.35, maxWidth: '440px' }}>
-                      {parlour.address && `${parlour.address}, `}{parlour.state || 'Karnataka'} {parlour.pincode && `- ${parlour.pincode}`}
-                    </div>
-                    <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '2px' }}>
-                      Phone: {parlour.phone || '7022754524'} | Email: {parlour.email || 'nandini.seegehalli@gmail.com'}
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ textAlign: 'right' }}>
-                  <div style={{ fontSize: '0.85rem', fontWeight: 800, color: '#0f172a' }}>
-                    Invoice No: <span style={{ color: '#0054a6' }}>{invoiceNumberStr}</span>
-                  </div>
-                  <div style={{ fontSize: '0.78rem', color: '#475569', marginTop: '2px' }}>
-                    Date: <strong>{invoiceDateStr}</strong>
-                  </div>
-                  <div style={{ fontSize: '0.78rem', color: '#475569' }}>
-                    Time: <strong>{invoiceTimeStr}</strong>
-                  </div>
-                  <div style={{ fontSize: '0.78rem', color: '#475569' }}>
-                    Month: <strong>{bill?.billingMonth || selectedMonth}</strong>
-                  </div>
-                  <div style={{ marginTop: '4px' }}>
-                    <span style={{
-                      display: 'inline-block',
-                      padding: '2px 8px',
-                      borderRadius: '4px',
-                      fontSize: '0.7rem',
-                      fontWeight: 800,
-                      background: isPaid ? '#dcfce7' : '#fee2e2',
-                      color: isPaid ? '#15803d' : '#b91c1c',
-                      border: `1px solid ${isPaid ? '#86efac' : '#fca5a5'}`
-                    }}>
-                      {isPaid ? 'PAID' : (bill?.status || 'PENDING')}
-                    </span>
-                  </div>
+                ) : (
+                  <div style={{ height: '20px' }}></div>
+                )}
+                <div style={{ borderTop: '1px solid #94a3b8', paddingTop: '2px', minWidth: '140px', textAlign: 'left' }}>
+                  <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#0f172a' }}>Authorized Signatory</div>
+                  <div style={{ fontSize: '0.66rem', color: '#64748b' }}>{parlour.businessName || 'SS Agency [Nandini Milk Parlour]'}</div>
                 </div>
               </div>
+            </div>
 
-              {/* Bill To & Delivery Details (2 columns matching screenshot) */}
-              <div style={{
-                display: 'grid',
-                gridTemplateColumns: '1fr 1fr',
-                gap: '16px',
-                padding: '10px 14px',
-                background: '#f8fafc',
-                borderRadius: '6px',
-                border: '1px solid #e2e8f0',
-                marginBottom: '14px'
-              }}>
-                <div>
-                  <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                    BILL TO:
-                  </div>
-                  <div style={{ fontSize: '0.94rem', fontWeight: 900, color: '#0f172a', marginTop: '2px' }}>
-                    {customer.name}
-                  </div>
-                  <div style={{ fontSize: '0.76rem', color: '#475569', marginTop: '2px' }}>
-                    Contact: {customer.phone || '9099497014'}
-                  </div>
-                  <div style={{ fontSize: '0.76rem', color: '#475569' }}>
-                    Address: {customer.flatNo ? `Flat ${customer.flatNo}, ` : ''}{customer.address || customer.route || 'seegehalli'}
-                  </div>
-                </div>
-
-                <div style={{ textAlign: 'right' }}>
-                  <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                    DELIVERY DETAILS:
-                  </div>
-                  <div style={{ fontSize: '0.76rem', color: '#475569', marginTop: '2px' }}>
-                    Route: <strong>{customer.route || 'Route 2'}</strong>
-                  </div>
-                  <div style={{ fontSize: '0.76rem', color: '#475569' }}>
-                    Category: <strong>{customer.category === 'BULK_HOTEL' ? 'Bulk / Commercial' : 'Household'}</strong>
-                  </div>
-                  <div style={{ fontSize: '0.76rem', color: '#475569' }}>
-                    Plan: <strong>{isPrepaid ? 'Prepaid (Advance)' : (isWeekly ? 'Weekly' : 'Postpaid')}</strong>
-                  </div>
-                  <div style={{ fontSize: '0.76rem', color: '#475569' }}>
-                    Schedule: <strong style={{ color: '#0054a6' }}>{summary.totalScheduledDays || summary.totalDeliveredDays || days.length || 30} Scheduled Days (Daily)</strong>
-                  </div>
-                </div>
-              </div>
-
-              {/* Item & Schedule Table */}
-              <div style={{ marginBottom: '8px' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
-                  <thead>
-                    <tr style={{ background: '#f1f5f9', borderTop: '1px solid #cbd5e1', borderBottom: '2px solid #cbd5e1' }}>
-                      <th style={{ padding: '6px 8px', textAlign: 'center', width: '36px' }}>#</th>
-                      <th style={{ padding: '6px 8px', textAlign: 'left' }}>ITEM & SCHEDULE</th>
-                      <th style={{ padding: '6px 8px', textAlign: 'center', width: '70px' }}>QUANTITY</th>
-                      <th style={{ padding: '6px 8px', textAlign: 'center', width: '65px' }}>UNIT</th>
-                      <th style={{ padding: '6px 8px', textAlign: 'right', width: '75px' }}>MRP (₹)</th>
-                      <th style={{ padding: '6px 8px', textAlign: 'right', width: '80px' }}>PRICE (₹)</th>
-                      <th style={{ padding: '6px 8px', textAlign: 'right', width: '90px' }}>AMOUNT (₹)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {invoiceItems.map((item, idx) => (
-                      <tr key={idx} style={{ borderBottom: '1px solid #e2e8f0', background: idx % 2 === 0 ? '#ffffff' : '#fcfcfd' }}>
-                        <td style={{ padding: '6px 8px', textAlign: 'center', color: '#64748b' }}>{idx + 1}</td>
-                        <td style={{ padding: '6px 8px' }}>
-                          <div style={{ fontWeight: 700, color: '#0f172a' }}>{item.name}</div>
-                          <div style={{ marginTop: '2px' }}>
-                            <span style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              background: '#eff6ff',
-                              border: '1px solid #bfdbfe',
-                              color: '#0054a6',
-                              fontSize: '0.72rem',
-                              fontWeight: 700,
-                              padding: '1px 6px',
-                              borderRadius: '4px'
-                            }}>
-                              📅 {item.daysActive} Scheduled Days ({item.quantityPerDay} {item.variant}/day) • {item.frequency}
-                            </span>
-                          </div>
-                        </td>
-                        <td style={{ padding: '6px 8px', textAlign: 'center', fontWeight: 800, color: '#0f172a' }}>{item.quantity}</td>
-                        <td style={{ padding: '6px 8px', textAlign: 'center', color: '#64748b' }}>{item.variant}</td>
-                        <td style={{ padding: '6px 8px', textAlign: 'right', color: '#475569' }}>{Number(item.mrp || 0).toFixed(2)}</td>
-                        <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: 600, color: '#0f172a' }}>{Number(item.price || 0).toFixed(2)}</td>
-                        <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: 800, color: '#0f172a' }}>{Number(item.amount || 0).toFixed(2)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Delivery Schedule Bar */}
-              <div style={{
-                marginTop: '-2px',
-                marginBottom: '14px',
-                padding: '6px 10px',
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                borderRadius: '4px',
-                fontSize: '0.74rem',
-                color: '#334155',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: '6px'
-              }}>
-                <div>
-                  🗓️ <strong>Delivery Schedule:</strong> {summary.totalScheduledDays || summary.totalDeliveredDays || days.length || 30} Scheduled Days for <strong>{bill?.billingMonth || selectedMonth}</strong> • Days: {invoiceItems[0]?.frequency || 'Daily'}
-                </div>
-                <div style={{ color: '#0054a6', fontWeight: 800 }}>
-                  Total: {totalVolumeStr}
-                </div>
-              </div>
-
-              {/* Bill Summary Breakdown (Right) */}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '14px' }}>
-                <div style={{ width: '310px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '10px 14px' }}>
-                  {(() => {
-                    const prodSubtotal = invoiceItems.reduce((acc, it) => acc + (Number(it.amount) || 0), 0);
-                    const delCharges = Math.max(0, parseFloat((monthBillValue - prodSubtotal).toFixed(2)));
-                    return (
-                      <>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', marginBottom: '3px' }}>
-                          <span style={{ color: '#64748b' }}>
-                            {isPrepaid ? 'Sub Total (Scheduled Days):' : 'Sub Total (Delivered Milk):'}
-                          </span>
-                          <span style={{ fontWeight: 600 }}>₹{prodSubtotal.toFixed(2)}</span>
-                        </div>
-                        {delCharges > 0 && (
-                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', marginBottom: '3px', color: '#0369a1' }}>
-                            <span>Delivery Charges:</span>
-                            <span style={{ fontWeight: 600 }}>+ ₹{delCharges.toFixed(2)}</span>
-                          </div>
-                        )}
-                      </>
-                    );
-                  })()}
-
-                  {isPrepaid && (
-                    <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '4px', padding: '4px 8px', margin: '4px 0' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: '#0369a1', fontWeight: 700 }}>
-                        <span>Advance Deposited / Paid:</span>
-                        <span>₹{Number(customer.advanceBalance || 0).toFixed(2)}</span>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: '#dc2626', fontWeight: 700, marginTop: '2px' }}>
-                        <span>Advance Settled / Deducted:</span>
-                        <span>- ₹{advanceSettledValue.toFixed(2)}</span>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: '#15803d', fontWeight: 800, borderTop: '1px dashed #86efac', paddingTop: '2px', marginTop: '2px' }}>
-                        <span>Remaining Advance Balance:</span>
-                        <span>₹{Math.max(0, Number(customer.advanceBalance || 0) - advanceSettledValue).toFixed(2)}</span>
-                      </div>
-                    </div>
-                  )}
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', marginBottom: '3px' }}>
-                    <span style={{ color: '#64748b' }}>Round Off:</span>
-                    <span style={{ fontWeight: 600 }}>₹0.00</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.84rem', fontWeight: 800, borderTop: '1px solid #cbd5e1', paddingTop: '4px', marginBottom: '3px', color: '#0f172a' }}>
-                    <span>Total Bill:</span>
-                    <span>₹{monthBillValue.toFixed(2)}</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: '#16a34a', marginBottom: '3px' }}>
-                    <span>Received / Adjusted:</span>
-                    <span style={{ fontWeight: 700 }}>₹{Number(bill?.paidAmount || 0).toFixed(2)}</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: netPayableValue > 0 ? '#dc2626' : '#16a34a', marginBottom: '3px' }}>
-                    <span>Net Due (Payable):</span>
-                    <span style={{ fontWeight: 700 }}>₹{netPayableValue.toFixed(2)}</span>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', fontWeight: 800, borderTop: '1px solid #e2e8f0', paddingTop: '4px', marginTop: '3px', color: netPayableValue > 0 ? '#dc2626' : '#15803d' }}>
-                    <span>Pending Due:</span>
-                    <span>₹{netPayableValue.toFixed(2)}</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Payment Details & Authorized Signatory Section */}
-              <div style={{
-                display: 'grid',
-                gridTemplateColumns: '1fr 1fr',
-                gap: '16px',
-                padding: '12px',
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
-                borderRadius: '6px',
-                marginBottom: '12px',
-                alignItems: 'center'
-              }}>
-                {/* Left: Payment Info */}
-                <div>
-                  <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    PAYMENT DETAILS
-                  </div>
-                  <div style={{ fontSize: '0.78rem', marginTop: '3px', color: '#0f172a' }}>
-                    Gpay / PhonePe / Paytm: <strong style={{ color: '#0054a6' }}>{parlour.upiPhone || parlour.phone || '7022754524'}</strong>
-                  </div>
-                  {parlour.upiId && (
-                    <div style={{ fontSize: '0.78rem', marginTop: '2px' }}>
-                      UPI ID: <strong style={{ color: '#0054a6' }}>{parlour.upiId}</strong>
-                    </div>
-                  )}
-                  <div style={{ marginTop: '6px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <div style={{
-                      width: '68px',
-                      height: '68px',
-                      background: 'white',
-                      border: '1px solid #cbd5e1',
-                      borderRadius: '4px',
-                      padding: '2px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center'
-                    }}>
-                      <img
-                        src={parlour.upiQr && !parlour.upiQr.startsWith('/uploads') ? parlour.upiQr : `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(upiLink || `upi://pay?pa=${parlour.upiId || '7022754524-2@ybl'}&pn=Mahesha&am=${netPayableValue}&cu=INR`)}`}
-                        alt="UPI QR Code"
-                        style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                      />
-                    </div>
-                    <div style={{ fontSize: '0.72rem', color: '#475569' }}>
-                      <strong style={{ display: 'block', color: '#0f172a' }}>Scan QR to Pay</strong>
-                      <span>PhonePe • GPay • Paytm</span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right: Authorized Signature */}
-                <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', justifyContent: 'center' }}>
-                  {parlour.signature ? (
-                    <div style={{ height: '44px', marginBottom: '2px', display: 'flex', alignItems: 'flex-end', justifyContent: 'flex-end' }}>
-                      <img
-                        src={parlour.signature}
-                        alt="Signature"
-                        style={{ maxHeight: '44px', maxWidth: '140px', objectFit: 'contain' }}
-                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                      />
-                    </div>
-                  ) : (
-                    <div style={{ height: '24px' }}></div>
-                  )}
-                  <div style={{ borderTop: '1px solid #94a3b8', paddingTop: '3px', minWidth: '150px', textAlign: 'center' }}>
-                    <div style={{ fontSize: '0.75rem', fontWeight: 800, color: '#0f172a' }}>Authorized Signatory</div>
-                    <div style={{ fontSize: '0.68rem', color: '#64748b' }}>{parlour.businessName || 'SS Agency [Nandini Milk Parlour]'}</div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Bottom Customer-Friendly Quote */}
-              <div style={{ textAlign: 'center', borderTop: '1px solid #e2e8f0', paddingTop: '8px' }}>
-                <p style={{ margin: 0, fontSize: '0.74rem', color: '#64748b', fontStyle: 'italic' }}>
-                  "Thank you for choosing Nandini Milk Parlour — Freshness delivered with care."
-                </p>
-              </div>
+            {/* Bottom Customer-Friendly Quote */}
+            <div style={{ textAlign: 'center', borderTop: '1px solid #e2e8f0', paddingTop: '6px' }}>
+              <p style={{ margin: 0, fontSize: '0.72rem', color: '#64748b', fontStyle: 'italic' }}>
+                "Thank you for choosing Nandini Milk Parlour — Freshness delivered with care."
+              </p>
             </div>
           </div>
         </section>
@@ -2109,6 +2090,11 @@ export default function CustomerStatementView() {
         id="clean-printable-invoice"
         className="printable-clean-invoice"
         style={{
+          position: 'absolute',
+          left: '-9999px',
+          top: '-9999px',
+          opacity: 0,
+          pointerEvents: 'none',
           width: '800px',
           minWidth: '800px',
           maxWidth: '800px',

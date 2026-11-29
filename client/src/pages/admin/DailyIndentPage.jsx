@@ -2,28 +2,24 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { api } from '../../api/client';
 import { getLocalDateString, formatDisplayDate } from '../../utils/dateUtils';
 import {
-  TrendingUp,
-  Calendar,
+  Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
   Plus,
-  Trash2,
+  Minus,
   Save,
   CheckCircle2,
   Package,
-  RefreshCw,
   Search,
-  SlidersHorizontal,
-  Sparkles,
-  ShoppingCart,
+  ArrowLeft,
+  Edit3,
+  TrendingUp,
   Boxes,
+  ChevronRight as ChevronRightIcon,
   DollarSign,
-  Download,
-  Printer,
-  ArrowRight
+  X
 } from 'lucide-react';
 
-// Currency formatter
 const formatINR = (val) => {
   const num = Number(val || 0);
   return `₹${num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -31,36 +27,51 @@ const formatINR = (val) => {
 
 const formatUnits = (val) => {
   const num = Number(val || 0);
-  return num.toLocaleString('en-IN');
+  return num % 1 === 0 ? num.toString() : num.toFixed(1);
 };
 
+const MONTH_NAMES_SHORT = [
+  'JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN',
+  'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'
+];
+
+const WEEKDAY_NAMES = [
+  'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'
+];
+
 export default function DailyIndentPage() {
-  const [currentDate, setCurrentDate] = useState(getLocalDateString());
-  // Tabs: 'ENTRY' (Indent Entry) | 'PROFIT' (Shop Profit & Margins) | 'CLOSING' (Stock Reconciliation)
-  const [activeTab, setActiveTab] = useState('ENTRY');
+  const todayStr = getLocalDateString();
+  const [selectedDate, setSelectedDate] = useState(todayStr);
+  const [activeMonthStr, setActiveMonthStr] = useState(todayStr.substring(0, 7)); // 'YYYY-MM'
 
-  // Indent metadata
-  const [invoiceNo, setInvoiceNo] = useState('');
-  const [status, setStatus] = useState('OPEN');
-  const [notes, setNotes] = useState('');
-  const [items, setItems] = useState([]);
-  const [indentExists, setIndentExists] = useState(false);
-  const [lastUpdatedTime, setLastUpdatedTime] = useState('09:30 AM');
+  // View Navigation: 'CALENDAR' | 'DETAILS' | 'EDIT'
+  const [viewMode, setViewMode] = useState('CALENDAR');
 
-  // Search & Filter
+  // Currently selected route & shift
+  const [selectedRoute, setSelectedRoute] = useState(null); // { id, name, incharge_name }
+  const [selectedShift, setSelectedShift] = useState('AM'); // 'AM' | 'PM'
+
+  // Data states
+  const [calendarData, setCalendarData] = useState(null);
+  const [dailySummary, setDailySummary] = useState(null);
+  const [activeRoutes, setActiveRoutes] = useState([]);
+  const [currentIndent, setCurrentIndent] = useState(null);
+  const [indentItems, setIndentItems] = useState([]);
+
+  // Search & Filter states across views
+  const [routeSearchQuery, setRouteSearchQuery] = useState('');
+  const [detailsSearchQuery, setDetailsSearchQuery] = useState('');
+  const [detailsCategoryFilter, setDetailsCategoryFilter] = useState('ALL');
+  const [profitViewTab, setProfitViewTab] = useState('DAY'); // 'DAY' | 'MONTH'
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [invoiceNo, setInvoiceNo] = useState('');
+  const [supplierName, setSupplierName] = useState('KMF / Nandini Mother Dairy');
+  const [notes, setNotes] = useState('');
 
-  // Add Product to Indent state
-  const [showAddProductModal, setShowAddProductModal] = useState(false);
-  const [addProductSearch, setAddProductSearch] = useState('');
-
-  // Catalogs & Summaries
-  const [catalogProducts, setCatalogProducts] = useState([]);
-  const [summary, setSummary] = useState(null);
+  // Loading & notification
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [pushing, setPushing] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
 
   const showToast = (msg) => {
@@ -68,138 +79,124 @@ export default function DailyIndentPage() {
     setTimeout(() => setToastMsg(''), 4000);
   };
 
-  // Helper date stepper
-  const changeDateBy = (days) => {
-    const d = new Date(currentDate + 'T12:00:00Z');
-    d.setUTCDate(d.getUTCDate() + days);
-    setCurrentDate(d.toISOString().split('T')[0]);
+  // Month navigation: < NOV 2026 >
+  const changeMonth = (delta) => {
+    const [year, month] = activeMonthStr.split('-').map(Number);
+    const d = new Date(Date.UTC(year, month - 1 + delta, 1));
+    const nextY = d.getUTCFullYear();
+    const nextM = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const newMonthStr = `${nextY}-${nextM}`;
+    setActiveMonthStr(newMonthStr);
+
+    if (!selectedDate.startsWith(newMonthStr)) {
+      setSelectedDate(`${newMonthStr}-01`);
+    }
   };
 
-  // Load catalog products for reference
-  useEffect(() => {
-    const loadCatalog = async () => {
-      try {
-        const prods = await api.get('/products');
-        if (Array.isArray(prods)) {
-          setCatalogProducts(prods);
-        }
-      } catch (err) {
-        // Fallback silently
-      }
-    };
-    loadCatalog();
-  }, []);
+  const handleGoToToday = () => {
+    setActiveMonthStr(todayStr.substring(0, 7));
+    setSelectedDate(todayStr);
+  };
 
-  // Fetch Indent and Profit Summary for currentDate
-  const fetchData = async (targetDate = currentDate) => {
+  // Fetch Calendar and Daily Summary
+  const fetchCalendar = async (month = activeMonthStr) => {
     try {
-      setLoading(true);
-      const [indentRes, summaryRes] = await Promise.all([
-        api.get(`/indents?date=${targetDate}`).catch(() => null),
-        api.get(`/indents/summary?date=${targetDate}`).catch(() => null)
-      ]);
-
-      if (summaryRes) {
-        setSummary(summaryRes);
-      }
-
-      if (indentRes) {
-        setIndentExists(indentRes.exists || false);
-        const ind = indentRes.indent || {};
-        setInvoiceNo(ind.invoice_no || '');
-        setStatus(ind.status || 'OPEN');
-        setNotes(ind.notes || '');
-
-        if (ind.updated_at) {
-          const dt = new Date(ind.updated_at);
-          setLastUpdatedTime(
-            dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
-          );
-        } else {
-          setLastUpdatedTime('09:30 AM');
+      const res = await api.get(`/indents/calendar?month=${month}`);
+      if (res) {
+        setCalendarData(res);
+        if (res.activeRoutes && res.activeRoutes.length > 0) {
+          setActiveRoutes(res.activeRoutes);
+          if (!selectedRoute) {
+            setSelectedRoute(res.activeRoutes[0]);
+          }
         }
+      }
+    } catch (err) {
+      console.error('Error fetching calendar:', err);
+    }
+  };
 
-        const rawItems = indentRes.items || [];
-        if (rawItems.length > 0) {
-          setItems(
-            rawItems.map((it) => ({
+  const fetchDailySummary = async (date = selectedDate) => {
+    try {
+      const res = await api.get(`/indents/daily-summary?date=${date}`);
+      if (res) {
+        setDailySummary(res);
+      }
+    } catch (err) {
+      console.error('Error fetching daily summary:', err);
+    }
+  };
+
+  useEffect(() => {
+    setLoading(true);
+    Promise.all([fetchCalendar(activeMonthStr), fetchDailySummary(selectedDate)]).finally(() => {
+      setLoading(false);
+    });
+  }, [activeMonthStr, selectedDate]);
+
+  // Open Route & Shift Details
+  const handleOpenRouteIndent = async (route, shift, mode = 'DETAILS') => {
+    setSelectedRoute(route);
+    setSelectedShift(shift);
+    setLoading(true);
+
+    try {
+      const res = await api.get(`/indents?date=${selectedDate}&route_id=${route.id}&shift=${shift}`);
+      if (res) {
+        setCurrentIndent(res.indent || {});
+        setInvoiceNo(res.indent?.invoice_no || '');
+        setSupplierName(res.indent?.supplier_name || 'KMF / Nandini Mother Dairy');
+        setNotes(res.indent?.notes || '');
+
+        const rawItems = res.items || [];
+        setIndentItems(
+          rawItems.map((it, idx) => {
+            const p = Number(it.purchase_price || 0);
+            const s = Number(it.selling_price || 0);
+            return {
+              _uid: it.id ? `db_${it.id}` : `prod_${it.product_id || it.item_code || 'item'}_${idx}`,
+              id: it.id || null,
               product_id: it.product_id || null,
-              product_name: it.product_name || '',
+              product_name: it.product_name || 'Milk Product',
               item_code: it.item_code || '',
               category: it.category || 'Milk',
               unit_label: it.unit_label || '500 ml',
-              opening_stock: Number(it.opening_stock ?? 0),
-              inward_qty: Number(it.inward_qty ?? 0),
-              purchase_price: Number(it.purchase_price ?? 0),
-              selling_price: Number(it.selling_price ?? 0),
-              closing_stock: Number(it.closing_stock ?? 0),
-              damaged_qty: Number(it.damaged_qty ?? 0),
-              missing_qty: Number(it.missing_qty ?? 0),
+              opening_stock: Number(it.opening_stock || 0),
+              inward_qty: Number(it.inward_qty || 0),
+              purchase_price: p,
+              selling_price: s,
+              margin_per_unit: Number((s - p).toFixed(2)),
+              closing_stock: Number(it.closing_stock || 0),
+              damaged_qty: Number(it.damaged_qty || 0),
+              missing_qty: Number(it.missing_qty || 0),
               notes: it.notes || ''
-            }))
-          );
-        } else {
-          handleLoadTemplate(false);
-        }
-      } else {
-        handleLoadTemplate(false);
+            };
+          })
+        );
       }
+      setViewMode(mode);
     } catch (err) {
-      console.error('Fetch indent error:', err);
-      showToast(err.message || 'Error loading indent data');
+      showToast(err.message || 'Failed to load route indent details');
     } finally {
       setLoading(false);
     }
   };
 
-  useEffect(() => {
-    fetchData(currentDate);
-  }, [currentDate]);
-
-  // Load Nandini KMF Template
-  const handleLoadTemplate = async (showNotification = true) => {
-    try {
-      const template = await api.get('/indents/template');
-      if (Array.isArray(template) && template.length > 0) {
-        setItems(
-          template.map((t) => ({
-            ...t,
-            opening_stock: 0,
-            inward_qty: Number(t.inward_qty || 0),
-            closing_stock: 0,
-            damaged_qty: 0,
-            missing_qty: 0,
-            notes: ''
-          }))
-        );
-        if (showNotification) {
-          showToast('Standard Nandini KMF product template loaded!');
-        }
-      }
-    } catch (err) {
-      if (showNotification) showToast('Failed to load template');
-    }
-  };
-
-  // Quantity modification handlers by item object (immune to filtering index mismatches)
+  // Quantity modification handlers for Edit mode — strictly match by unique row _uid
   const handleUpdateItemQty = (targetItem, val) => {
-    setItems((prev) => {
+    setIndentItems((prev) => {
       const numVal = Math.max(0, isNaN(val) ? 0 : Number(val));
       return prev.map((item) => {
-        const isMatch = (targetItem.product_id && item.product_id === targetItem.product_id) ||
-                        (targetItem.item_code && item.item_code === targetItem.item_code) ||
-                        (item.product_name === targetItem.product_name && item.unit_label === targetItem.unit_label);
+        const isMatch = item._uid ? item._uid === targetItem._uid : item === targetItem;
         return isMatch ? { ...item, inward_qty: numVal } : item;
       });
     });
   };
 
   const handleAdjustItemQty = (targetItem, delta) => {
-    setItems((prev) => {
+    setIndentItems((prev) => {
       return prev.map((item) => {
-        const isMatch = (targetItem.product_id && item.product_id === targetItem.product_id) ||
-                        (targetItem.item_code && item.item_code === targetItem.item_code) ||
-                        (item.product_name === targetItem.product_name && item.unit_label === targetItem.unit_label);
+        const isMatch = item._uid ? item._uid === targetItem._uid : item === targetItem;
         if (isMatch) {
           const cur = Number(item.inward_qty || 0);
           const nextVal = Math.max(0, cur + delta);
@@ -210,72 +207,79 @@ export default function DailyIndentPage() {
     });
   };
 
-  const handleUpdateStockField = (targetItem, field, val) => {
-    setItems((prev) => {
-      const numVal = Math.max(0, isNaN(val) ? 0 : Number(val));
-      return prev.map((item) => {
-        const isMatch = (targetItem.product_id && item.product_id === targetItem.product_id) ||
-                        (targetItem.item_code && item.item_code === targetItem.item_code) ||
-                        (item.product_name === targetItem.product_name && item.unit_label === targetItem.unit_label);
-        return isMatch ? { ...item, [field]: numVal } : item;
-      });
+  // Calculated Real-Time Totals for current indent
+  const currentIndentTotals = useMemo(() => {
+    return indentItems.reduce(
+      (acc, it) => {
+        const qty = Number(it.inward_qty || 0);
+        const pPrice = Number(it.purchase_price || 0);
+        const sPrice = Number(it.selling_price || 0);
+        const margin = sPrice - pPrice;
+
+        const cost = qty * pPrice;
+        const revenue = qty * sPrice;
+        const profit = qty * margin;
+
+        acc.totalPackets += qty;
+        acc.totalCost += cost;
+        acc.expectedSelling += revenue;
+        acc.expectedProfit += profit;
+        if (qty > 0) acc.activeItemsCount += 1;
+        return acc;
+      },
+      { totalPackets: 0, totalCost: 0, expectedSelling: 0, expectedProfit: 0, activeItemsCount: 0 }
+    );
+  }, [indentItems]);
+
+  // Categories extracted from items
+  const availableCategories = useMemo(() => {
+    const set = new Set();
+    indentItems.forEach((it) => {
+      if (it.category) set.add(it.category);
     });
-  };
+    return ['ALL', ...Array.from(set)];
+  }, [indentItems]);
 
-  const handleRemoveItem = (targetItem) => {
-    setItems((prev) => prev.filter((item) => {
-      const isMatch = (targetItem.product_id && item.product_id === targetItem.product_id) ||
-                      (targetItem.item_code && item.item_code === targetItem.item_code) ||
-                      (item.product_name === targetItem.product_name && item.unit_label === targetItem.unit_label);
-      return !isMatch;
-    }));
-    showToast('Product removed from today\'s indent');
-  };
+  // Filtered items for Edit mode
+  const filteredItems = useMemo(() => {
+    return indentItems.filter((it) => {
+      const matchCat = categoryFilter === 'ALL' || (it.category || '').toUpperCase() === categoryFilter.toUpperCase();
+      const q = searchQuery.toLowerCase().trim();
+      const matchSearch =
+        !q ||
+        (it.product_name || '').toLowerCase().includes(q) ||
+        (it.item_code || '').toLowerCase().includes(q) ||
+        (it.unit_label || '').toLowerCase().includes(q);
+      return matchCat && matchSearch;
+    });
+  }, [indentItems, categoryFilter, searchQuery]);
 
-  const handleAddProductToIndent = (prod) => {
-    const newItem = {
-      product_id: prod.id,
-      product_name: (prod.name || 'PRODUCT').toUpperCase(),
-      item_code: prod.variant_label ? `[${prod.variant_label}]` : '',
-      category: prod.category || 'Dairy',
-      unit_label: prod.variant_label || 'Pkt',
-      opening_stock: 0,
-      inward_qty: 0,
-      purchase_price: Number(prod.purchase_price || 0),
-      selling_price: Number(prod.selling_price || 0),
-      closing_stock: 0,
-      damaged_qty: 0,
-      missing_qty: 0,
-      notes: ''
-    };
-    setItems((prev) => [...prev, newItem]);
-    showToast(`Added ${prod.name} to indent`);
-    setShowAddProductModal(false);
-    setAddProductSearch('');
-  };
+  // Save Indent Handler
+  const handleSaveIndent = async () => {
+    if (!selectedRoute) {
+      showToast('Please select a route');
+      return;
+    }
 
-  // Save Indent
-  const handleSaveIndent = async (statusOverride = null) => {
     try {
       setSaving(true);
-      const finalStatus = statusOverride || status;
       await api.post('/indents', {
-        indent_date: currentDate,
+        indent_date: selectedDate,
+        route_id: selectedRoute.id,
+        route_name: selectedRoute.name,
+        shift: selectedShift,
         invoice_no: invoiceNo,
-        supplier_name: 'KMF / Nandini Mother Dairy',
+        supplier_name: supplierName,
         crate_deposit_amount: 0,
         other_charges: 0,
-        status: finalStatus,
+        status: 'OPEN',
         notes,
-        items
+        items: indentItems
       });
-      setStatus(finalStatus);
-      showToast(
-        finalStatus === 'CLOSED'
-          ? 'Day closed and indent reconciled successfully!'
-          : 'Indent submitted and saved successfully!'
-      );
-      fetchData(currentDate);
+
+      showToast(`Saved indent for Route ${selectedRoute.name} (${selectedShift})!`);
+      await Promise.all([fetchCalendar(activeMonthStr), fetchDailySummary(selectedDate)]);
+      setViewMode('DETAILS');
     } catch (err) {
       showToast(err.message || 'Failed to save indent');
     } finally {
@@ -283,789 +287,889 @@ export default function DailyIndentPage() {
     }
   };
 
-  // Close Day & Carry Forward to Tomorrow
-  const handleCloseDayAndCarryForward = async () => {
-    const nextDate = (() => {
-      const d = new Date(currentDate + 'T12:00:00Z');
-      d.setUTCDate(d.getUTCDate() + 1);
-      return d.toISOString().split('T')[0];
-    })();
+  // Month Title: "NOV 2026"
+  const monthNavTitle = useMemo(() => {
+    const [y, m] = activeMonthStr.split('-').map(Number);
+    return `${MONTH_NAMES_SHORT[m - 1]} ${y}`;
+  }, [activeMonthStr]);
 
-    const confirmed = window.confirm(
-      `Confirm Day Close for ${formatDisplayDate(currentDate)}?\n\n` +
-      `Closing stock will be carried forward as opening stock for ${formatDisplayDate(nextDate)}.`
-    );
-    if (!confirmed) return;
+  // Selected Date Formatting: "Sunday", "Nov 29, 2026"
+  const selectedDateDayName = useMemo(() => {
+    const d = new Date(selectedDate + 'T12:00:00Z');
+    return WEEKDAY_NAMES[d.getUTCDay()];
+  }, [selectedDate]);
 
-    try {
-      setPushing(true);
-      await api.post('/indents', {
-        indent_date: currentDate,
-        invoice_no: invoiceNo,
-        supplier_name: 'KMF / Nandini Mother Dairy',
-        crate_deposit_amount: 0,
-        other_charges: 0,
-        status: 'CLOSED',
-        notes,
-        items
+  const selectedDateFormatted = useMemo(() => {
+    const d = new Date(selectedDate + 'T12:00:00Z');
+    const mShort = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()];
+    return `${mShort} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+  }, [selectedDate]);
+
+  // Flattened Route & Shift cards for the selected date (matching image 2)
+  const routeShiftCards = useMemo(() => {
+    if (!dailySummary?.routes) return [];
+    const list = [];
+    dailySummary.routes.forEach((r) => {
+      // AM Card
+      list.push({
+        route_id: r.route_id,
+        route_name: r.route_name,
+        incharge_name: r.incharge_name || 'SUBRAMANI',
+        shift: 'AM',
+        type_label: r.am?.type_label || 'AM(TRIP1_DEFAULT)',
+        exists: r.am?.exists || false,
+        packets: Number(r.am?.packets || 0),
+        cost: Number(r.am?.cost || 0),
+        profit: Number(r.am?.profit || 0)
       });
-      await api.post('/indents/push-leftover', { date: currentDate });
-      showToast(`Day closed! Stock carried forward to ${formatDisplayDate(nextDate)}`);
-      setStatus('CLOSED');
-      fetchData(currentDate);
-    } catch (err) {
-      showToast(err.message || 'Failed to close day and carry forward');
-    } finally {
-      setPushing(false);
-    }
-  };
-
-  // Calculated Real-Time Totals & Profit
-  const totals = useMemo(() => {
-    return items.reduce(
-      (acc, it) => {
-        const inward = Number(it.inward_qty) || 0;
-        const pPrice = Number(it.purchase_price) || 0;
-        const sPrice = Number(it.selling_price) || 0;
-        const open = Number(it.opening_stock) || 0;
-        const closing = Number(it.closing_stock) || 0;
-        const damage = Number(it.damaged_qty) || 0;
-        const missing = Number(it.missing_qty) || 0;
-
-        const totalAvail = open + inward;
-        const sold = Math.max(0, totalAvail - (closing + damage + missing));
-
-        const inwardCost = inward * pPrice;
-        const potentialFullSales = inward * sPrice;
-        const potentialProfit = potentialFullSales - inwardCost;
-
-        const actualSalesRev = sold * sPrice;
-        const cogs = sold * pPrice;
-        const grossMargin = actualSalesRev - cogs;
-        const damageVal = damage * pPrice;
-        const missingVal = missing * pPrice;
-        const actualProfit = grossMargin - damageVal - missingVal;
-
-        if (inward > 0) {
-          acc.orderedProductsCount += 1;
-        }
-
-        acc.totalInwardQty += inward;
-        acc.totalOpeningQty += open;
-        acc.totalAvailQty += totalAvail;
-        acc.totalSoldQty += sold;
-        acc.totalDamageQty += damage;
-        acc.totalMissingQty += missing;
-        acc.totalClosingQty += closing;
-
-        acc.totalInwardCost += inwardCost;
-        acc.totalPotentialSales += potentialFullSales;
-        acc.totalPotentialProfit += potentialProfit;
-        acc.totalActualSalesRev += actualSalesRev;
-        acc.totalActualProfit += actualProfit;
-
-        return acc;
-      },
-      {
-        orderedProductsCount: 0,
-        totalInwardQty: 0,
-        totalOpeningQty: 0,
-        totalAvailQty: 0,
-        totalSoldQty: 0,
-        totalDamageQty: 0,
-        totalMissingQty: 0,
-        totalClosingQty: 0,
-        totalInwardCost: 0,
-        totalPotentialSales: 0,
-        totalPotentialProfit: 0,
-        totalActualSalesRev: 0,
-        totalActualProfit: 0
-      }
-    );
-  }, [items]);
-
-  // Available categories dynamically computed from items and catalog
-  const availableCategories = useMemo(() => {
-    const cats = new Set(['ALL']);
-    items.forEach((it) => {
-      if (it.category) cats.add(it.category.toUpperCase().trim());
-    });
-    if (Array.isArray(catalogProducts)) {
-      catalogProducts.forEach((p) => {
-        if (p.category) cats.add(p.category.toUpperCase().trim());
+      // PM Card
+      list.push({
+        route_id: r.route_id,
+        route_name: r.route_name,
+        incharge_name: r.incharge_name || 'SUBRAMANI',
+        shift: 'PM',
+        type_label: r.pm?.type_label || 'PM(TRIP1_DEFAULT)',
+        exists: r.pm?.exists || false,
+        packets: Number(r.pm?.packets || 0),
+        cost: Number(r.pm?.cost || 0),
+        profit: Number(r.pm?.profit || 0)
       });
-    }
-    return Array.from(cats);
-  }, [items, catalogProducts]);
-
-  // Unadded catalog products that can be added to indent
-  const availableCatalogProducts = useMemo(() => {
-    if (!Array.isArray(catalogProducts)) return [];
-    const existingIds = new Set(items.map((it) => it.product_id).filter(Boolean));
-    const existingNames = new Set(
-      items.map((it) => `${(it.product_name || '').toLowerCase().trim()}_${(it.unit_label || '').toLowerCase().trim()}`)
-    );
-
-    return catalogProducts.filter((p) => {
-      if (existingIds.has(p.id)) return false;
-      const key = `${(p.name || '').toLowerCase().trim()}_${(p.variant_label || '').toLowerCase().trim()}`;
-      if (existingNames.has(key)) return false;
-
-      if (addProductSearch.trim()) {
-        const q = addProductSearch.toLowerCase().trim();
-        const matchesName = (p.name || '').toLowerCase().includes(q);
-        const matchesCat = (p.category || '').toLowerCase().includes(q);
-        const matchesVar = (p.variant_label || '').toLowerCase().includes(q);
-        if (!matchesName && !matchesCat && !matchesVar) return false;
-      }
-      return true;
     });
-  }, [catalogProducts, items, addProductSearch]);
+    return list;
+  }, [dailySummary]);
 
-  // Filtered Items for Indent Entry
-  const filteredItems = useMemo(() => {
-    return items.filter((it) => {
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        const matchesName = (it.product_name || '').toLowerCase().includes(q);
-        const matchesCode = (it.item_code || '').toLowerCase().includes(q);
-        const matchesCat = (it.category || '').toLowerCase().includes(q);
-        if (!matchesName && !matchesCode && !matchesCat) return false;
-      }
-      if (categoryFilter !== 'ALL') {
-        const itCat = (it.category || '').toUpperCase().trim();
-        if (itCat !== categoryFilter && !itCat.includes(categoryFilter)) return false;
-      }
-      return true;
+  // Filtered Route Cards for View 1
+  const filteredRouteCards = useMemo(() => {
+    if (!routeSearchQuery.trim()) return routeShiftCards;
+    const q = routeSearchQuery.toLowerCase().trim();
+    return routeShiftCards.filter((card) => {
+      const matchRoute = (card.route_name || '').toLowerCase().includes(q);
+      const matchIncharge = (card.incharge_name || '').toLowerCase().includes(q);
+      const matchShift = (card.shift || '').toLowerCase().includes(q);
+      const matchType = (card.type_label || '').toLowerCase().includes(q);
+      return matchRoute || matchIncharge || matchShift || matchType;
     });
-  }, [items, searchQuery, categoryFilter]);
+  }, [routeShiftCards, routeSearchQuery]);
+
+  // Details View (View 2) categories & filtered items
+  const availableDetailsCategories = useMemo(() => {
+    const set = new Set();
+    indentItems.filter((it) => it.inward_qty > 0).forEach((it) => {
+      if (it.category) set.add(it.category);
+    });
+    return ['ALL', ...Array.from(set)];
+  }, [indentItems]);
+
+  const filteredDetailsItems = useMemo(() => {
+    return indentItems
+      .filter((it) => it.inward_qty > 0)
+      .filter((it) => {
+        const matchCat = detailsCategoryFilter === 'ALL' || (it.category || '').toUpperCase() === detailsCategoryFilter.toUpperCase();
+        const q = detailsSearchQuery.toLowerCase().trim();
+        const matchSearch =
+          !q ||
+          (it.product_name || '').toLowerCase().includes(q) ||
+          (it.item_code || '').toLowerCase().includes(q) ||
+          (it.unit_label || '').toLowerCase().includes(q) ||
+          (it.category || '').toLowerCase().includes(q);
+        return matchCat && matchSearch;
+      });
+  }, [indentItems, detailsCategoryFilter, detailsSearchQuery]);
 
   return (
-    <div className="page-wrapper" style={{ maxWidth: '820px', margin: '0 auto', paddingBottom: 'calc(80px + env(safe-area-inset-bottom, 20px))' }}>
+    <div style={{ maxWidth: '640px', margin: '0 auto', background: '#ffffff', minHeight: '100vh', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif' }}>
       {/* Toast Notification */}
       {toastMsg && (
         <div
           style={{
             position: 'fixed',
-            top: '20px',
-            right: '20px',
-            background: '#0f172a',
-            color: 'white',
-            padding: '12px 20px',
-            borderRadius: '12px',
-            boxShadow: '0 10px 25px rgba(0,0,0,0.3)',
+            bottom: '24px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            background: '#ea580c',
+            color: '#ffffff',
+            padding: '10px 20px',
+            borderRadius: '24px',
+            boxShadow: '0 8px 20px rgba(0,0,0,0.25)',
             zIndex: 9999,
             display: 'flex',
             alignItems: 'center',
-            gap: '10px',
-            fontSize: '0.9rem',
+            gap: '8px',
+            fontSize: '0.86rem',
             fontWeight: 700
           }}
         >
-          <Sparkles size={18} color="#f97316" />
+          <CheckCircle2 size={16} />
           <span>{toastMsg}</span>
         </div>
       )}
 
-      {/* Clean Top Date & Action Header */}
-      <div style={{
-        background: '#ffffff',
-        borderRadius: '16px',
-        padding: '14px 18px',
-        boxShadow: '0 2px 10px rgba(0,0,0,0.05)',
-        marginBottom: '14px',
-        border: '1px solid #f1f5f9'
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-          <div>
-            <h1 style={{ fontSize: '1.35rem', fontWeight: 900, color: '#1e293b', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <ShoppingCart size={24} color="#ea580c" />
-              <span>Daily Indent & Shop Profit</span>
+      {/* =========================================================================
+          VIEW 1: CLEAN CALENDAR & ROUTE CARDS (EXACT MATCH TO REFERENCE IMAGE 2)
+          ========================================================================= */}
+      {viewMode === 'CALENDAR' && (
+        <div>
+          {/* Header Bar: "Subscriptions" in Orange */}
+          <div style={{ textAlign: 'center', padding: '16px 12px 6px 12px', background: '#ffffff' }}>
+            <h1 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 600, color: '#e65100' }}>
+              Subscriptions
             </h1>
-            <p style={{ fontSize: '0.82rem', color: '#64748b', margin: '2px 0 0' }}>
-              Enter daily KMF procurement indent and calculate exact shop profit
-            </p>
           </div>
 
-          {/* Date Selector */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          {/* Month Navigation: < NOV 2026 > */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '8px 24px 14px 24px',
+              background: '#ffffff'
+            }}
+          >
             <button
               type="button"
-              onClick={() => changeDateBy(-1)}
-              style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '6px 8px', cursor: 'pointer' }}
-              title="Previous Day"
-            >
-              <ChevronLeft size={16} color="#475569" />
-            </button>
-            <input
-              type="date"
-              value={currentDate}
-              onChange={(e) => setCurrentDate(e.target.value)}
+              onClick={() => changeMonth(-1)}
               style={{
-                padding: '6px 10px',
-                borderRadius: '8px',
-                border: '1.5px solid #cbd5e1',
-                fontSize: '0.84rem',
-                fontWeight: 800,
-                color: '#1e293b'
+                background: 'transparent',
+                border: 'none',
+                padding: '6px 12px',
+                cursor: 'pointer',
+                color: '#475569',
+                display: 'flex',
+                alignItems: 'center'
               }}
-            />
-            <button
-              type="button"
-              onClick={() => changeDateBy(1)}
-              style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '6px 8px', cursor: 'pointer' }}
-              title="Next Day"
+              title="Previous Month"
             >
-              <ChevronRight size={16} color="#475569" />
+              <ChevronLeft size={24} />
             </button>
+
+            <div style={{ textAlign: 'center' }}>
+              <span style={{ fontSize: '1.2rem', fontWeight: 900, color: '#0f172a', letterSpacing: '0.04em' }}>
+                {monthNavTitle}
+              </span>
+            </div>
+
             <button
               type="button"
-              onClick={() => setCurrentDate(getLocalDateString())}
+              onClick={() => changeMonth(1)}
               style={{
-                padding: '6px 10px',
-                borderRadius: '8px',
-                border: '1px solid #fed7aa',
-                background: '#fff7ed',
-                color: '#ea580c',
-                fontSize: '0.78rem',
-                fontWeight: 800,
-                cursor: 'pointer'
+                background: 'transparent',
+                border: 'none',
+                padding: '6px 12px',
+                cursor: 'pointer',
+                color: '#475569',
+                display: 'flex',
+                alignItems: 'center'
               }}
+              title="Next Month"
             >
-              Today
+              <ChevronRight size={24} />
             </button>
           </div>
-        </div>
 
-        {/* 2 Primary Navigation Tabs */}
-        <div style={{ display: 'flex', gap: '8px', marginTop: '14px', borderTop: '1px solid #f1f5f9', paddingTop: '12px' }}>
-          <button
-            type="button"
-            onClick={() => setActiveTab('ENTRY')}
+          {/* Weekday Headers: M T W T F S S in Orange (Matching Reference Image) */}
+          <div
             style={{
-              flex: 1,
-              padding: '10px 14px',
-              borderRadius: '10px',
-              fontSize: '0.9rem',
-              fontWeight: 800,
-              cursor: 'pointer',
-              border: 'none',
-              background: activeTab === 'ENTRY' ? '#ea580c' : '#f8fafc',
-              color: activeTab === 'ENTRY' ? '#ffffff' : '#64748b',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '6px',
-              boxShadow: activeTab === 'ENTRY' ? '0 4px 12px rgba(234, 88, 12, 0.25)' : 'none',
-              transition: 'all 0.15s ease'
+              display: 'grid',
+              gridTemplateColumns: 'repeat(7, 1fr)',
+              textAlign: 'center',
+              padding: '0 12px 6px 12px',
+              borderBottom: '1px solid #f1f5f9'
             }}
           >
-            <ShoppingCart size={17} />
-            <span>Indent Entry ({formatUnits(totals.totalInwardQty)} Pkts)</span>
-          </button>
+            {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((dayChar, i) => (
+              <div key={i} style={{ color: '#e65100', fontWeight: 800, fontSize: '0.95rem' }}>
+                {dayChar}
+              </div>
+            ))}
+          </div>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('PROFIT')}
+          {/* Clean Calendar Grid */}
+          <div
             style={{
-              flex: 1,
-              padding: '10px 14px',
-              borderRadius: '10px',
-              fontSize: '0.9rem',
-              fontWeight: 800,
-              cursor: 'pointer',
-              border: 'none',
-              background: activeTab === 'PROFIT' ? '#16a34a' : '#f8fafc',
-              color: activeTab === 'PROFIT' ? '#ffffff' : '#64748b',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '6px',
-              boxShadow: activeTab === 'PROFIT' ? '0 4px 12px rgba(22, 163, 74, 0.25)' : 'none',
-              transition: 'all 0.15s ease'
+              display: 'grid',
+              gridTemplateColumns: 'repeat(7, 1fr)',
+              textAlign: 'center',
+              padding: '8px 12px 18px 12px',
+              rowGap: '12px'
             }}
           >
-            <TrendingUp size={17} />
-            <span>Shop Profit (+{formatINR(totals.totalPotentialProfit)})</span>
-          </button>
+            {/* Empty padding cells before first day (Monday-first: (day + 6) % 7) */}
+            {(() => {
+              if (!calendarData?.days || calendarData.days.length === 0) return null;
+              const firstDayStr = calendarData.days[0].date;
+              const jsDay = new Date(firstDayStr + 'T12:00:00Z').getUTCDay();
+              const mondayOffset = (jsDay + 6) % 7; // Sunday (0) becomes 6
+              const pads = [];
+              for (let i = 0; i < mondayOffset; i++) {
+                pads.push(<div key={`pad-${i}`} style={{ height: '54px' }} />);
+              }
+              return pads;
+            })()}
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('CLOSING')}
-            style={{
-              padding: '10px 14px',
-              borderRadius: '10px',
-              fontSize: '0.85rem',
-              fontWeight: 800,
-              cursor: 'pointer',
-              border: 'none',
-              background: activeTab === 'CLOSING' ? '#0284c7' : '#f8fafc',
-              color: activeTab === 'CLOSING' ? '#ffffff' : '#64748b',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '6px',
-              transition: 'all 0.15s ease'
-            }}
-            title="End of day stock closing & leftover carry forward"
-          >
-            <Boxes size={17} />
-            <span>Day Close</span>
-          </button>
-        </div>
-      </div>
-
-      {/* ========================================================================= */}
-      {/* TAB 1: INDENT ENTRY (Clean matching Image 4)                               */}
-      {/* ========================================================================= */}
-      {activeTab === 'ENTRY' && (
-        <div style={{ background: '#ffffff', borderRadius: '18px', overflow: 'hidden', boxShadow: '0 4px 20px rgba(0,0,0,0.06)', border: '1px solid #f1f5f9' }}>
-          {/* Top Live Summary Bar */}
-          <div style={{
-            background: 'linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%)',
-            borderBottom: '1.5px solid #fed7aa',
-            padding: '14px 18px',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '10px'
-          }}>
-            <div>
-              <div style={{ fontSize: '0.74rem', color: '#c2410c', fontWeight: 800, textTransform: 'uppercase' }}>
-                Indent for {formatDisplayDate(currentDate)}
-              </div>
-              <div style={{ fontSize: '1.35rem', fontWeight: 900, color: '#ea580c', marginTop: '2px' }}>
-                Total Indent Cost: {formatINR(totals.totalInwardCost)}
-              </div>
-            </div>
-
-            <div style={{ textAlign: 'right' }}>
-              <div style={{ fontSize: '0.74rem', color: '#166534', fontWeight: 800, textTransform: 'uppercase' }}>
-                Expected Shop Profit
-              </div>
-              <div style={{ fontSize: '1.35rem', fontWeight: 900, color: '#16a34a', marginTop: '2px' }}>
-                +{formatINR(totals.totalPotentialProfit)}
-              </div>
-            </div>
-          </div>
-
-          {/* Quick Filter Bar */}
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '10px 18px',
-            background: '#f8fafc',
-            borderBottom: '1px solid #e2e8f0',
-            gap: '8px',
-            flexWrap: 'wrap'
-          }}>
-            <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', scrollbarWidth: 'none', maxWidth: '100%' }}>
-              {availableCategories.map((catKey) => {
-                let label = catKey;
-                if (catKey === 'ALL') label = 'All Items';
-                else if (catKey.includes('MILK')) label = `🥛 ${catKey}`;
-                else if (catKey.includes('CURD')) label = `🥣 ${catKey}`;
-                else if (catKey.includes('BUTTER')) label = `🧈 ${catKey}`;
-                else label = `📦 ${catKey}`;
-
-                return (
-                  <button
-                    key={catKey}
-                    type="button"
-                    onClick={() => setCategoryFilter(catKey)}
-                    style={{
-                      padding: '4px 12px',
-                      borderRadius: '999px',
-                      fontSize: '0.78rem',
-                      fontWeight: 800,
-                      cursor: 'pointer',
-                      border: categoryFilter === catKey ? '1px solid #ea580c' : '1px solid #cbd5e1',
-                      background: categoryFilter === catKey ? '#fff7ed' : '#ffffff',
-                      color: categoryFilter === catKey ? '#ea580c' : '#64748b',
-                      whiteSpace: 'nowrap'
-                    }}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                onClick={() => setShowAddProductModal(true)}
-                style={{
-                  fontSize: '0.78rem',
-                  fontWeight: 800,
-                  color: '#ffffff',
-                  background: '#ea580c',
-                  border: 'none',
-                  borderRadius: '8px',
-                  padding: '5px 12px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                  boxShadow: '0 2px 8px rgba(234, 88, 12, 0.25)'
-                }}
-              >
-                <Plus size={15} />
-                <span>Add Product to Indent</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handleLoadTemplate(true)}
-                style={{
-                  fontSize: '0.75rem',
-                  fontWeight: 700,
-                  color: '#0284c7',
-                  background: '#f0f9ff',
-                  border: '1px solid #bae6fd',
-                  borderRadius: '8px',
-                  padding: '5px 10px',
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap'
-                }}
-              >
-                Reset to Standard Items
-              </button>
-            </div>
-          </div>
-
-          {/* Table Header Row */}
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 2.4fr 1.6fr',
-            padding: '10px 18px',
-            background: '#f1f5f9',
-            fontWeight: 800,
-            fontSize: '0.8rem',
-            color: '#475569',
-            textTransform: 'uppercase',
-            letterSpacing: '0.04em',
-            borderBottom: '1px solid #e2e8f0'
-          }}>
-            <div>Category</div>
-            <div>Product</div>
-            <div style={{ textAlign: 'right' }}>Quantity (Pkts)</div>
-          </div>
-
-          {/* Product Items List (Image 4 Clean Style) */}
-          <div style={{ maxHeight: '62vh', overflowY: 'auto' }}>
-            {filteredItems.map((it, idx) => {
-              const inwardQty = Number(it.inward_qty) || 0;
-              const unitCost = Number(it.purchase_price) || 0;
-              const unitMRP = Number(it.selling_price) || 0;
-              const lineTotal = inwardQty * unitCost;
-              const unitMargin = unitMRP - unitCost;
+            {/* Date Cells */}
+            {calendarData?.days?.map((d) => {
+              const isSelected = d.date === selectedDate;
+              const hasData = Number(d.totalPackets || 0) > 0;
 
               return (
                 <div
-                  key={it.item_code || it.product_name || idx}
+                  key={d.date}
+                  onClick={() => setSelectedDate(d.date)}
                   style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1fr 2.4fr 1.6fr',
-                    padding: '12px 18px',
-                    borderBottom: '1px solid #f1f5f9',
+                    height: '56px',
+                    display: 'flex',
+                    flexDirection: 'column',
                     alignItems: 'center',
-                    background: inwardQty > 0 ? '#fffaf5' : '#ffffff'
+                    justifyContent: 'flex-start',
+                    cursor: 'pointer',
+                    userSelect: 'none'
                   }}
                 >
-                  {/* Category Column */}
-                  <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#64748b' }}>
-                    {(it.category || 'MILK').toUpperCase()}
+                  {/* Top Green Number: Total Packets (Matching Reference Image) */}
+                  <div
+                    style={{
+                      height: '16px',
+                      fontSize: '0.74rem',
+                      fontWeight: 700,
+                      color: hasData ? '#15803d' : 'transparent',
+                      lineHeight: '16px'
+                    }}
+                  >
+                    {hasData ? formatUnits(d.totalPackets) : ''}
                   </div>
 
-                  {/* Product Column */}
-                  <div style={{ paddingRight: '8px' }}>
-                    <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#1e293b', lineHeight: 1.25 }}>
-                      {it.product_name} {it.item_code}
-                    </div>
-                    <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '3px', fontWeight: 600 }}>
-                      Cost: <strong>₹{unitCost.toFixed(2)}</strong> • MRP: <strong>₹{unitMRP.toFixed(2)}</strong>
-                      <span style={{ color: '#16a34a', marginLeft: '6px', fontWeight: 800 }}>
-                        (+₹{unitMargin.toFixed(2)} profit/pkt)
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Quantity UOM & Amount Column (Direct Keyboard + Steppers) */}
-                  <div style={{ textAlign: 'right' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '4px' }}>
-                      <button
-                        type="button"
-                        onClick={() => handleAdjustItemQty(it, -1)}
-                        style={{
-                          width: '28px',
-                          height: '28px',
-                          borderRadius: '6px',
-                          border: '1px solid #cbd5e1',
-                          background: '#f8fafc',
-                          color: '#475569',
-                          fontWeight: 900,
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          fontSize: '0.9rem'
-                        }}
-                      >
-                        -
-                      </button>
-
-                      <input
-                        type="number"
-                        min="0"
-                        step="1"
-                        value={it.inward_qty === 0 ? '' : it.inward_qty}
-                        placeholder="0"
-                        onChange={(e) => handleUpdateItemQty(it, e.target.value)}
-                        style={{
-                          width: '56px',
-                          textAlign: 'center',
-                          fontWeight: 900,
-                          fontSize: '1.05rem',
-                          color: '#ea580c',
-                          border: 'none',
-                          borderBottom: '2px solid #ea580c',
-                          background: 'transparent',
-                          padding: '2px 0',
-                          outline: 'none'
-                        }}
-                      />
-
-                      <span style={{ fontSize: '0.8rem', fontWeight: 800, color: '#475569' }}>
-                        Pkts
-                      </span>
-
-                      <button
-                        type="button"
-                        onClick={() => handleAdjustItemQty(it, 1)}
-                        style={{
-                          width: '28px',
-                          height: '28px',
-                          borderRadius: '6px',
-                          border: '1px solid #cbd5e1',
-                          background: '#f8fafc',
-                          color: '#475569',
-                          fontWeight: 900,
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          fontSize: '0.9rem'
-                        }}
-                      >
-                        +
-                      </button>
-
-                      {inwardQty === 0 && Number(it.opening_stock || 0) === 0 && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveItem(it)}
-                          style={{
-                            width: '26px',
-                            height: '26px',
-                            borderRadius: '6px',
-                            border: '1px solid #fee2e2',
-                            background: '#fef2f2',
-                            color: '#ef4444',
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            marginLeft: '4px'
-                          }}
-                          title="Remove from today's indent"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      )}
-                    </div>
-
-                    {/* Calculated Line Cost */}
-                    <div style={{ fontSize: '0.74rem', color: '#ea580c', fontWeight: 800, marginTop: '3px' }}>
-                      Cost: {formatINR(lineTotal)}
-                    </div>
+                  {/* Date Number: Black bold text, with Orange Circular Border if Selected */}
+                  <div
+                    style={{
+                      width: '32px',
+                      height: '32px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: '1rem',
+                      fontWeight: isSelected ? 800 : 500,
+                      color: '#1e293b',
+                      borderRadius: '50%',
+                      border: isSelected ? '2px solid #ea580c' : '2px solid transparent',
+                      marginTop: '2px',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    {d.dayNumber}
                   </div>
                 </div>
               );
             })}
           </div>
 
-          {/* Bottom Submit Bar */}
-          <div style={{ padding: '16px 18px', background: '#ffffff', borderTop: '1px solid #e2e8f0' }}>
-            <button
-              type="button"
-              onClick={() => handleSaveIndent()}
-              disabled={saving}
-              style={{
-                width: '100%',
-                background: '#ea580c',
-                color: 'white',
-                border: 'none',
-                borderRadius: '12px',
-                padding: '16px',
-                fontSize: '1.05rem',
-                fontWeight: 900,
-                cursor: 'pointer',
-                boxShadow: '0 4px 16px rgba(234, 88, 12, 0.35)',
-                letterSpacing: '0.04em',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px'
-              }}
-            >
-              <Save size={20} />
-              <span>{saving ? 'Submitting Indent...' : `Submit & Save Indent (${formatINR(totals.totalInwardCost)})`}</span>
-            </button>
+          {/* Selected Date Orange Banner (Matching Reference Image) */}
+          <div
+            style={{
+              background: '#f97316',
+              color: '#ffffff',
+              padding: '12px 18px',
+              boxShadow: '0 2px 4px rgba(249, 115, 22, 0.2)'
+            }}
+          >
+            <div style={{ fontSize: '1.15rem', fontWeight: 700, lineHeight: 1.2 }}>
+              {selectedDateDayName}
+            </div>
+            <div style={{ fontSize: '0.85rem', opacity: 0.95, marginTop: '2px' }}>
+              {selectedDateFormatted}
+            </div>
+          </div>
+
+          {/* Route Cards Container (Matching Reference Image) */}
+          <div style={{ padding: '14px 14px 30px 14px', background: '#f8fafc', minHeight: '320px' }}>
+            {/* Search Bar for Routes & Incharge */}
+            <div style={{ position: 'relative', marginBottom: '14px' }}>
+              <Search
+                size={16}
+                color="#94a3b8"
+                style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }}
+              />
+              <input
+                type="text"
+                placeholder="Search route or incharge (e.g. 151, Subramani, AM)..."
+                value={routeSearchQuery}
+                onChange={(e) => setRouteSearchQuery(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '9px 36px 9px 36px',
+                  background: '#ffffff',
+                  color: '#0f172a',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '8px',
+                  fontSize: '0.84rem',
+                  outline: 'none',
+                  boxShadow: '0 1px 2px rgba(0,0,0,0.03)'
+                }}
+              />
+              {routeSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setRouteSearchQuery('')}
+                  style={{
+                    position: 'absolute',
+                    right: '10px',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    background: '#f1f5f9',
+                    border: 'none',
+                    borderRadius: '50%',
+                    width: '20px',
+                    height: '20px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    color: '#64748b'
+                  }}
+                  title="Clear search"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+
+            {routeShiftCards.length > 0 ? (
+              filteredRouteCards.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  {filteredRouteCards.map((card, idx) => (
+                    <div
+                      key={`${card.route_id}_${card.shift}_${idx}`}
+                      onClick={() => handleOpenRouteIndent({ id: card.route_id, name: card.route_name }, card.shift, card.exists ? 'DETAILS' : 'EDIT')}
+                      style={{
+                        background: '#ffffff',
+                        border: '1px solid #e2e8f0',
+                        borderRadius: '8px',
+                        padding: '14px 16px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        cursor: 'pointer',
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.04)',
+                        transition: 'transform 0.1s ease, box-shadow 0.1s ease'
+                      }}
+                    >
+                      {/* Card Left Details */}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.88rem', color: '#64748b' }}>
+                        {/* Name */}
+                        <div>
+                          Name: <span style={{ fontWeight: 700, color: '#1e293b' }}>{card.incharge_name}</span>
+                        </div>
+
+                        {/* Route */}
+                        <div>
+                          Route: <span style={{ fontWeight: 700, color: '#1e293b' }}>{card.route_name}</span>
+                        </div>
+
+                        {/* Quantity */}
+                        <div>
+                          Quantity{' '}
+                          <span style={{ fontWeight: 700, color: card.exists ? '#15803d' : '#94a3b8' }}>
+                            {card.exists ? `${formatUnits(card.packets)}.0` : '0.0 (Not entered)'}
+                          </span>
+                        </div>
+
+                        {/* Bottom Line: Type and Date */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginTop: '4px', fontSize: '0.82rem' }}>
+                          <span>Type: <strong style={{ color: '#475569' }}>{card.type_label}</strong></span>
+                          <span>Date: <strong style={{ color: '#475569' }}>{selectedDateFormatted}</strong></span>
+                        </div>
+                      </div>
+
+                      {/* Card Right: Orange Chevron > */}
+                      <div>
+                        <ChevronRightIcon size={24} color="#ea580c" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ textAlign: 'center', padding: '30px 20px', background: '#ffffff', borderRadius: '8px', border: '1px solid #e2e8f0', color: '#64748b', fontSize: '0.85rem' }}>
+                  <div>No routes matching "<strong>{routeSearchQuery}</strong>" found.</div>
+                  <button
+                    type="button"
+                    onClick={() => setRouteSearchQuery('')}
+                    style={{
+                      marginTop: '8px',
+                      background: 'none',
+                      border: 'none',
+                      color: '#ea580c',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      fontSize: '0.8rem'
+                    }}
+                  >
+                    Clear Search
+                  </button>
+                </div>
+              )
+            ) : (
+              <div style={{ textAlign: 'center', padding: '40px 20px', color: '#94a3b8' }}>
+                No delivery routes found. Please add routes in Settings.
+              </div>
+            )}
+
+            {/* Expected Shop Profit Summary (Day vs Month Overall Toggle) */}
+            {(dailySummary || calendarData?.summary) && (
+              <div
+                style={{
+                  marginTop: '20px',
+                  background: '#ffffff',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '10px',
+                  padding: '16px',
+                  boxShadow: '0 1px 3px rgba(0,0,0,0.04)'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+                  <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#ea580c', textTransform: 'uppercase' }}>
+                    {profitViewTab === 'DAY' ? 'Daily Shop Profit Summary' : `Overall Profit Summary (${monthNavTitle})`}
+                  </div>
+
+                  {/* Day vs Month Toggle Tabs */}
+                  <div style={{ display: 'flex', background: '#f1f5f9', borderRadius: '6px', padding: '2px' }}>
+                    <button
+                      type="button"
+                      onClick={() => setProfitViewTab('DAY')}
+                      style={{
+                        padding: '4px 10px',
+                        border: 'none',
+                        borderRadius: '4px',
+                        background: profitViewTab === 'DAY' ? '#ffffff' : 'transparent',
+                        color: profitViewTab === 'DAY' ? '#ea580c' : '#64748b',
+                        fontWeight: 800,
+                        fontSize: '0.74rem',
+                        cursor: 'pointer',
+                        boxShadow: profitViewTab === 'DAY' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none'
+                      }}
+                    >
+                      Selected Day
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setProfitViewTab('MONTH')}
+                      style={{
+                        padding: '4px 10px',
+                        border: 'none',
+                        borderRadius: '4px',
+                        background: profitViewTab === 'MONTH' ? '#ffffff' : 'transparent',
+                        color: profitViewTab === 'MONTH' ? '#ea580c' : '#64748b',
+                        fontWeight: 800,
+                        fontSize: '0.74rem',
+                        cursor: 'pointer',
+                        boxShadow: profitViewTab === 'MONTH' ? '0 1px 3px rgba(0,0,0,0.1)' : 'none'
+                      }}
+                    >
+                      Month Overall
+                    </button>
+                  </div>
+                </div>
+
+                {profitViewTab === 'DAY' ? (
+                  <>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                      <div style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: '8px' }}>
+                        <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Total Packets</div>
+                        <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0f172a' }}>
+                          {formatUnits(dailySummary?.totalPackets || 0)} pkts
+                        </div>
+                      </div>
+
+                      <div style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: '8px' }}>
+                        <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Total Indent Cost</div>
+                        <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0f172a' }}>
+                          {formatINR(dailySummary?.totalProcurementCost || 0)}
+                        </div>
+                      </div>
+
+                      <div style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: '8px' }}>
+                        <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Selling Value (MRP)</div>
+                        <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0284c7' }}>
+                          {formatINR(dailySummary?.expectedSellingValue || 0)}
+                        </div>
+                      </div>
+
+                      <div style={{ background: 'rgba(34, 197, 94, 0.1)', padding: '10px 12px', borderRadius: '8px', border: '1px solid rgba(34, 197, 94, 0.3)' }}>
+                        <div style={{ fontSize: '0.72rem', color: '#16a34a', fontWeight: 700 }}>Expected Shop Profit</div>
+                        <div style={{ fontSize: '1.15rem', fontWeight: 900, color: '#15803d' }}>
+                          {formatINR(dailySummary?.expectedGrossProfit || 0)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ marginTop: '10px', fontSize: '0.76rem', color: '#64748b', display: 'flex', justifyContent: 'space-between' }}>
+                      <span>AM Profit: <strong style={{ color: '#d97706' }}>{formatINR(dailySummary?.amExpectedProfit || 0)}</strong></span>
+                      <span>PM Profit: <strong style={{ color: '#7c3aed' }}>{formatINR(dailySummary?.pmExpectedProfit || 0)}</strong></span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+                      <div style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: '8px' }}>
+                        <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Month Total Packets</div>
+                        <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0f172a' }}>
+                          {formatUnits(calendarData?.summary?.totalPackets || 0)} pkts
+                        </div>
+                      </div>
+
+                      <div style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: '8px' }}>
+                        <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Month Total Cost</div>
+                        <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0f172a' }}>
+                          {formatINR(calendarData?.summary?.totalCost || 0)}
+                        </div>
+                      </div>
+
+                      <div style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: '8px' }}>
+                        <div style={{ fontSize: '0.72rem', color: '#64748b' }}>Month MRP Selling</div>
+                        <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0284c7' }}>
+                          {formatINR(calendarData?.summary?.sellingValue || 0)}
+                        </div>
+                      </div>
+
+                      <div style={{ background: 'rgba(34, 197, 94, 0.1)', padding: '10px 12px', borderRadius: '8px', border: '1px solid rgba(34, 197, 94, 0.3)' }}>
+                        <div style={{ fontSize: '0.72rem', color: '#16a34a', fontWeight: 800 }}>Overall Month Profit</div>
+                        <div style={{ fontSize: '1.25rem', fontWeight: 900, color: '#15803d' }}>
+                          {formatINR(calendarData?.summary?.expectedProfit || 0)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ marginTop: '10px', fontSize: '0.76rem', color: '#64748b', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span>Month: <strong style={{ color: '#ea580c' }}>{monthNavTitle}</strong></span>
+                      <span style={{ color: '#16a34a', fontWeight: 700 }}>
+                        * Aggregated across all routes & shifts for {monthNavTitle}
+                      </span>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* TAB 2: SHOP PROFIT & MARGINS (Owner's Primary Financial Goal)            */}
-      {/* ========================================================================= */}
-      {activeTab === 'PROFIT' && (
-        <div style={{ background: '#ffffff', borderRadius: '18px', padding: '20px', boxShadow: '0 4px 20px rgba(0,0,0,0.06)', border: '1px solid #f1f5f9' }}>
-          <div style={{ marginBottom: '16px' }}>
-            <h2 style={{ fontSize: '1.35rem', fontWeight: 900, color: '#0f172a', margin: 0 }}>
-              Shop Profit from Indent
-            </h2>
-            <p style={{ fontSize: '0.82rem', color: '#64748b', margin: '3px 0 0' }}>
-              Calculated by subtracting KMF Inward Indent Procurement Cost from Shop Retail Selling Price (MRP)
-            </p>
+      {/* =========================================================================
+          VIEW 2: ROUTE INDENT DETAILS (Prompt Section 2)
+          ========================================================================= */}
+      {viewMode === 'DETAILS' && selectedRoute && (
+        <div style={{ padding: '16px', background: '#f8fafc', minHeight: '100vh' }}>
+          {/* Header Bar */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
+            <button
+              type="button"
+              onClick={() => setViewMode('CALENDAR')}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '8px 12px',
+                background: '#ffffff',
+                color: '#334155',
+                border: '1px solid #cbd5e1',
+                borderRadius: '8px',
+                fontWeight: 700,
+                fontSize: '0.84rem',
+                cursor: 'pointer'
+              }}
+            >
+              <ArrowLeft size={16} />
+              <span>Back</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setViewMode('EDIT')}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '8px 16px',
+                background: '#ea580c',
+                color: '#ffffff',
+                border: 'none',
+                borderRadius: '8px',
+                fontWeight: 800,
+                fontSize: '0.84rem',
+                cursor: 'pointer',
+                boxShadow: '0 2px 6px rgba(234, 88, 12, 0.3)'
+              }}
+            >
+              <Edit3 size={16} />
+              <span>Edit Quantities</span>
+            </button>
           </div>
 
-          {/* 3 Core Profit Metrics Cards */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px', marginBottom: '20px' }}>
-            <div style={{ background: '#fff7ed', borderRadius: '14px', padding: '16px', border: '1px solid #fed7aa' }}>
-              <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#c2410c', textTransform: 'uppercase' }}>
-                1. KMF Inward Indent Cost
-              </div>
-              <div style={{ fontSize: '1.5rem', fontWeight: 900, color: '#ea580c', marginTop: '4px' }}>
-                {formatINR(totals.totalInwardCost)}
-              </div>
-              <div style={{ fontSize: '0.75rem', color: '#9a3412', marginTop: '4px' }}>
-                {formatUnits(totals.totalInwardQty)} packets purchased from dairy
-              </div>
-            </div>
-
-            <div style={{ background: '#f0fdf4', borderRadius: '14px', padding: '16px', border: '1px solid #bbf7d0' }}>
-              <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#166534', textTransform: 'uppercase' }}>
-                2. Shop Retail Value (MRP)
-              </div>
-              <div style={{ fontSize: '1.5rem', fontWeight: 900, color: '#16a34a', marginTop: '4px' }}>
-                {formatINR(totals.totalPotentialSales)}
-              </div>
-              <div style={{ fontSize: '0.75rem', color: '#15803d', marginTop: '4px' }}>
-                Full retail selling price of indent
-              </div>
-            </div>
-
-            <div style={{ background: '#eff6ff', borderRadius: '14px', padding: '16px', border: '1.5px solid #93c5fd' }}>
-              <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#1e40af', textTransform: 'uppercase' }}>
-                3. Net Shop Profit Expected
-              </div>
-              <div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#2563eb', marginTop: '4px' }}>
-                +{formatINR(totals.totalPotentialProfit)}
-              </div>
-              <div style={{ fontSize: '0.75rem', color: '#1d4ed8', marginTop: '4px', fontWeight: 800 }}>
-                Margin: {totals.totalPotentialSales > 0 ? ((totals.totalPotentialProfit / totals.totalPotentialSales) * 100).toFixed(1) : 0}%
-              </div>
-            </div>
-          </div>
-
-          {/* Past 7 Days & Monthly Profit Breakdown */}
-          {summary && (
-            <div style={{
-              background: '#f8fafc',
-              borderRadius: '14px',
+          {/* Route Summary Card */}
+          <div
+            style={{
+              background: '#ffffff',
+              border: '1px solid #e2e8f0',
+              borderRadius: '12px',
               padding: '16px',
-              marginBottom: '20px',
-              border: '1px solid #e2e8f0'
-            }}>
-              <h3 style={{ fontSize: '0.95rem', fontWeight: 800, color: '#334155', margin: '0 0 10px 0' }}>
-                Historical Parlour Profit Summary
-              </h3>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                <div style={{ background: '#ffffff', padding: '12px 14px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
-                  <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 800 }}>LAST 7 DAYS NET PROFIT</div>
-                  <div style={{ fontSize: '1.25rem', fontWeight: 900, color: '#16a34a', marginTop: '2px' }}>
-                    {formatINR(summary.weekly?.net_weekly_profit || 0)}
-                  </div>
-                  <div style={{ fontSize: '0.72rem', color: '#94a3b8', marginTop: '2px' }}>
-                    {summary.weekly?.total_days_recorded || 0} days recorded
-                  </div>
+              marginBottom: '16px',
+              boxShadow: '0 2px 4px rgba(0,0,0,0.04)'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 900, color: '#0f172a' }}>
+                  Route {selectedRoute.name} ({selectedShift})
+                </h2>
+                <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '2px' }}>
+                  Date: <strong style={{ color: '#ea580c' }}>{selectedDateFormatted}</strong> • Route #{selectedRoute.id}
                 </div>
+              </div>
 
-                <div style={{ background: '#ffffff', padding: '12px 14px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
-                  <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 800 }}>THIS MONTH'S TOTAL PROFIT</div>
-                  <div style={{ fontSize: '1.25rem', fontWeight: 900, color: '#0284c7', marginTop: '2px' }}>
-                    {formatINR(summary.monthly?.net_monthly_profit || 0)}
-                  </div>
-                  <div style={{ fontSize: '0.72rem', color: '#94a3b8', marginTop: '2px' }}>
-                    Recorded in {summary.month}
-                  </div>
+              {/* Shift Switcher */}
+              <div style={{ display: 'flex', background: '#f1f5f9', borderRadius: '8px', padding: '3px' }}>
+                <button
+                  type="button"
+                  onClick={() => handleOpenRouteIndent(selectedRoute, 'AM', 'DETAILS')}
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: '6px',
+                    border: 'none',
+                    background: selectedShift === 'AM' ? '#ea580c' : 'transparent',
+                    color: selectedShift === 'AM' ? '#ffffff' : '#64748b',
+                    fontWeight: 800,
+                    fontSize: '0.78rem',
+                    cursor: 'pointer'
+                  }}
+                >
+                  AM
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleOpenRouteIndent(selectedRoute, 'PM', 'DETAILS')}
+                  style={{
+                    padding: '5px 12px',
+                    borderRadius: '6px',
+                    border: 'none',
+                    background: selectedShift === 'PM' ? '#ea580c' : 'transparent',
+                    color: selectedShift === 'PM' ? '#ffffff' : '#64748b',
+                    fontWeight: 800,
+                    fontSize: '0.78rem',
+                    cursor: 'pointer'
+                  }}
+                >
+                  PM
+                </button>
+              </div>
+            </div>
+
+            {/* Top Cards: Total Indent Cost & Expected Shop Profit (Prompt Section 2) */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '14px' }}>
+              <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 700, textTransform: 'uppercase' }}>
+                  Total Indent Cost
+                </div>
+                <div style={{ fontSize: '1.25rem', fontWeight: 900, color: '#0f172a', marginTop: '2px' }}>
+                  {formatINR(currentIndentTotals.totalCost)}
+                </div>
+                <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                  {currentIndentTotals.totalPackets} pkts indented
+                </div>
+              </div>
+
+              <div style={{ background: 'rgba(34, 197, 94, 0.1)', padding: '12px', borderRadius: '8px', border: '1px solid rgba(34, 197, 94, 0.3)' }}>
+                <div style={{ fontSize: '0.72rem', color: '#16a34a', fontWeight: 800, textTransform: 'uppercase' }}>
+                  Expected Shop Profit
+                </div>
+                <div style={{ fontSize: '1.25rem', fontWeight: 900, color: '#15803d', marginTop: '2px' }}>
+                  {formatINR(currentIndentTotals.expectedProfit)}
+                </div>
+                <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+                  Expected MRP: {formatINR(currentIndentTotals.expectedSelling)}
                 </div>
               </div>
             </div>
-          )}
+          </div>
 
-          {/* Product Margin Table */}
-          <div>
-            <h3 style={{ fontSize: '1rem', fontWeight: 800, color: '#334155', marginBottom: '10px' }}>
-              Item-by-Item Profit Breakdown
-            </h3>
+          {/* Product Items Table (Prompt Section 2) */}
+          <div
+            style={{
+              background: '#ffffff',
+              border: '1px solid #e2e8f0',
+              borderRadius: '12px',
+              padding: '16px',
+              boxShadow: '0 2px 4px rgba(0,0,0,0.04)'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+              <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#0f172a' }}>
+                Product Breakdown
+              </div>
+              <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
+                Showing {filteredDetailsItems.length} of {indentItems.filter((it) => (it.inward_qty || 0) > 0).length} products
+              </span>
+            </div>
+
+            {/* Search Input for View 2 */}
+            <div style={{ position: 'relative', marginBottom: '12px' }}>
+              <Search
+                size={16}
+                color="#94a3b8"
+                style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }}
+              />
+              <input
+                type="text"
+                placeholder="Search products (e.g. Toned, Curd, Special, 500ml)..."
+                value={detailsSearchQuery}
+                onChange={(e) => setDetailsSearchQuery(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '9px 36px 9px 36px',
+                  background: '#f8fafc',
+                  color: '#0f172a',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '8px',
+                  fontSize: '0.84rem',
+                  outline: 'none'
+                }}
+              />
+              {detailsSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setDetailsSearchQuery('')}
+                  style={{
+                    position: 'absolute',
+                    right: '10px',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    background: '#e2e8f0',
+                    border: 'none',
+                    borderRadius: '50%',
+                    width: '20px',
+                    height: '20px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    color: '#64748b'
+                  }}
+                  title="Clear search"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+
+            {/* Category Pills if multiple categories exist */}
+            {availableDetailsCategories.length > 2 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '12px' }}>
+                {availableDetailsCategories.map((cat) => {
+                  const isActive = detailsCategoryFilter === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setDetailsCategoryFilter(cat)}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '6px',
+                        fontSize: '0.72rem',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        border: isActive ? '1px solid #ea580c' : '1px solid #cbd5e1',
+                        background: isActive ? '#ea580c' : '#ffffff',
+                        color: isActive ? '#ffffff' : '#64748b'
+                      }}
+                    >
+                      {cat}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.82rem' }}>
                 <thead>
-                  <tr style={{ background: '#f1f5f9', borderBottom: '2px solid #cbd5e1', textAlign: 'left' }}>
-                    <th style={{ padding: '8px 10px' }}>Product</th>
-                    <th style={{ padding: '8px 10px' }}>Inward Cost</th>
-                    <th style={{ padding: '8px 10px' }}>Shop MRP</th>
-                    <th style={{ padding: '8px 10px' }}>Profit / Pkt</th>
-                    <th style={{ padding: '8px 10px' }}>Ordered Qty</th>
-                    <th style={{ padding: '8px 10px', textAlign: 'right' }}>Total Profit</th>
+                  <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
+                    <th style={{ padding: '8px 10px', fontWeight: 700 }}>Product</th>
+                    <th style={{ padding: '8px 10px', fontWeight: 700, textAlign: 'center' }}>Qty (pkts)</th>
+                    <th style={{ padding: '8px 10px', fontWeight: 700, textAlign: 'right' }}>Purchase</th>
+                    <th style={{ padding: '8px 10px', fontWeight: 700, textAlign: 'right' }}>MRP</th>
+                    <th style={{ padding: '8px 10px', fontWeight: 700, textAlign: 'right' }}>Profit/Pkt</th>
+                    <th style={{ padding: '8px 10px', fontWeight: 700, textAlign: 'right' }}>Total Cost</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {items.filter(it => (Number(it.inward_qty) || 0) > 0).map((it, idx) => {
-                    const qty = Number(it.inward_qty) || 0;
-                    const pPrice = Number(it.purchase_price) || 0;
-                    const sPrice = Number(it.selling_price) || 0;
-                    const margin = sPrice - pPrice;
-                    const marginPct = sPrice > 0 ? ((margin / sPrice) * 100).toFixed(1) : 0;
-                    const totalProfit = qty * margin;
+                  {filteredDetailsItems.map((it, idx) => (
+                    <tr key={it._uid || it.product_id || idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                      <td style={{ padding: '8px 10px', fontWeight: 700, color: '#1e293b' }}>
+                        <div>{it.product_name}</div>
+                        <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>{it.unit_label}</span>
+                      </td>
+                      <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 800, color: '#0284c7' }}>
+                        {it.inward_qty}
+                      </td>
+                      <td style={{ padding: '8px 10px', textAlign: 'right', color: '#64748b' }}>
+                        {formatINR(it.purchase_price)}
+                      </td>
+                      <td style={{ padding: '8px 10px', textAlign: 'right', color: '#64748b' }}>
+                        {formatINR(it.selling_price)}
+                      </td>
+                      <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 700, color: '#15803d' }}>
+                        {formatINR(it.margin_per_unit)}
+                      </td>
+                      <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 800, color: '#0f172a' }}>
+                        {formatINR(it.inward_qty * it.purchase_price)}
+                      </td>
+                    </tr>
+                  ))}
 
-                    return (
-                      <tr key={idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                        <td style={{ padding: '10px 10px', fontWeight: 700, color: '#1e293b' }}>
-                          {it.product_name} {it.item_code}
-                        </td>
-                        <td style={{ padding: '10px 10px', color: '#64748b' }}>₹{pPrice.toFixed(2)}</td>
-                        <td style={{ padding: '10px 10px', fontWeight: 700, color: '#334155' }}>₹{sPrice.toFixed(2)}</td>
-                        <td style={{ padding: '10px 10px' }}>
-                          <span style={{ color: '#16a34a', fontWeight: 800 }}>+₹{margin.toFixed(2)}</span>
-                          <span style={{ fontSize: '0.7rem', color: '#15803d', marginLeft: '4px' }}>({marginPct}%)</span>
-                        </td>
-                        <td style={{ padding: '10px 10px', fontWeight: 800, color: '#ea580c' }}>{qty} Pkts</td>
-                        <td style={{ padding: '10px 10px', textAlign: 'right', fontWeight: 900, color: '#16a34a' }}>
-                          +{formatINR(totalProfit)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-
-                  {totals.orderedProductsCount === 0 && (
+                  {filteredDetailsItems.length === 0 && (
                     <tr>
-                      <td colSpan="6" style={{ textAlign: 'center', padding: '24px', color: '#94a3b8' }}>
-                        No items entered in today's indent yet. Enter quantities in the Indent Entry tab to see profit!
+                      <td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: '#94a3b8' }}>
+                        {detailsSearchQuery || detailsCategoryFilter !== 'ALL' ? (
+                          <div>
+                            <div>No products matching your search filter.</div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDetailsSearchQuery('');
+                                setDetailsCategoryFilter('ALL');
+                              }}
+                              style={{
+                                marginTop: '8px',
+                                background: 'none',
+                                border: 'none',
+                                color: '#ea580c',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                fontSize: '0.8rem'
+                              }}
+                            >
+                              Clear Search & Filters
+                            </button>
+                          </div>
+                        ) : (
+                          <div>
+                            No product quantities entered yet.
+                            <div style={{ marginTop: '8px' }}>
+                              <button
+                                type="button"
+                                onClick={() => setViewMode('EDIT')}
+                                style={{
+                                  padding: '6px 14px',
+                                  background: '#ea580c',
+                                  color: '#ffffff',
+                                  border: 'none',
+                                  borderRadius: '6px',
+                                  fontWeight: 700,
+                                  cursor: 'pointer'
+                                }}
+                              >
+                                + Enter Quantities
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   )}
@@ -1076,272 +1180,421 @@ export default function DailyIndentPage() {
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* TAB 3: DAY CLOSE & STOCK RECONCILIATION                                   */}
-      {/* ========================================================================= */}
-      {activeTab === 'CLOSING' && (
-        <div style={{ background: '#ffffff', borderRadius: '18px', padding: '20px', boxShadow: '0 4px 20px rgba(0,0,0,0.06)', border: '1px solid #f1f5f9' }}>
-          <div style={{ marginBottom: '16px' }}>
-            <h2 style={{ fontSize: '1.35rem', fontWeight: 900, color: '#0f172a', margin: 0 }}>
-              Day Close & Stock Reconciliation
-            </h2>
-            <p style={{ fontSize: '0.82rem', color: '#64748b', margin: '3px 0 0' }}>
-              Count closing stock & carry forward unsold packets as tomorrow's opening stock
-            </p>
-          </div>
-
-          <div style={{ overflowX: 'auto', marginBottom: '20px' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
-              <thead>
-                <tr style={{ background: '#f1f5f9', borderBottom: '2px solid #cbd5e1', textAlign: 'left' }}>
-                  <th style={{ padding: '8px 10px' }}>Product</th>
-                  <th style={{ padding: '8px 10px' }}>Opening</th>
-                  <th style={{ padding: '8px 10px' }}>Inward</th>
-                  <th style={{ padding: '8px 10px' }}>Closing Leftover</th>
-                  <th style={{ padding: '8px 10px' }}>Damage/Leak</th>
-                  <th style={{ padding: '8px 10px', textAlign: 'right' }}>Actual Sold</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((it, idx) => {
-                  const avail = (Number(it.opening_stock) || 0) + (Number(it.inward_qty) || 0);
-                  const closing = Number(it.closing_stock) || 0;
-                  const damage = Number(it.damaged_qty) || 0;
-                  const missing = Number(it.missing_qty) || 0;
-                  const sold = Math.max(0, avail - (closing + damage + missing));
-
-                  return (
-                    <tr key={idx} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                      <td style={{ padding: '10px 10px', fontWeight: 700, color: '#1e293b' }}>
-                        {it.product_name}
-                      </td>
-                      <td style={{ padding: '10px 10px', color: '#64748b' }}>{it.opening_stock}</td>
-                      <td style={{ padding: '10px 10px', fontWeight: 800, color: '#ea580c' }}>{it.inward_qty}</td>
-                      <td style={{ padding: '10px 10px' }}>
-                        <input
-                          type="number"
-                          min="0"
-                          value={it.closing_stock === 0 ? '' : it.closing_stock}
-                          placeholder="0"
-                          onChange={(e) => handleUpdateStockField(it, 'closing_stock', e.target.value)}
-                          style={{
-                            width: '60px',
-                            padding: '4px',
-                            border: '1px solid #cbd5e1',
-                            borderRadius: '6px',
-                            fontWeight: 700,
-                            textAlign: 'center'
-                          }}
-                        />
-                      </td>
-                      <td style={{ padding: '10px 10px' }}>
-                        <input
-                          type="number"
-                          min="0"
-                          value={it.damaged_qty === 0 ? '' : it.damaged_qty}
-                          placeholder="0"
-                          onChange={(e) => handleUpdateStockField(it, 'damaged_qty', e.target.value)}
-                          style={{
-                            width: '50px',
-                            padding: '4px',
-                            border: '1px solid #fca5a5',
-                            borderRadius: '6px',
-                            fontWeight: 700,
-                            textAlign: 'center',
-                            color: '#dc2626'
-                          }}
-                        />
-                      </td>
-                      <td style={{ padding: '10px 10px', textAlign: 'right', fontWeight: 900, color: '#16a34a' }}>
-                        {sold} Pkts
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          <div style={{ display: 'flex', gap: '12px' }}>
+      {/* =========================================================================
+          VIEW 3: EDIT INDENT INTERFACE (Prompt Section 3 & 4)
+          ========================================================================= */}
+      {viewMode === 'EDIT' && selectedRoute && (
+        <div style={{ padding: '16px', background: '#f8fafc', minHeight: '100vh' }}>
+          {/* Header */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
             <button
               type="button"
-              onClick={() => handleSaveIndent()}
-              disabled={saving}
+              onClick={() => setViewMode('DETAILS')}
               style={{
-                flex: 1,
-                padding: '14px',
-                borderRadius: '12px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '8px 12px',
+                background: '#ffffff',
+                color: '#334155',
                 border: '1px solid #cbd5e1',
-                background: '#f8fafc',
-                fontWeight: 800,
-                fontSize: '0.9rem',
+                borderRadius: '8px',
+                fontWeight: 700,
+                fontSize: '0.84rem',
                 cursor: 'pointer'
               }}
             >
-              Save Stock Numbers
+              <ArrowLeft size={16} />
+              <span>Cancel</span>
             </button>
 
             <button
               type="button"
-              onClick={handleCloseDayAndCarryForward}
-              disabled={pushing}
+              disabled={saving}
+              onClick={handleSaveIndent}
               style={{
-                flex: 1.5,
-                padding: '14px',
-                borderRadius: '12px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '9px 20px',
+                background: saving ? '#94a3b8' : '#15803d',
+                color: '#ffffff',
                 border: 'none',
-                background: '#0284c7',
-                color: 'white',
-                fontWeight: 900,
-                fontSize: '0.9rem',
-                cursor: 'pointer',
-                boxShadow: '0 4px 12px rgba(2, 132, 199, 0.35)'
+                borderRadius: '8px',
+                fontWeight: 800,
+                fontSize: '0.88rem',
+                cursor: saving ? 'not-allowed' : 'pointer',
+                boxShadow: '0 2px 6px rgba(21, 128, 61, 0.3)'
               }}
             >
-              {pushing ? 'Closing Day...' : 'Close Day & Carry Forward to Tomorrow'}
+              <Save size={16} />
+              <span>{saving ? 'Saving...' : 'Submit & Save Indent'}</span>
             </button>
           </div>
-        </div>
-      )}
 
-      {/* Add Product to Indent Modal */}
-      {showAddProductModal && (
-        <div style={{
-          position: 'fixed',
-          inset: 0,
-          background: 'rgba(15, 23, 42, 0.65)',
-          backdropFilter: 'blur(3px)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          zIndex: 10000,
-          padding: '16px'
-        }}>
-          <div style={{
-            background: '#ffffff',
-            borderRadius: '16px',
-            width: '100%',
-            maxWidth: '520px',
-            maxHeight: '85vh',
-            display: 'flex',
-            flexDirection: 'column',
-            boxShadow: '0 20px 40px rgba(0,0,0,0.25)',
-            overflow: 'hidden'
-          }}>
-            <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
-                <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 900, color: '#1e293b' }}>
-                  Add Product to Indent
-                </h3>
-                <p style={{ margin: '3px 0 0', fontSize: '0.8rem', color: '#64748b' }}>
-                  Select any active catalogue product to enter procurement quantities
-                </p>
+          {/* Dynamic Top Live Summary Banner */}
+          <div
+            style={{
+              background: '#ffffff',
+              border: '1px solid #ea580c',
+              borderRadius: '12px',
+              padding: '14px 16px',
+              marginBottom: '14px',
+              boxShadow: '0 2px 6px rgba(234, 88, 12, 0.08)'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+              <div style={{ fontSize: '0.92rem', fontWeight: 900, color: '#0f172a' }}>
+                Route {selectedRoute.name} ({selectedShift}) — {selectedDateFormatted}
               </div>
-              <button
-                type="button"
-                onClick={() => { setShowAddProductModal(false); setAddProductSearch(''); }}
-                style={{ background: 'none', border: 'none', fontSize: '1.3rem', cursor: 'pointer', color: '#64748b' }}
-              >
-                ✕
-              </button>
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    setSelectedDate(e.target.value);
+                    if (!e.target.value.startsWith(activeMonthStr)) {
+                      setActiveMonthStr(e.target.value.substring(0, 7));
+                    }
+                  }
+                }}
+                style={{
+                  background: '#f8fafc',
+                  color: '#0f172a',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '6px',
+                  padding: '4px 8px',
+                  fontSize: '0.78rem',
+                  fontWeight: 700
+                }}
+              />
             </div>
 
-            <div style={{ padding: '12px 20px', borderBottom: '1px solid #f1f5f9' }}>
-              <div style={{ display: 'flex', alignItems: 'center', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '6px 10px', gap: '8px' }}>
-                <Search size={16} color="#64748b" />
-                <input
-                  type="text"
-                  placeholder="Search catalogue products..."
-                  value={addProductSearch}
-                  onChange={(e) => setAddProductSearch(e.target.value)}
-                  style={{ border: 'none', background: 'transparent', outline: 'none', width: '100%', fontSize: '0.86rem' }}
-                  autoFocus
-                />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+              <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '6px' }}>
+                <div style={{ fontSize: '0.7rem', color: '#64748b' }}>Live Total Cost</div>
+                <div style={{ fontSize: '1.15rem', fontWeight: 900, color: '#0f172a' }}>
+                  {formatINR(currentIndentTotals.totalCost)}
+                </div>
+                <div style={{ fontSize: '0.68rem', color: '#64748b' }}>
+                  {currentIndentTotals.totalPackets} pkts total
+                </div>
+              </div>
+
+              <div style={{ background: 'rgba(34, 197, 94, 0.08)', padding: '8px 10px', borderRadius: '6px', border: '1px solid rgba(34, 197, 94, 0.25)' }}>
+                <div style={{ fontSize: '0.7rem', color: '#16a34a', fontWeight: 700 }}>Live Expected Profit</div>
+                <div style={{ fontSize: '1.15rem', fontWeight: 900, color: '#15803d' }}>
+                  {formatINR(currentIndentTotals.expectedProfit)}
+                </div>
+                <div style={{ fontSize: '0.68rem', color: '#64748b' }}>
+                  MRP: {formatINR(currentIndentTotals.expectedSelling)}
+                </div>
               </div>
             </div>
+          </div>
 
-            <div style={{ padding: '10px 20px', overflowY: 'auto', flex: 1, maxHeight: '55vh' }}>
-              {availableCatalogProducts.length === 0 ? (
-                <div style={{ padding: '30px 10px', textAlign: 'center', color: '#64748b', fontSize: '0.88rem' }}>
-                  {addProductSearch.trim()
-                    ? 'No matching unadded products found in catalogue.'
-                    : 'All active products from your catalogue are already in today\'s indent!'}
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {availableCatalogProducts.map((p) => {
-                    const cost = Number(p.purchase_price || 0);
-                    const mrp = Number(p.selling_price || 0);
-                    const margin = mrp - cost;
-
-                    return (
-                      <div
-                        key={p.id}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          padding: '10px 14px',
-                          borderRadius: '10px',
-                          border: '1px solid #e2e8f0',
-                          background: '#f8fafc',
-                          gap: '10px'
-                        }}
-                      >
-                        <div>
-                          <div style={{ fontWeight: 800, fontSize: '0.9rem', color: '#1e293b' }}>
-                            {p.name} {p.variant_label ? `(${p.variant_label})` : ''}
-                          </div>
-                          <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px' }}>
-                            Category: <strong>{p.category || 'Dairy'}</strong> • MRP: <strong>₹{mrp.toFixed(2)}</strong>
-                            {cost > 0 && <span> • Cost: <strong>₹{cost.toFixed(2)}</strong></span>}
-                            {cost > 0 && <span style={{ color: '#16a34a', marginLeft: '6px', fontWeight: 800 }}>+₹{margin.toFixed(2)}/pkt</span>}
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => handleAddProductToIndent(p)}
-                          style={{
-                            padding: '6px 14px',
-                            borderRadius: '8px',
-                            background: '#ea580c',
-                            color: '#ffffff',
-                            fontWeight: 800,
-                            fontSize: '0.82rem',
-                            border: 'none',
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            whiteSpace: 'nowrap'
-                          }}
-                        >
-                          <Plus size={15} />
-                          <span>Add</span>
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
+          {/* Search & Category Filter Controls */}
+          <div
+            style={{
+              background: '#ffffff',
+              border: '1px solid #e2e8f0',
+              borderRadius: '12px',
+              padding: '12px 14px',
+              marginBottom: '14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px'
+            }}
+          >
+            {/* Search Input */}
+            <div style={{ position: 'relative' }}>
+              <Search size={16} color="#94a3b8" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
+              <input
+                type="text"
+                placeholder="Search products (Toned, Curd, Shubham, 500ml)..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '9px 36px 9px 36px',
+                  background: '#f8fafc',
+                  color: '#0f172a',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '6px',
+                  fontSize: '0.84rem',
+                  outline: 'none'
+                }}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  style={{
+                    position: 'absolute',
+                    right: '10px',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    background: '#e2e8f0',
+                    border: 'none',
+                    borderRadius: '50%',
+                    width: '20px',
+                    height: '20px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    color: '#64748b'
+                  }}
+                  title="Clear search"
+                >
+                  <X size={12} />
+                </button>
               )}
             </div>
 
-            <div style={{ padding: '12px 20px', borderTop: '1px solid #e2e8f0', background: '#f8fafc', textAlign: 'right' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+              {/* Category Pills */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                {availableCategories.map((cat) => {
+                  const isActive = categoryFilter === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setCategoryFilter(cat)}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '6px',
+                        fontSize: '0.72rem',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        border: isActive ? '1px solid #ea580c' : '1px solid #cbd5e1',
+                        background: isActive ? '#ea580c' : '#ffffff',
+                        color: isActive ? '#ffffff' : '#64748b'
+                      }}
+                    >
+                      {cat}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <span style={{ fontSize: '0.74rem', color: '#64748b' }}>
+                Showing {filteredItems.length} of {indentItems.length} products
+              </span>
+            </div>
+          </div>
+
+          {/* Product Items Table with Steppers & Direct Input */}
+          <div
+            style={{
+              background: '#ffffff',
+              border: '1px solid #e2e8f0',
+              borderRadius: '12px',
+              padding: '14px',
+              boxShadow: '0 2px 4px rgba(0,0,0,0.04)'
+            }}
+          >
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.82rem' }}>
+                <thead>
+                  <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
+                    <th style={{ padding: '8px 10px', fontWeight: 700 }}>Product</th>
+                    <th style={{ padding: '8px 10px', fontWeight: 700, textAlign: 'center', minWidth: '150px' }}>Quantity</th>
+                    <th style={{ padding: '8px 10px', fontWeight: 700, textAlign: 'right' }}>Cost</th>
+                    <th style={{ padding: '8px 10px', fontWeight: 700, textAlign: 'right' }}>Profit/Pkt</th>
+                    <th style={{ padding: '8px 10px', fontWeight: 700, textAlign: 'right' }}>Total Cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredItems.map((it, idx) => {
+                    const hasQty = (it.inward_qty || 0) > 0;
+                    const cost = (it.inward_qty || 0) * (it.purchase_price || 0);
+
+                    return (
+                      <tr
+                        key={it._uid || it.product_id || idx}
+                        style={{
+                          borderBottom: '1px solid #f1f5f9',
+                          background: hasQty ? 'rgba(234, 88, 12, 0.04)' : 'transparent'
+                        }}
+                      >
+                        {/* Product Name */}
+                        <td style={{ padding: '8px 10px', fontWeight: 700, color: '#1e293b' }}>
+                          <div>{it.product_name}</div>
+                          <span style={{ fontSize: '0.7rem', color: '#94a3b8' }}>
+                            {it.item_code} {it.unit_label && `• ${it.unit_label}`}
+                          </span>
+                        </td>
+
+                        {/* Stepper Quantity Controls */}
+                        <td style={{ padding: '6px 10px', textAlign: 'center' }}>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleAdjustItemQty(it, -1)}
+                              disabled={it.inward_qty <= 0}
+                              style={{
+                                width: '26px',
+                                height: '26px',
+                                background: '#f1f5f9',
+                                color: it.inward_qty > 0 ? '#0f172a' : '#cbd5e1',
+                                border: '1px solid #cbd5e1',
+                                borderRadius: '4px',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: it.inward_qty > 0 ? 'pointer' : 'not-allowed',
+                                fontWeight: 900
+                              }}
+                            >
+                              <Minus size={12} />
+                            </button>
+
+                            <input
+                              type="number"
+                              min="0"
+                              value={it.inward_qty === 0 ? '' : it.inward_qty}
+                              placeholder="0"
+                              onChange={(e) => handleUpdateItemQty(it, e.target.value)}
+                              style={{
+                                width: '50px',
+                                padding: '4px',
+                                textAlign: 'center',
+                                background: '#ffffff',
+                                color: hasQty ? '#ea580c' : '#0f172a',
+                                border: hasQty ? '1.5px solid #ea580c' : '1px solid #cbd5e1',
+                                borderRadius: '4px',
+                                fontWeight: 800,
+                                fontSize: '0.86rem'
+                              }}
+                            />
+
+                            <button
+                              type="button"
+                              onClick={() => handleAdjustItemQty(it, 1)}
+                              style={{
+                                width: '26px',
+                                height: '26px',
+                                background: '#f1f5f9',
+                                color: '#0f172a',
+                                border: '1px solid #cbd5e1',
+                                borderRadius: '4px',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                                fontWeight: 900
+                              }}
+                            >
+                              <Plus size={12} />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleAdjustItemQty(it, 10)}
+                              style={{
+                                padding: '3px 5px',
+                                background: '#f8fafc',
+                                color: '#64748b',
+                                border: '1px solid #cbd5e1',
+                                borderRadius: '4px',
+                                fontSize: '0.66rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              +10
+                            </button>
+                          </div>
+                        </td>
+
+                        {/* Purchase Price */}
+                        <td style={{ padding: '8px 10px', textAlign: 'right', color: '#64748b' }}>
+                          {formatINR(it.purchase_price)}
+                        </td>
+
+                        {/* Profit per Packet */}
+                        <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 700, color: '#15803d' }}>
+                          {formatINR(it.margin_per_unit)}
+                        </td>
+
+                        {/* Line Total Cost */}
+                        <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 800, color: hasQty ? '#0f172a' : '#94a3b8' }}>
+                          {formatINR(cost)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+
+                  {filteredItems.length === 0 && (
+                    <tr>
+                      <td colSpan={5} style={{ padding: '28px 16px', textAlign: 'center', color: '#94a3b8' }}>
+                        <div>No products matching "<strong>{searchQuery}</strong>".</div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery('');
+                            setCategoryFilter('ALL');
+                          }}
+                          style={{
+                            marginTop: '8px',
+                            background: 'none',
+                            border: 'none',
+                            color: '#ea580c',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            fontSize: '0.8rem'
+                          }}
+                        >
+                          Clear Search & Filters
+                        </button>
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Bottom Save Action */}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '16px', gap: '10px' }}>
               <button
                 type="button"
-                onClick={() => { setShowAddProductModal(false); setAddProductSearch(''); }}
+                onClick={() => setViewMode('DETAILS')}
                 style={{
                   padding: '8px 16px',
-                  borderRadius: '8px',
+                  background: '#f1f5f9',
+                  color: '#64748b',
                   border: '1px solid #cbd5e1',
-                  background: '#ffffff',
+                  borderRadius: '6px',
                   fontWeight: 700,
-                  fontSize: '0.85rem',
+                  fontSize: '0.84rem',
                   cursor: 'pointer'
                 }}
               >
-                Close
+                Cancel
+              </button>
+
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleSaveIndent}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '8px 20px',
+                  background: saving ? '#94a3b8' : '#15803d',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: '6px',
+                  fontWeight: 800,
+                  fontSize: '0.86rem',
+                  cursor: saving ? 'not-allowed' : 'pointer'
+                }}
+              >
+                <Save size={15} />
+                <span>{saving ? 'Saving...' : 'Submit & Save Indent'}</span>
               </button>
             </div>
           </div>

@@ -14,6 +14,7 @@ router.get('/', verifyToken, async (req, res) => {
 
     let query = `
       SELECT r.*,
+             COALESCE(NULLIF(r.incharge_name, ''), u.name) as incharge_name,
              u.name as delivery_boy_name,
              u.phone as delivery_boy_phone,
              u.username as delivery_boy_username,
@@ -77,6 +78,7 @@ router.get('/:id', verifyToken, async (req, res) => {
 
     const route = await db.prepare(`
       SELECT r.*,
+             COALESCE(NULLIF(r.incharge_name, ''), u.name) as incharge_name,
              u.name as delivery_boy_name,
              u.phone as delivery_boy_phone,
              u.username as delivery_boy_username
@@ -126,7 +128,7 @@ router.get('/:id', verifyToken, async (req, res) => {
 // Create new route (Admin only)
 router.post('/', requireAdmin, async (req, res) => {
   try {
-    const { name, description, delivery_boy_id, status } = req.body;
+    const { name, description, delivery_boy_id, incharge_name, status } = req.body;
     if (!name || !name.trim()) {
       return res.status(400).json({ error: 'Route name is required' });
     }
@@ -134,6 +136,7 @@ router.post('/', requireAdmin, async (req, res) => {
     const agentId = req.agentId || 1;
     const cleanName = name.trim();
     const cleanDesc = description ? description.trim() : null;
+    const cleanIncharge = incharge_name !== undefined ? (incharge_name ? incharge_name.trim() : null) : null;
     const cleanStatus = status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE';
     const cleanDboyId = delivery_boy_id ? parseInt(delivery_boy_id, 10) || null : null;
 
@@ -147,11 +150,20 @@ router.post('/', requireAdmin, async (req, res) => {
     }
 
     const result = await db.prepare(`
-      INSERT INTO routes (name, description, delivery_boy_id, status, agent_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
-    `).run(cleanName, cleanDesc, cleanDboyId, cleanStatus, agentId);
+      INSERT INTO routes (name, description, delivery_boy_id, incharge_name, status, agent_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
+    `).run(cleanName, cleanDesc, cleanDboyId, cleanIncharge, cleanStatus, agentId);
 
-    const created = await db.prepare('SELECT * FROM routes WHERE id = ?').get(result.lastInsertRowid);
+    const created = await db.prepare(`
+      SELECT r.*,
+             COALESCE(NULLIF(r.incharge_name, ''), u.name) as incharge_name,
+             u.name as delivery_boy_name,
+             u.phone as delivery_boy_phone,
+             u.username as delivery_boy_username
+      FROM routes r
+      LEFT JOIN users u ON r.delivery_boy_id = u.id
+      WHERE r.id = ?
+    `).get(result.lastInsertRowid);
     res.status(201).json(created);
   } catch (err) {
     console.error('Create route error:', err);
@@ -170,9 +182,10 @@ router.put('/:id', requireAdmin, async (req, res) => {
       return res.status(404).json({ error: 'Route not found' });
     }
 
-    const { name, description, delivery_boy_id, status } = req.body;
+    const { name, description, delivery_boy_id, incharge_name, status } = req.body;
     const newName = name !== undefined ? name.trim() : existing.name;
     const newDesc = description !== undefined ? (description ? description.trim() : null) : existing.description;
+    const newIncharge = incharge_name !== undefined ? (incharge_name ? incharge_name.trim() : null) : existing.incharge_name;
     const newStatus = status !== undefined ? (status === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE') : existing.status;
     const newDboyId = delivery_boy_id !== undefined ? (delivery_boy_id ? parseInt(delivery_boy_id, 10) || null : null) : existing.delivery_boy_id;
 
@@ -190,9 +203,9 @@ router.put('/:id', requireAdmin, async (req, res) => {
 
     await db.prepare(`
       UPDATE routes
-      SET name = ?, description = ?, delivery_boy_id = ?, status = ?, updated_at = datetime('now', 'localtime')
+      SET name = ?, description = ?, delivery_boy_id = ?, incharge_name = ?, status = ?, updated_at = datetime('now', 'localtime')
       WHERE id = ? AND COALESCE(agent_id, 1) = ?
-    `).run(newName, newDesc, newDboyId, newStatus, routeId, agentId);
+    `).run(newName, newDesc, newDboyId, newIncharge, newStatus, routeId, agentId);
 
     // If delivery boy changed, synchronize customers and future pending deliveries in this route's zones
     if (delivery_boy_id !== undefined && newDboyId !== existing.delivery_boy_id) {
@@ -234,6 +247,7 @@ router.put('/:id', requireAdmin, async (req, res) => {
 
     const updated = await db.prepare(`
       SELECT r.*,
+             COALESCE(NULLIF(r.incharge_name, ''), u.name) as incharge_name,
              u.name as delivery_boy_name,
              u.phone as delivery_boy_phone,
              u.username as delivery_boy_username

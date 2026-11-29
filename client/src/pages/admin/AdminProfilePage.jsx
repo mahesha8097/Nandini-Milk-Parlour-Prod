@@ -14,7 +14,13 @@ import {
   Upload,
   Trash2,
   PenTool,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Truck,
+  Plus,
+  Edit2,
+  X,
+  RefreshCw,
+  User
 } from 'lucide-react';
 
 export default function AdminProfilePage() {
@@ -58,6 +64,143 @@ export default function AdminProfilePage() {
   const sigInputRef = useRef(null);
   const qrInputRef = useRef(null);
 
+  // Delivery Routes & Indent Incharge State
+  const [routesList, setRoutesList] = useState([]);
+  const [deliveryBoysList, setDeliveryBoysList] = useState([]);
+  const [routesLoading, setRoutesLoading] = useState(false);
+  const [routeSuccess, setRouteSuccess] = useState('');
+  const [routeError, setRouteError] = useState('');
+  const [editingRouteId, setEditingRouteId] = useState(null);
+  const [editingRouteForm, setEditingRouteForm] = useState({
+    name: '',
+    incharge_name: '',
+    description: '',
+    delivery_boy_id: '',
+    status: 'ACTIVE'
+  });
+  const [isAddingRoute, setIsAddingRoute] = useState(false);
+  const [newRouteForm, setNewRouteForm] = useState({
+    name: '',
+    incharge_name: '',
+    description: '',
+    delivery_boy_id: '',
+    status: 'ACTIVE'
+  });
+  const [savingRoute, setSavingRoute] = useState(false);
+
+  const fetchRoutesAndDboys = async () => {
+    try {
+      setRoutesLoading(true);
+      const [rData, dbData] = await Promise.all([
+        api.get('/routes'),
+        api.get('/delivery-boys').catch(() => [])
+      ]);
+      setRoutesList(rData || []);
+      setDeliveryBoysList(dbData || []);
+    } catch (err) {
+      console.warn('Failed to fetch routes in profile:', err);
+    } finally {
+      setRoutesLoading(false);
+    }
+  };
+
+  const startEditRoute = (r) => {
+    setEditingRouteId(r.id);
+    setEditingRouteForm({
+      name: r.name || '',
+      incharge_name: r.incharge_name || r.delivery_boy_name || '',
+      description: r.description || '',
+      delivery_boy_id: r.delivery_boy_id || '',
+      status: r.status || 'ACTIVE'
+    });
+    setRouteError('');
+    setRouteSuccess('');
+  };
+
+  const cancelEditRoute = () => {
+    setEditingRouteId(null);
+    setRouteError('');
+  };
+
+  const handleUpdateRoute = async (e) => {
+    if (e) e.preventDefault();
+    if (!editingRouteForm.name.trim()) {
+      setRouteError('Route name is required');
+      return;
+    }
+    try {
+      setSavingRoute(true);
+      setRouteError('');
+      setRouteSuccess('');
+      await api.put(`/routes/${editingRouteId}`, {
+        name: editingRouteForm.name.trim(),
+        incharge_name: editingRouteForm.incharge_name.trim() || null,
+        description: editingRouteForm.description?.trim() || null,
+        delivery_boy_id: editingRouteForm.delivery_boy_id ? parseInt(editingRouteForm.delivery_boy_id, 10) : null,
+        status: editingRouteForm.status
+      });
+      setRouteSuccess(`Route "${editingRouteForm.name}" updated successfully.`);
+      setEditingRouteId(null);
+      await fetchRoutesAndDboys();
+    } catch (err) {
+      setRouteError(err.message || 'Failed to update route.');
+    } finally {
+      setSavingRoute(false);
+    }
+  };
+
+  const handleCreateRoute = async (e) => {
+    if (e) e.preventDefault();
+    if (!newRouteForm.name.trim()) {
+      setRouteError('Route name is required');
+      return;
+    }
+    try {
+      setSavingRoute(true);
+      setRouteError('');
+      setRouteSuccess('');
+      await api.post('/routes', {
+        name: newRouteForm.name.trim(),
+        incharge_name: newRouteForm.incharge_name.trim() || null,
+        description: newRouteForm.description?.trim() || null,
+        delivery_boy_id: newRouteForm.delivery_boy_id ? parseInt(newRouteForm.delivery_boy_id, 10) : null,
+        status: newRouteForm.status
+      });
+      setRouteSuccess(`Route "${newRouteForm.name}" created successfully.`);
+      setIsAddingRoute(false);
+      setNewRouteForm({
+        name: '',
+        incharge_name: '',
+        description: '',
+        delivery_boy_id: '',
+        status: 'ACTIVE'
+      });
+      await fetchRoutesAndDboys();
+    } catch (err) {
+      setRouteError(err.message || 'Failed to create route.');
+    } finally {
+      setSavingRoute(false);
+    }
+  };
+
+  const handleDeleteRoute = async (routeId, routeName) => {
+    if (!window.confirm(`Are you sure you want to delete route "${routeName}"?`)) {
+      return;
+    }
+    try {
+      setSavingRoute(true);
+      setRouteError('');
+      setRouteSuccess('');
+      await api.delete(`/routes/${routeId}`);
+      setRouteSuccess(`Route "${routeName}" deleted successfully.`);
+      await fetchRoutesAndDboys();
+    } catch (err) {
+      setRouteError(err.message || 'Failed to delete route.');
+    } finally {
+      setSavingRoute(false);
+    }
+  };
+
   const fetchProfile = async () => {
     try {
       setLoading(true);
@@ -90,6 +233,7 @@ export default function AdminProfilePage() {
 
   useEffect(() => {
     fetchProfile();
+    fetchRoutesAndDboys();
   }, []);
 
   const handleLogoUpload = async (e) => {
@@ -754,6 +898,346 @@ export default function AdminProfilePage() {
                 <span>{user?.phone || 'Not provided'}</span>
               </div>
             </div>
+          </div>
+
+          {/* Delivery Routes & Indent Incharge Card */}
+          <div className="card">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Truck size={18} color="var(--primary)" />
+                <h2 style={{ fontSize: '1.125rem', fontWeight: '800' }}>Delivery Routes & Indent Incharges</h2>
+              </div>
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <button
+                  type="button"
+                  onClick={fetchRoutesAndDboys}
+                  className="btn btn-ghost btn-sm"
+                  title="Refresh routes"
+                  disabled={routesLoading}
+                >
+                  <RefreshCw size={14} className={routesLoading ? 'animate-spin' : ''} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAddingRoute(!isAddingRoute);
+                    setRouteError('');
+                    setRouteSuccess('');
+                  }}
+                  className="btn btn-primary btn-sm"
+                  style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.8rem' }}
+                >
+                  <Plus size={14} />
+                  <span>{isAddingRoute ? 'Cancel' : 'Add Route'}</span>
+                </button>
+              </div>
+            </div>
+
+            <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '16px' }}>
+              Configure your route numbers (e.g. 151, 144) and incharge names (e.g. SUBRAMANI) for Daily Indent calculations and dispatching.
+            </p>
+
+            {routeSuccess && (
+              <div style={{ background: 'var(--secondary-light)', color: '#065f46', padding: '10px 14px', borderRadius: 'var(--radius-md)', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.875rem' }}>
+                <CheckCircle2 size={16} />
+                <span>{routeSuccess}</span>
+              </div>
+            )}
+
+            {routeError && (
+              <div style={{ background: 'var(--accent-red-light)', color: '#991b1b', padding: '10px 14px', borderRadius: 'var(--radius-md)', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.875rem' }}>
+                <AlertCircle size={16} />
+                <span>{routeError}</span>
+              </div>
+            )}
+
+            {/* Add New Route Form */}
+            {isAddingRoute && (
+              <form onSubmit={handleCreateRoute} style={{ background: '#f8fafc', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)', padding: '14px', marginBottom: '16px' }}>
+                <div style={{ fontWeight: '700', fontSize: '0.9rem', marginBottom: '10px', color: 'var(--primary)' }}>
+                  Add New Delivery Route
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px' }}>
+                  <div className="form-group" style={{ marginBottom: '8px' }}>
+                    <label className="form-label" style={{ fontSize: '0.78rem' }}>Route Number / Name *</label>
+                    <input
+                      type="text"
+                      className="form-input"
+                      placeholder="e.g. 151 or 144"
+                      value={newRouteForm.name}
+                      onChange={(e) => setNewRouteForm({ ...newRouteForm, name: e.target.value })}
+                      required
+                    />
+                  </div>
+                  <div className="form-group" style={{ marginBottom: '8px' }}>
+                    <label className="form-label" style={{ fontSize: '0.78rem' }}>Indent Incharge Name</label>
+                    <input
+                      type="text"
+                      className="form-input"
+                      placeholder="e.g. SUBRAMANI"
+                      value={newRouteForm.incharge_name}
+                      onChange={(e) => setNewRouteForm({ ...newRouteForm, incharge_name: e.target.value })}
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px', marginTop: '4px' }}>
+                  <div className="form-group" style={{ marginBottom: '8px' }}>
+                    <label className="form-label" style={{ fontSize: '0.78rem' }}>Assigned Delivery Boy</label>
+                    <select
+                      className="form-input"
+                      value={newRouteForm.delivery_boy_id}
+                      onChange={(e) => setNewRouteForm({ ...newRouteForm, delivery_boy_id: e.target.value })}
+                    >
+                      <option value="">-- None / Unassigned --</option>
+                      {deliveryBoysList.map((db) => (
+                        <option key={db.id} value={db.id}>
+                          {db.name} ({db.phone || db.username})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="form-group" style={{ marginBottom: '8px' }}>
+                    <label className="form-label" style={{ fontSize: '0.78rem' }}>Status</label>
+                    <select
+                      className="form-input"
+                      value={newRouteForm.status}
+                      onChange={(e) => setNewRouteForm({ ...newRouteForm, status: e.target.value })}
+                    >
+                      <option value="ACTIVE">ACTIVE</option>
+                      <option value="INACTIVE">INACTIVE</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="form-group" style={{ marginBottom: '10px', marginTop: '4px' }}>
+                  <label className="form-label" style={{ fontSize: '0.78rem' }}>Description (optional)</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="e.g. Morning milk delivery route"
+                    value={newRouteForm.description}
+                    onChange={(e) => setNewRouteForm({ ...newRouteForm, description: e.target.value })}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '8px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => setIsAddingRoute(false)}
+                    disabled={savingRoute}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-sm"
+                    disabled={savingRoute}
+                  >
+                    {savingRoute ? 'Saving...' : 'Save Route'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Routes List */}
+            {routesLoading ? (
+              <div style={{ padding: '20px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+                Loading delivery routes...
+              </div>
+            ) : routesList.length === 0 ? (
+              <div style={{ padding: '20px', textAlign: 'center', color: 'var(--text-muted)', background: '#f8fafc', borderRadius: 'var(--radius-md)', fontSize: '0.85rem' }}>
+                No routes configured yet. Click "+ Add Route" above to set up your delivery routes.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                {routesList.map((r) => {
+                  const isEditing = editingRouteId === r.id;
+                  if (isEditing) {
+                    return (
+                      <form
+                        key={r.id}
+                        onSubmit={handleUpdateRoute}
+                        style={{
+                          background: '#fff7ed',
+                          border: '1.5px solid #fdba74',
+                          borderRadius: 'var(--radius-md)',
+                          padding: '14px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '10px'
+                        }}
+                      >
+                        <div style={{ fontWeight: 800, fontSize: '0.85rem', color: '#c2410c' }}>
+                          Edit Route #{r.id}
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '10px' }}>
+                          <div className="form-group" style={{ marginBottom: 0 }}>
+                            <label className="form-label" style={{ fontSize: '0.75rem' }}>Route Name / No *</label>
+                            <input
+                              type="text"
+                              className="form-input"
+                              value={editingRouteForm.name}
+                              onChange={(e) => setEditingRouteForm({ ...editingRouteForm, name: e.target.value })}
+                              required
+                            />
+                          </div>
+                          <div className="form-group" style={{ marginBottom: 0 }}>
+                            <label className="form-label" style={{ fontSize: '0.75rem' }}>Incharge Name</label>
+                            <input
+                              type="text"
+                              className="form-input"
+                              placeholder="SUBRAMANI"
+                              value={editingRouteForm.incharge_name}
+                              onChange={(e) => setEditingRouteForm({ ...editingRouteForm, incharge_name: e.target.value })}
+                            />
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '10px' }}>
+                          <div className="form-group" style={{ marginBottom: 0 }}>
+                            <label className="form-label" style={{ fontSize: '0.75rem' }}>Delivery Boy</label>
+                            <select
+                              className="form-input"
+                              value={editingRouteForm.delivery_boy_id || ''}
+                              onChange={(e) => setEditingRouteForm({ ...editingRouteForm, delivery_boy_id: e.target.value })}
+                            >
+                              <option value="">-- Unassigned --</option>
+                              {deliveryBoysList.map((db) => (
+                                <option key={db.id} value={db.id}>
+                                  {db.name} ({db.phone || db.username})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="form-group" style={{ marginBottom: 0 }}>
+                            <label className="form-label" style={{ fontSize: '0.75rem' }}>Status</label>
+                            <select
+                              className="form-input"
+                              value={editingRouteForm.status}
+                              onChange={(e) => setEditingRouteForm({ ...editingRouteForm, status: e.target.value })}
+                            >
+                              <option value="ACTIVE">ACTIVE</option>
+                              <option value="INACTIVE">INACTIVE</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="form-group" style={{ marginBottom: 0 }}>
+                          <label className="form-label" style={{ fontSize: '0.75rem' }}>Description</label>
+                          <input
+                            type="text"
+                            className="form-input"
+                            value={editingRouteForm.description || ''}
+                            onChange={(e) => setEditingRouteForm({ ...editingRouteForm, description: e.target.value })}
+                          />
+                        </div>
+
+                        <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '4px' }}>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={cancelEditRoute}
+                            disabled={savingRoute}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            className="btn btn-primary btn-sm"
+                            disabled={savingRoute}
+                          >
+                            {savingRoute ? 'Saving...' : 'Save Changes'}
+                          </button>
+                        </div>
+                      </form>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={r.id}
+                      style={{
+                        background: '#ffffff',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: 'var(--radius-md)',
+                        padding: '12px 14px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '6px'
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <span
+                            style={{
+                              background: '#fff7ed',
+                              color: '#c2410c',
+                              border: '1px solid #fed7aa',
+                              fontWeight: 800,
+                              padding: '2px 8px',
+                              borderRadius: '4px',
+                              fontSize: '0.85rem'
+                            }}
+                          >
+                            Route: {r.name}
+                          </span>
+                          <span className={r.status === 'ACTIVE' ? 'badge badge-success' : 'badge badge-secondary'} style={{ fontSize: '0.7rem' }}>
+                            {r.status}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => startEditRoute(r)}
+                            title="Edit Route"
+                            style={{ padding: '4px 8px', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '4px' }}
+                          >
+                            <Edit2 size={13} />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => handleDeleteRoute(r.id, r.name)}
+                            title="Delete Route"
+                            style={{ padding: '4px 8px', color: '#dc2626' }}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '14px', fontSize: '0.82rem', marginTop: '2px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#334155' }}>
+                          <User size={13} color="#ea580c" />
+                          <span>Incharge:</span>
+                          <strong style={{ color: '#0f172a' }}>{r.incharge_name || r.delivery_boy_name || 'SUBRAMANI'}</strong>
+                        </div>
+                        {r.delivery_boy_name && (
+                          <div style={{ color: '#64748b' }}>
+                            Delivery Boy: <span style={{ fontWeight: 600 }}>{r.delivery_boy_name}</span>
+                          </div>
+                        )}
+                        {r.zone_count !== undefined && (
+                          <div style={{ color: '#64748b' }}>
+                            Zones: <span style={{ fontWeight: 600 }}>{r.zone_count}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {r.description && (
+                        <div style={{ fontSize: '0.75rem', color: '#94a3b8', fontStyle: 'italic' }}>
+                          {r.description}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Change Password Card */}

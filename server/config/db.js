@@ -92,11 +92,13 @@ if (isProduction && process.env.DATABASE_URL) {
               name TEXT NOT NULL,
               description TEXT,
               delivery_boy_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+              incharge_name TEXT,
               status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'INACTIVE')),
               agent_id INTEGER DEFAULT 1,
               created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS'),
               updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS')
             );
+            ALTER TABLE routes ADD COLUMN IF NOT EXISTS incharge_name TEXT;
           `);
         } catch (e) {
           console.warn('Postgres routes init note:', e.message);
@@ -298,6 +300,9 @@ if (isProduction && process.env.DATABASE_URL) {
               id SERIAL PRIMARY KEY,
               agent_id INTEGER DEFAULT 1,
               indent_date TEXT NOT NULL,
+              route_id INTEGER REFERENCES routes(id) ON DELETE SET NULL,
+              route_name TEXT,
+              shift TEXT NOT NULL DEFAULT 'AM' CHECK(shift IN ('AM', 'PM')),
               invoice_no TEXT,
               supplier_name TEXT DEFAULT 'KMF / Nandini Mother Dairy',
               crate_deposit_amount NUMERIC(10,2) DEFAULT 0,
@@ -313,9 +318,22 @@ if (isProduction && process.env.DATABASE_URL) {
               notes TEXT,
               created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS'),
               updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS'),
-              UNIQUE(agent_id, indent_date)
+              UNIQUE(agent_id, indent_date, route_id, shift)
             );
+            ALTER TABLE daily_indents ADD COLUMN IF NOT EXISTS route_id INTEGER REFERENCES routes(id) ON DELETE SET NULL;
+            ALTER TABLE daily_indents ADD COLUMN IF NOT EXISTS route_name TEXT;
+            ALTER TABLE daily_indents ADD COLUMN IF NOT EXISTS shift TEXT NOT NULL DEFAULT 'AM';
+            DO $$
+            BEGIN
+              IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'daily_indents_agent_id_indent_date_key') THEN
+                ALTER TABLE daily_indents DROP CONSTRAINT daily_indents_agent_id_indent_date_key;
+              END IF;
+              IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'daily_indents_agent_date_route_shift_key') THEN
+                ALTER TABLE daily_indents ADD CONSTRAINT daily_indents_agent_date_route_shift_key UNIQUE(agent_id, indent_date, route_id, shift);
+              END IF;
+            END $$;
             CREATE INDEX IF NOT EXISTS idx_pg_daily_indents_date ON daily_indents(agent_id, indent_date);
+            CREATE INDEX IF NOT EXISTS idx_pg_daily_indents_route_shift ON daily_indents(agent_id, indent_date, route_id, shift);
 
             CREATE TABLE IF NOT EXISTS daily_indent_items (
               id SERIAL PRIMARY KEY,
@@ -566,6 +584,7 @@ if (isProduction && process.env.DATABASE_URL) {
         name TEXT NOT NULL,
         description TEXT,
         delivery_boy_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        incharge_name TEXT,
         status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'INACTIVE')),
         agent_id INTEGER DEFAULT 1,
         created_at TEXT NOT NULL,
@@ -870,6 +889,9 @@ if (isProduction && process.env.DATABASE_URL) {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         agent_id INTEGER DEFAULT 1,
         indent_date TEXT NOT NULL,
+        route_id INTEGER REFERENCES routes(id) ON DELETE SET NULL,
+        route_name TEXT,
+        shift TEXT NOT NULL DEFAULT 'AM' CHECK(shift IN ('AM', 'PM')),
         invoice_no TEXT,
         supplier_name TEXT DEFAULT 'KMF / Nandini Mother Dairy',
         crate_deposit_amount REAL DEFAULT 0,
@@ -885,7 +907,7 @@ if (isProduction && process.env.DATABASE_URL) {
         notes TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
-        UNIQUE(agent_id, indent_date)
+        UNIQUE(agent_id, indent_date, route_id, shift)
       );
 
       CREATE TABLE IF NOT EXISTS daily_indent_items (
@@ -954,12 +976,17 @@ if (isProduction && process.env.DATABASE_URL) {
           name TEXT NOT NULL,
           description TEXT,
           delivery_boy_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          incharge_name TEXT,
           status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'INACTIVE')),
           agent_id INTEGER DEFAULT 1,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL
         );
       `);
+      const routeTableInfo = db.prepare("PRAGMA table_info(routes)").all();
+      if (!routeTableInfo.some(col => col.name === 'incharge_name')) {
+        db.prepare("ALTER TABLE routes ADD COLUMN incharge_name TEXT").run();
+      }
       const zoneTableInfo = db.prepare("PRAGMA table_info(zones)").all();
       const hasRouteId = zoneTableInfo.some(col => col.name === 'route_id');
       if (!hasRouteId) {
@@ -1311,6 +1338,71 @@ if (isProduction && process.env.DATABASE_URL) {
       }
     } catch (pErr) {
       console.warn('Migration note for SQLite payments columns:', pErr.message);
+    }
+
+    // Ensure daily_indents has route_id, route_name, shift and multi-route/shift unique constraint
+    try {
+      const indentTableInfo = db.prepare("PRAGMA table_info(daily_indents)").all();
+      const hasRouteId = indentTableInfo.some(col => col.name === 'route_id');
+      const hasShift = indentTableInfo.some(col => col.name === 'shift');
+      const indentSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='daily_indents'").get()?.sql || '';
+      const needsMigration = !hasRouteId || !hasShift || (!indentSql.includes('UNIQUE(agent_id, indent_date, route_id, shift)') && indentSql.includes('UNIQUE(agent_id, indent_date)'));
+
+      if (needsMigration) {
+        db.exec('PRAGMA foreign_keys=OFF;');
+        db.exec('BEGIN TRANSACTION;');
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS daily_indents_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            agent_id INTEGER DEFAULT 1,
+            indent_date TEXT NOT NULL,
+            route_id INTEGER REFERENCES routes(id) ON DELETE SET NULL,
+            route_name TEXT,
+            shift TEXT NOT NULL DEFAULT 'AM' CHECK(shift IN ('AM', 'PM')),
+            invoice_no TEXT,
+            supplier_name TEXT DEFAULT 'KMF / Nandini Mother Dairy',
+            crate_deposit_amount REAL DEFAULT 0,
+            other_charges REAL DEFAULT 0,
+            total_inward_amount REAL DEFAULT 0,
+            total_sales_amount REAL DEFAULT 0,
+            total_procurement_cost REAL DEFAULT 0,
+            total_margin_profit REAL DEFAULT 0,
+            total_damage_loss REAL DEFAULT 0,
+            total_missing_loss REAL DEFAULT 0,
+            net_daily_profit REAL DEFAULT 0,
+            status TEXT DEFAULT 'OPEN' CHECK(status IN ('OPEN', 'CLOSED')),
+            notes TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(agent_id, indent_date, route_id, shift)
+          );
+
+          INSERT INTO daily_indents_new (
+            id, agent_id, indent_date, route_id, route_name, shift, invoice_no, supplier_name,
+            crate_deposit_amount, other_charges, total_inward_amount, total_sales_amount,
+            total_procurement_cost, total_margin_profit, total_damage_loss, total_missing_loss,
+            net_daily_profit, status, notes, created_at, updated_at
+          )
+          SELECT 
+            id, COALESCE(agent_id, 1), indent_date,
+            1, 'Route 1', 'AM',
+            invoice_no, supplier_name,
+            crate_deposit_amount, other_charges, total_inward_amount, total_sales_amount,
+            total_procurement_cost, total_margin_profit, total_damage_loss, total_missing_loss,
+            net_daily_profit, status, notes, created_at, updated_at
+          FROM daily_indents;
+
+          DROP TABLE daily_indents;
+          ALTER TABLE daily_indents_new RENAME TO daily_indents;
+          CREATE INDEX IF NOT EXISTS idx_daily_indents_date ON daily_indents(agent_id, indent_date);
+          CREATE INDEX IF NOT EXISTS idx_daily_indents_route_shift ON daily_indents(agent_id, indent_date, route_id, shift);
+        `);
+        db.exec('COMMIT;');
+        db.exec('PRAGMA foreign_keys=ON;');
+      }
+    } catch (iErr) {
+      console.warn('Migration note for SQLite daily_indents route_id & shift:', iErr.message);
+      try { db.exec('ROLLBACK;'); } catch (e) {}
     }
 
     // Indices for multi-agent query performance
