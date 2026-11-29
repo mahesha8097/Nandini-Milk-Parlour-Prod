@@ -1,11 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, memo } from 'react';
 
 /**
  * ProductPacketImage component
  * Displays official Nandini milk packet photograph or stylized pouch graphic
  * according to product name and variant.
  */
-export default function ProductPacketImage({
+function ProductPacketImage({
   product = {},
   size = 48,
   style = {},
@@ -67,6 +67,8 @@ export default function ProductPacketImage({
       <img
         src={finalSrc}
         alt={product.product_name_snapshot || product.name || 'Product'}
+        loading="lazy"
+        decoding="async"
         style={{
           width: '100%',
           height: '100%',
@@ -78,3 +80,5 @@ export default function ProductPacketImage({
     </div>
   );
 }
+
+export default memo(ProductPacketImage);

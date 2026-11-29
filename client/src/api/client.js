@@ -1,7 +1,31 @@
 const rawApiUrl = import.meta.env.VITE_API_URL;
 const API_BASE = rawApiUrl ? `${rawApiUrl.replace(/\/$/, '')}/api` : '/api';
 
+// Short-lived in-memory GET cache (5s TTL) for fast tab switching & preventing duplicate parallel requests
+const getCache = new Map();
+const CACHE_TTL_MS = 5000;
+
+export function clearApiCache() {
+  getCache.clear();
+}
+
 export async function apiRequest(endpoint, options = {}) {
+  const method = (options.method || 'GET').toUpperCase();
+
+  // Invalidate read cache on any data modification
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    clearApiCache();
+  }
+
+  // Check cache for idempotent GET requests unless explicitly bypassed
+  const cacheKey = `${API_BASE}${endpoint}`;
+  if (method === 'GET' && !options.skipCache) {
+    const cached = getCache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+      return cached.data;
+    }
+  }
+
   const token = localStorage.getItem('nandini_token');
   const headers = {
     ...(options.headers || {})
@@ -61,6 +85,11 @@ export async function apiRequest(endpoint, options = {}) {
         Object.assign(errorObj, data);
       }
       throw errorObj;
+    }
+
+    // Save successful GET result to short-lived cache
+    if (method === 'GET' && !options.skipCache) {
+      getCache.set(cacheKey, { timestamp: Date.now(), data });
     }
 
     return data;

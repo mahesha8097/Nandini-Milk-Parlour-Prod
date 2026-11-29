@@ -1,5 +1,6 @@
 const express = require('express');
 const cors = require('cors');
+const compression = require('compression');
 const path = require('path');
 const dotenv = require('dotenv');
 
@@ -66,10 +67,18 @@ const corsOptions = {
 };
 
 app.use(cors(corsOptions));
+// High-efficiency gzip & deflate compression for API responses & JSON payloads (>1KB)
+app.use(compression({
+  threshold: 1024,
+  filter: (req, res) => {
+    if (req.headers['x-no-compression']) return false;
+    return compression.filter(req, res);
+  }
+}));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
-// Static uploads for local development
+// Static uploads for local development with browser caching headers
 const uploadDir = path.join(__dirname, 'uploads');
 const fs = require('fs');
 if (!process.env.VERCEL && !fs.existsSync(uploadDir)) {
@@ -80,7 +89,10 @@ if (!process.env.VERCEL && !fs.existsSync(uploadDir)) {
   }
 }
 if (!process.env.VERCEL) {
-  app.use('/uploads', express.static(uploadDir));
+  app.use('/uploads', express.static(uploadDir, {
+    maxAge: '7d',
+    etag: true
+  }));
 }
 
 // Safe Production Health check (instant response for uptime monitors & cold-start diagnostics)

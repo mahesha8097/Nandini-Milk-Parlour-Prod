@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap');
+/* Typography font-family loaded via preconnect in index.html for zero render blocking */
 
 @keyframes slideUp {
   from { opacity: 0; transform: translateX(-50%) translateY(20px); }

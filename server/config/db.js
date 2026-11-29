@@ -955,6 +955,20 @@ if (isProduction && process.env.DATABASE_URL) {
       CREATE INDEX IF NOT EXISTS idx_deliv_corr_date ON delivery_corrections(delivery_date);
       CREATE INDEX IF NOT EXISTS idx_cust_vacations_dates ON customer_vacations(start_date, end_date);
       CREATE INDEX IF NOT EXISTS idx_cust_vacations_notify ON customer_vacations(notify_agent_date);
+      CREATE INDEX IF NOT EXISTS idx_subscriptions_cust_active ON subscriptions(customer_id, is_active);
+      CREATE INDEX IF NOT EXISTS idx_customers_route ON customers(route);
+      CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone);
+      CREATE INDEX IF NOT EXISTS idx_customers_status ON customers(status);
+      CREATE INDEX IF NOT EXISTS idx_customers_zone ON customers(zone_id);
+      CREATE INDEX IF NOT EXISTS idx_deliveries_cust_date ON deliveries(customer_id, delivery_date);
+      CREATE INDEX IF NOT EXISTS idx_deliveries_agent_date ON deliveries(agent_id, delivery_date);
+      CREATE INDEX IF NOT EXISTS idx_payments_date ON payments(payment_date);
+      CREATE INDEX IF NOT EXISTS idx_payments_cust_date ON payments(customer_id, payment_date);
+      CREATE INDEX IF NOT EXISTS idx_ledger_cust_date ON customer_ledger(customer_id, transaction_date);
+      CREATE INDEX IF NOT EXISTS idx_routes_agent ON routes(agent_id, status);
+      CREATE INDEX IF NOT EXISTS idx_routes_dboy ON routes(delivery_boy_id);
+      CREATE INDEX IF NOT EXISTS idx_zones_route ON zones(route_id);
+      CREATE INDEX IF NOT EXISTS idx_daily_indents_agent_date ON daily_indents(agent_id, indent_date);
     `);
 
     // Ensure upi_phone column exists on business_profile

@@ -1,41 +1,67 @@
-import React, { useState } from 'react';
+import React, { useState, Suspense, lazy } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Navbar from './components/common/Navbar';
 import Sidebar from './components/common/Sidebar';
 
-// Auth Pages
-import Login from './pages/auth/Login';
-import RegisterAdmin from './pages/auth/RegisterAdmin';
+// Lightweight fallback spinner for code-split lazy routes
+const PageLoader = () => (
+  <div style={{
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: '50vh',
+    width: '100%',
+    color: '#64748b',
+    gap: '12px'
+  }}>
+    <div style={{
+      width: '32px',
+      height: '32px',
+      border: '3px solid #e2e8f0',
+      borderTopColor: '#0054a6',
+      borderRadius: '50%',
+      animation: 'spin 0.6s linear infinite'
+    }} />
+    <style>{`
+      @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    `}</style>
+  </div>
+);
 
-// Admin Pages
-import AdminDashboard from './pages/admin/AdminDashboard';
-import CustomersPage from './pages/admin/CustomersPage';
-import DeliveryBoysPage from './pages/admin/DeliveryBoysPage';
-import DeliveriesPage from './pages/admin/DeliveriesPage';
-import DailyRequirementsPage from './pages/admin/DailyRequirementsPage';
-import BillsPage from './pages/admin/BillsPage';
-import MonthlyBillGeneratePage from './pages/admin/MonthlyBillGeneratePage';
-import PaymentsPage from './pages/admin/PaymentsPage';
-import ExpensesPage from './pages/admin/ExpensesPage';
-import ProductsPage from './pages/admin/ProductsPage';
-import ReportsPage from './pages/admin/ReportsPage';
-import AdminProfilePage from './pages/admin/AdminProfilePage';
-import SettingsPage from './pages/admin/SettingsPage';
-import ZonesPage from './pages/admin/ZonesPage';
-import RoutesPage from './pages/admin/RoutesPage';
-import CouponsPage from './pages/admin/CouponsPage';
-import DeliveryCalendarPage from './pages/admin/DeliveryCalendarPage';
-import DailyIndentPage from './pages/admin/DailyIndentPage';
+// Auth Pages (Lazy-loaded)
+const Login = lazy(() => import('./pages/auth/Login'));
+const RegisterAdmin = lazy(() => import('./pages/auth/RegisterAdmin'));
 
-// Delivery Boy Pages
-import DeliveryBoyDashboard from './pages/delivery/DeliveryBoyDashboard';
-import DeliveryBoyDeliveries from './pages/delivery/DeliveryBoyDeliveries';
-import DeliveryBoyCustomers from './pages/delivery/DeliveryBoyCustomers';
-import DeliveryBoyHistory from './pages/delivery/DeliveryBoyHistory';
-import DeliveryBoyProfile from './pages/delivery/DeliveryBoyProfile';
+// Admin Pages (Lazy-loaded)
+const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard'));
+const CustomersPage = lazy(() => import('./pages/admin/CustomersPage'));
+const DeliveryBoysPage = lazy(() => import('./pages/admin/DeliveryBoysPage'));
+const DeliveriesPage = lazy(() => import('./pages/admin/DeliveriesPage'));
+const DailyRequirementsPage = lazy(() => import('./pages/admin/DailyRequirementsPage'));
+const BillsPage = lazy(() => import('./pages/admin/BillsPage'));
+const MonthlyBillGeneratePage = lazy(() => import('./pages/admin/MonthlyBillGeneratePage'));
+const PaymentsPage = lazy(() => import('./pages/admin/PaymentsPage'));
+const ExpensesPage = lazy(() => import('./pages/admin/ExpensesPage'));
+const ProductsPage = lazy(() => import('./pages/admin/ProductsPage'));
+const ReportsPage = lazy(() => import('./pages/admin/ReportsPage'));
+const AdminProfilePage = lazy(() => import('./pages/admin/AdminProfilePage'));
+const SettingsPage = lazy(() => import('./pages/admin/SettingsPage'));
+const ZonesPage = lazy(() => import('./pages/admin/ZonesPage'));
+const RoutesPage = lazy(() => import('./pages/admin/RoutesPage'));
+const CouponsPage = lazy(() => import('./pages/admin/CouponsPage'));
+const DeliveryCalendarPage = lazy(() => import('./pages/admin/DeliveryCalendarPage'));
+const DailyIndentPage = lazy(() => import('./pages/admin/DailyIndentPage'));
 
-// Public Customer Delivery & Statement View
-import CustomerStatementView from './pages/public/CustomerStatementView';
+// Delivery Boy Pages (Lazy-loaded)
+const DeliveryBoyDashboard = lazy(() => import('./pages/delivery/DeliveryBoyDashboard'));
+const DeliveryBoyDeliveries = lazy(() => import('./pages/delivery/DeliveryBoyDeliveries'));
+const DeliveryBoyCustomers = lazy(() => import('./pages/delivery/DeliveryBoyCustomers'));
+const DeliveryBoyHistory = lazy(() => import('./pages/delivery/DeliveryBoyHistory'));
+const DeliveryBoyProfile = lazy(() => import('./pages/delivery/DeliveryBoyProfile'));
+
+// Public Customer Delivery & Statement View (Lazy-loaded)
+const CustomerStatementView = lazy(() => import('./pages/public/CustomerStatementView'));
 
 import {
   LayoutDashboard,
@@ -163,10 +189,15 @@ function MainApplication() {
 
   // If not logged in
   if (!user) {
-    if (!hasAdmin || authView === 'REGISTER_ADMIN') {
-      return <RegisterAdmin onGoToLogin={() => setAuthView('LOGIN')} />;
-    }
-    return <Login onGoToRegister={() => setAuthView('REGISTER_ADMIN')} />;
+    return (
+      <Suspense fallback={<PageLoader />}>
+        {!hasAdmin || authView === 'REGISTER_ADMIN' ? (
+          <RegisterAdmin onGoToLogin={() => setAuthView('LOGIN')} />
+        ) : (
+          <Login onGoToRegister={() => setAuthView('REGISTER_ADMIN')} />
+        )}
+      </Suspense>
+    );
   }
 
   // Render Admin View
@@ -249,7 +280,9 @@ function MainApplication() {
       <div className="main-content">
         <Navbar onToggleSidebar={() => setSidebarOpen(!sidebarOpen)} />
         <main style={{ flex: 1 }}>
-          {user.role === 'ADMIN' ? renderAdminContent() : renderDeliveryContent()}
+          <Suspense fallback={<PageLoader />}>
+            {user.role === 'ADMIN' ? renderAdminContent() : renderDeliveryContent()}
+          </Suspense>
         </main>
 
         {/* Mobile Bottom Navigation Bar */}
@@ -346,7 +379,11 @@ export default function App() {
   }, []);
 
   if (isPublic) {
-    return <CustomerStatementView />;
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <CustomerStatementView />
+      </Suspense>
+    );
   }
 
   return (
