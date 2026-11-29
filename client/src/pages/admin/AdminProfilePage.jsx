@@ -16,6 +16,7 @@ import {
   PenTool,
   Image as ImageIcon,
   Truck,
+  Milk,
   Plus,
   Edit2,
   X,
@@ -40,7 +41,10 @@ export default function AdminProfilePage() {
     upi_qr: '',
     upi_phone: '7022754524',
     signature: '',
-    invoice_footer: 'Thank you for choosing Nandini Milk! Pure & Fresh.'
+    invoice_footer: 'Thank you for choosing Nandini Milk! Pure & Fresh.',
+    agent_route_am: '151',
+    agent_route_pm: '144',
+    incharge_name: 'SUBRAMANI'
   });
 
   const [passwordForm, setPasswordForm] = useState({
@@ -221,7 +225,10 @@ export default function AdminProfilePage() {
           upi_qr: res.upi_qr || '',
           upi_phone: res.upi_phone || '7022754524',
           signature: res.signature || '',
-          invoice_footer: res.invoice_footer || ''
+          invoice_footer: res.invoice_footer || '',
+          agent_route_am: res.agent_route_am || '151',
+          agent_route_pm: res.agent_route_pm || '144',
+          incharge_name: res.incharge_name || 'SUBRAMANI'
         });
       }
     } catch (err) {
@@ -864,6 +871,54 @@ export default function AdminProfilePage() {
                   onChange={(e) => setProfile({ ...profile, invoice_footer: e.target.value })}
                 />
               </div>
+
+              {/* Agent KMF Procurement & Indent Details */}
+              <div style={{ marginTop: '24px', paddingTop: '20px', borderTop: '1px solid var(--border-color)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
+                  <Milk size={18} color="var(--primary)" />
+                  <h3 style={{ fontSize: '1rem', fontWeight: 800, margin: 0 }}>
+                    Nandini / KMF Agent Indent Routes & Incharge
+                  </h3>
+                </div>
+                <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '14px' }}>
+                  These are your official wholesale procurement route numbers and incharge name from Mother Dairy used strictly for Daily Indent. Delivery boy routes for customer deliveries are managed separately below.
+                </p>
+
+                <div className="grid grid-3" style={{ gap: '14px' }}>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label" style={{ fontSize: '0.8rem', fontWeight: 700 }}>Indent Incharge Name</label>
+                    <input
+                      type="text"
+                      className="form-input"
+                      placeholder="e.g. SUBRAMANI"
+                      value={profile.incharge_name || ''}
+                      onChange={(e) => setProfile({ ...profile, incharge_name: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label" style={{ fontSize: '0.8rem', fontWeight: 700 }}>AM Indent Route (Trip 1)</label>
+                    <input
+                      type="text"
+                      className="form-input"
+                      placeholder="e.g. 151"
+                      value={profile.agent_route_am || ''}
+                      onChange={(e) => setProfile({ ...profile, agent_route_am: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label" style={{ fontSize: '0.8rem', fontWeight: 700 }}>PM Indent Route (Trip 1)</label>
+                    <input
+                      type="text"
+                      className="form-input"
+                      placeholder="e.g. 144"
+                      value={profile.agent_route_pm || ''}
+                      onChange={(e) => setProfile({ ...profile, agent_route_pm: e.target.value })}
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
 
             <button type="submit" className="btn btn-primary" disabled={savingProfile}>
@@ -900,12 +955,12 @@ export default function AdminProfilePage() {
             </div>
           </div>
 
-          {/* Delivery Routes & Indent Incharge Card */}
+          {/* Customer Delivery Routes Card */}
           <div className="card">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Truck size={18} color="var(--primary)" />
-                <h2 style={{ fontSize: '1.125rem', fontWeight: '800' }}>Delivery Routes & Indent Incharges</h2>
+                <h2 style={{ fontSize: '1.125rem', fontWeight: '800' }}>Customer Delivery Routes (Assigned to Delivery Boys)</h2>
               </div>
               <div style={{ display: 'flex', gap: '6px' }}>
                 <button
@@ -934,7 +989,7 @@ export default function AdminProfilePage() {
             </div>
 
             <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '16px' }}>
-              Configure your route numbers (e.g. 151, 144) and incharge names (e.g. SUBRAMANI) for Daily Indent calculations and dispatching.
+              Manage customer home and apartment delivery routes (e.g. Route 1, Route 2) and assigned delivery boys. These are customer distribution routes, kept distinct from your official KMF wholesale procurement routes above.
             </p>
 
             {routeSuccess && (

@@ -104,42 +104,50 @@ function addDays(dateStr, days) {
 class IndentService {
   /**
    * Return active routes for agent
+   * Priority: Agent's official KMF procurement routes configured in Profile (AM: 151, PM: 144, incharge: SUBRAMANI)
+   * This completely separates Indent Procurement from delivery boy distribution routes.
    */
   async getActiveRoutes(agentId = 1) {
-    let routes = [];
+    let profile = null;
     try {
-      routes = await db.prepare(`
-        SELECT r.id, r.name, r.description, r.status, r.delivery_boy_id,
-               COALESCE(NULLIF(r.incharge_name, ''), u.name, 'SUBRAMANI') as incharge_name
-        FROM routes r
-        LEFT JOIN users u ON r.delivery_boy_id = u.id
-        WHERE r.agent_id = ? AND r.status = 'ACTIVE'
-        ORDER BY r.id ASC
-      `).all(agentId);
+      profile = await db.prepare(`
+        SELECT agent_route_am, agent_route_pm, incharge_name
+        FROM business_profile
+        WHERE agent_id = ?
+      `).get(agentId);
+      if (!profile) {
+        profile = await db.prepare(`
+          SELECT agent_route_am, agent_route_pm, incharge_name
+          FROM business_profile
+          WHERE id = 1
+        `).get();
+      }
     } catch (e) {
-      console.warn('Could not query active routes:', e.message);
+      console.warn('Could not query business_profile for indent routes:', e.message);
     }
 
-    if (!routes || routes.length === 0) {
-      try {
-        routes = await db.prepare(`
-          SELECT r.id, r.name, r.description, r.status, r.delivery_boy_id,
-                 COALESCE(NULLIF(r.incharge_name, ''), u.name, 'SUBRAMANI') as incharge_name
-          FROM routes r
-          LEFT JOIN users u ON r.delivery_boy_id = u.id
-          WHERE r.status = 'ACTIVE'
-          ORDER BY r.id ASC
-        `).all();
-      } catch (e) { }
-    }
+    const incharge = (profile && profile.incharge_name) || 'SUBRAMANI';
+    const amRoute = (profile && profile.agent_route_am) || '151';
+    const pmRoute = (profile && profile.agent_route_pm) || '144';
 
-    if (!routes || routes.length === 0) {
-      routes = [
-        { id: 151, name: '151', description: 'Main delivery route 151', status: 'ACTIVE', incharge_name: 'SUBRAMANI' },
-        { id: 144, name: '144', description: 'Delivery route 144', status: 'ACTIVE', incharge_name: 'SUBRAMANI' }
-      ];
-    }
-    return routes;
+    return [
+      {
+        id: amRoute,
+        name: String(amRoute),
+        shift: 'AM',
+        description: `Nandini Agent AM Indent Route ${amRoute}`,
+        status: 'ACTIVE',
+        incharge_name: incharge
+      },
+      {
+        id: pmRoute,
+        name: String(pmRoute),
+        shift: 'PM',
+        description: `Nandini Agent PM Indent Route ${pmRoute}`,
+        status: 'ACTIVE',
+        incharge_name: incharge
+      }
+    ];
   }
 
   /**
@@ -804,8 +812,8 @@ class IndentService {
     }
 
     const routeSummaries = activeRoutes.map(r => {
-      const am = indentsMap.get(`${r.id}_AM`);
-      const pm = indentsMap.get(`${r.id}_PM`);
+      const am = indentsMap.get(`${r.id}_AM`) || (r.shift === 'AM' ? indents.find(i => (String(i.route_id) === String(r.id) || String(i.route_name) === String(r.name)) && i.shift === 'AM') : null);
+      const pm = indentsMap.get(`${r.id}_PM`) || (r.shift === 'PM' ? indents.find(i => (String(i.route_id) === String(r.id) || String(i.route_name) === String(r.name)) && i.shift === 'PM') : null);
 
       const amPkts = am ? Number(am.total_packets || 0) : 0;
       const amCost = am ? Number((am.calc_procurement_cost || am.total_procurement_cost || 0).toFixed(2)) : 0;
@@ -820,6 +828,7 @@ class IndentService {
       return {
         route_id: r.id,
         route_name: r.name,
+        shift: r.shift,
         incharge_name: r.incharge_name || 'SUBRAMANI',
         total_packets: amPkts + pmPkts,
         total_cost: Number((amCost + pmCost).toFixed(2)),

@@ -313,30 +313,34 @@ export default function DailyIndentPage() {
     if (!dailySummary?.routes) return [];
     const list = [];
     dailySummary.routes.forEach((r) => {
-      // AM Card
-      list.push({
-        route_id: r.route_id,
-        route_name: r.route_name,
-        incharge_name: r.incharge_name || 'SUBRAMANI',
-        shift: 'AM',
-        type_label: r.am?.type_label || 'AM(TRIP1_DEFAULT)',
-        exists: r.am?.exists || false,
-        packets: Number(r.am?.packets || 0),
-        cost: Number(r.am?.cost || 0),
-        profit: Number(r.am?.profit || 0)
-      });
-      // PM Card
-      list.push({
-        route_id: r.route_id,
-        route_name: r.route_name,
-        incharge_name: r.incharge_name || 'SUBRAMANI',
-        shift: 'PM',
-        type_label: r.pm?.type_label || 'PM(TRIP1_DEFAULT)',
-        exists: r.pm?.exists || false,
-        packets: Number(r.pm?.packets || 0),
-        cost: Number(r.pm?.cost || 0),
-        profit: Number(r.pm?.profit || 0)
-      });
+      // AM Card (if route is designated for AM or general)
+      if (!r.shift || r.shift === 'AM') {
+        list.push({
+          route_id: r.route_id,
+          route_name: r.route_name,
+          incharge_name: r.incharge_name || 'SUBRAMANI',
+          shift: 'AM',
+          type_label: r.am?.type_label || 'AM(TRIP1_DEFAULT)',
+          exists: r.am?.exists || false,
+          packets: Number(r.am?.packets || 0),
+          cost: Number(r.am?.cost || 0),
+          profit: Number(r.am?.profit || 0)
+        });
+      }
+      // PM Card (if route is designated for PM or general)
+      if (!r.shift || r.shift === 'PM') {
+        list.push({
+          route_id: r.route_id,
+          route_name: r.route_name,
+          incharge_name: r.incharge_name || 'SUBRAMANI',
+          shift: 'PM',
+          type_label: r.pm?.type_label || 'PM(TRIP1_DEFAULT)',
+          exists: r.pm?.exists || false,
+          packets: Number(r.pm?.packets || 0),
+          cost: Number(r.pm?.cost || 0),
+          profit: Number(r.pm?.profit || 0)
+        });
+      }
     });
     return list;
   }, [dailySummary]);

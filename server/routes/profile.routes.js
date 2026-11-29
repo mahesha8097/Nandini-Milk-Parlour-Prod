@@ -203,7 +203,10 @@ router.put('/', requireAdmin, async (req, res) => {
       upi_id,
       upi_qr,
       upi_phone,
-      invoice_footer
+      invoice_footer,
+      agent_route_am,
+      agent_route_pm,
+      incharge_name
     } = req.body;
 
     const agentId = req.agentId || 1;
@@ -216,6 +219,7 @@ router.put('/', requireAdmin, async (req, res) => {
             address = ?, state = ?, pincode = ?, business_details = ?,
             invoice_business_name = ?, invoice_logo = ?, signature = ?,
             upi_id = ?, upi_qr = ?, upi_phone = ?, invoice_footer = ?,
+            agent_route_am = ?, agent_route_pm = ?, incharge_name = ?,
             updated_at = datetime('now', 'localtime')
         WHERE agent_id = ?
       `).run(
@@ -234,6 +238,9 @@ router.put('/', requireAdmin, async (req, res) => {
         upi_qr !== undefined ? upi_qr : '',
         upi_phone !== undefined ? upi_phone : '7022754524',
         invoice_footer || 'Thank you for choosing Nandini Milk! Pure & Fresh.',
+        agent_route_am || '151',
+        agent_route_pm || '144',
+        incharge_name || 'SUBRAMANI',
         agentId
       );
     } else {
@@ -243,6 +250,7 @@ router.put('/', requireAdmin, async (req, res) => {
             address = ?, state = ?, pincode = ?, business_details = ?,
             invoice_business_name = ?, invoice_logo = ?, signature = ?,
             upi_id = ?, upi_qr = ?, upi_phone = ?, invoice_footer = ?,
+            agent_route_am = ?, agent_route_pm = ?, incharge_name = ?,
             updated_at = datetime('now', 'localtime')
         WHERE id = 1
       `).run(
@@ -260,7 +268,10 @@ router.put('/', requireAdmin, async (req, res) => {
         upi_id !== undefined ? upi_id : '',
         upi_qr !== undefined ? upi_qr : '',
         upi_phone !== undefined ? upi_phone : '7022754524',
-        invoice_footer || 'Thank you for choosing Nandini Milk! Pure & Fresh.'
+        invoice_footer || 'Thank you for choosing Nandini Milk! Pure & Fresh.',
+        agent_route_am || '151',
+        agent_route_pm || '144',
+        incharge_name || 'SUBRAMANI'
       );
     }
 
