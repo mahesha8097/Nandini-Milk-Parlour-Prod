@@ -380,44 +380,27 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
     const whatsappUrl = buildWhatsAppUrl(phoneFormatted, fullMsg);
     setWhatsappDirectUrl(whatsappUrl);
 
-    const isMobile = typeof navigator !== 'undefined' && (
-      /Android|iPhone|iPad|iPod|webOS|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
-      (typeof window !== 'undefined' && window.innerWidth < 768)
-    );
+    // 1. Open WhatsApp immediately in a separate new tab within active user gesture!
+    openWhatsApp(phoneFormatted, fullMsg);
 
-    // 1. On desktop: Copy picture to clipboard instantly (<5ms) using pre-cached blob
-    if (!isMobile) {
-      const cachedBlob = invoiceBlobRef.current;
-      if (cachedBlob && navigator.clipboard?.write) {
-        try {
-          await navigator.clipboard.write([new ClipboardItem({ 'image/png': cachedBlob })]);
+    // 2. Copy invoice picture to clipboard in background for instant pasting (Ctrl + V)
+    const cachedBlob = invoiceBlobRef.current;
+    if (cachedBlob && navigator.clipboard?.write) {
+      navigator.clipboard.write([new ClipboardItem({ 'image/png': cachedBlob })])
+        .then(() => {
           setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
           setTimeout(() => setToastMsg(''), 8000);
-        } catch (clipErr) {
-          console.warn('Fast clipboard copy warning:', clipErr);
-        }
-      } else {
-        // If not pre-cached yet, try to capture fast
-        getInvoiceBlob().then(blob => {
-          if (blob && navigator.clipboard?.write) {
-            navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).catch(e => console.warn(e));
-          }
-        }).catch(e => console.warn(e));
-        setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
-        setTimeout(() => setToastMsg(''), 8000);
-      }
-      setWhatsappModalOpen(true);
+        })
+        .catch(clipErr => console.warn('Fast clipboard copy warning:', clipErr));
     } else {
-      setToastMsg('💬 Opening WhatsApp customer chat with invoice details...');
-      setTimeout(() => setToastMsg(''), 4000);
-    }
-
-    // 2. Open WhatsApp immediately within active user gesture (no popup blocking)!
-    try {
-      openWhatsApp(phoneFormatted, fullMsg);
-    } catch (e) {
-      console.warn('Direct openWhatsApp error, falling back to direct location:', e);
-      window.location.href = whatsappUrl;
+      // If not pre-cached yet, capture in background
+      getInvoiceBlob().then(blob => {
+        if (blob && navigator.clipboard?.write) {
+          navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).catch(e => console.warn(e));
+        }
+      }).catch(e => console.warn(e));
+      setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
+      setTimeout(() => setToastMsg(''), 8000);
     }
   };
 

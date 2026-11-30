@@ -295,27 +295,38 @@ export function buildWhatsAppUrl(phone, message) {
 }
 
 /**
- * Universal helper to open WhatsApp reliably across both mobile devices and desktop.
- * On mobile: uses direct navigation so the native WhatsApp app is launched via Universal Links.
- * On desktop: opens WhatsApp Web in a new tab with fallback.
+ * Universal helper to open WhatsApp reliably in a separate new tab.
+ * Strictly preserves the current Nandini Milk Parlour application tab and state
+ * so admin users can seamlessly return right where they left off.
  */
 export function openWhatsApp(phone, message) {
   const url = buildWhatsAppUrl(phone, message);
-  const isMobile = typeof navigator !== 'undefined' && (
-    /Android|iPhone|iPad|iPod|webOS|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
-    (typeof window !== 'undefined' && window.innerWidth < 768)
-  );
 
   if (typeof window !== 'undefined') {
-    if (isMobile) {
-      // Direct navigation within the active user click gesture ensures Android & iOS
-      // immediately launch the native WhatsApp application via Universal Links
-      window.location.href = url;
-    } else {
-      // On desktop, open WhatsApp Web in a new tab
+    // 1. Attempt to open in a separate new tab
+    let opened = false;
+    try {
       const win = window.open(url, '_blank', 'noopener,noreferrer');
-      if (!win) {
-        window.location.href = url;
+      if (win && !win.closed) {
+        opened = true;
+      }
+    } catch (e) {
+      console.warn('window.open intercepted:', e);
+    }
+
+    // 2. If window.open was intercepted by popup blocker, use a transient anchor click with target="_blank"
+    // CRITICAL: NEVER navigate window.location.href in the current tab, keeping the Nandini Milk Parlour tab untouched!
+    if (!opened) {
+      try {
+        const a = document.createElement('a');
+        a.href = url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } catch (err) {
+        console.warn('Fallback anchor click error:', err);
       }
     }
   }
