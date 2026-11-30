@@ -173,10 +173,44 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
         delivery_charges_total: finalDelCharges
       }];
     }
-    itemsArray.forEach(it => {
-      it.selected_days = selected_days || [];
-      it.off_days = off_days || [];
-      it.scheduled_days_count = scheduledCount;
+    itemsArray = itemsArray.map(it => {
+      const pName = it.product_name || it.product_name_snapshot || it.productName || it.name || 'Milk';
+      const uPrice = Number(it.unit_price ?? it.unitPrice ?? it.selling_price ?? it.sellingPrice ?? it.price ?? 0);
+      const daysCount = Number(it.days_active_in_month || it.scheduled_days_count || it.itemDays || it.days || (it.selected_days || it.selectedDays || []).length || scheduledCount);
+      const perDayQty = Number(it.quantity_per_day || it.quantity || 1);
+      const tQty = Number(it.total_quantity || it.totalQty || (perDayQty * daysCount) || 1);
+      const vLabel = it.variant_label || it.variant_snapshot || it.variantLabel || 'Pkt';
+      const subtotal = Number(it.product_subtotal ?? it.milkSubtotal ?? (uPrice * tQty) ?? 0);
+      const delCharge = Number(it.delivery_charges_total ?? it.deliveryChargeTotal ?? 0);
+      const lTotal = Number(it.total_line_amount ?? it.lineTotal ?? (subtotal + delCharge) ?? 0);
+
+      return {
+        ...it,
+        product_id: it.product_id || it.productId,
+        productId: it.productId || it.product_id,
+        product_name: pName,
+        productName: pName,
+        unit_price: uPrice,
+        unitPrice: uPrice,
+        variant_label: vLabel,
+        variantLabel: vLabel,
+        days_active_in_month: daysCount,
+        itemDays: daysCount,
+        days: daysCount,
+        quantity_per_day: perDayQty,
+        quantity: perDayQty,
+        total_quantity: tQty,
+        totalQty: tQty,
+        product_subtotal: subtotal,
+        milkSubtotal: subtotal,
+        delivery_charges_total: delCharge,
+        deliveryChargeTotal: delCharge,
+        total_line_amount: lTotal,
+        lineTotal: lTotal,
+        selected_days: selected_days || it.selected_days || it.selectedDays || [],
+        off_days: off_days || it.off_days || [],
+        scheduled_days_count: scheduledCount
+      };
     });
     const itemsJsonPayload = JSON.stringify(itemsArray);
 
@@ -609,6 +643,44 @@ router.get('/:id', requireAdmin, async (req, res) => {
     } catch (e) {
       parsedItems = [];
     }
+
+    // Normalize item fields across snake_case and camelCase
+    parsedItems = parsedItems.map(it => {
+      const pName = it.product_name || it.product_name_snapshot || it.productName || it.name || 'Milk';
+      const uPrice = Number(it.unit_price ?? it.unitPrice ?? it.selling_price ?? it.sellingPrice ?? it.price ?? 0);
+      const daysCount = Number(it.days_active_in_month || it.scheduled_days_count || it.itemDays || it.days || (it.selected_days || it.selectedDays || []).length || bill.total_deliveries_count || 1);
+      const perDayQty = Number(it.quantity_per_day || it.quantity || 1);
+      const tQty = Number(it.total_quantity || it.totalQty || (perDayQty * daysCount) || 1);
+      const vLabel = it.variant_label || it.variant_snapshot || it.variantLabel || 'Pkt';
+      const subtotal = Number(it.product_subtotal ?? it.milkSubtotal ?? (uPrice * tQty) ?? 0);
+      const delCharge = Number(it.delivery_charges_total ?? it.deliveryChargeTotal ?? 0);
+      const lTotal = Number(it.total_line_amount ?? it.lineTotal ?? (subtotal + delCharge) ?? 0);
+
+      return {
+        ...it,
+        product_id: it.product_id || it.productId,
+        productId: it.productId || it.product_id,
+        product_name: pName,
+        productName: pName,
+        unit_price: uPrice,
+        unitPrice: uPrice,
+        variant_label: vLabel,
+        variantLabel: vLabel,
+        days_active_in_month: daysCount,
+        itemDays: daysCount,
+        days: daysCount,
+        quantity_per_day: perDayQty,
+        quantity: perDayQty,
+        total_quantity: tQty,
+        totalQty: tQty,
+        product_subtotal: subtotal,
+        milkSubtotal: subtotal,
+        delivery_charges_total: delCharge,
+        deliveryChargeTotal: delCharge,
+        total_line_amount: lTotal,
+        lineTotal: lTotal
+      };
+    });
 
     res.json({
       bill,

@@ -73,7 +73,11 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
 
   // Summary calculations
   const grossAmount = Number(bill.gross_amount) || 0;
-  const productSubtotal = Number(bill.product_subtotal) || items.reduce((sum, it) => sum + ((Number(it.unit_price || it.unit_price_snapshot) || 0) * (Number(it.total_quantity || it.quantity) || 1)), 0);
+  const productSubtotal = Number(bill.product_subtotal) || items.reduce((sum, it) => {
+    const p = Number(it.unit_price ?? it.unit_price_snapshot ?? it.unitPrice ?? it.selling_price ?? it.sellingPrice ?? 0);
+    const q = Number(it.total_quantity || it.totalQty || (Number(it.quantity || 1) * Number(it.days || it.itemDays || it.days_active_in_month || 1))) || 1;
+    return sum + (p * q);
+  }, 0);
   const deliveryChargesTotal = Number(bill.delivery_charges_total) || Math.max(0, parseFloat((grossAmount - productSubtotal).toFixed(2)));
   const advanceAdjusted = Number(bill.advance_adjusted) || 0;
   const paidAmount = Number(bill.paid_amount) || 0;
@@ -566,11 +570,13 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                 </thead>
                 <tbody>
                   {items.map((item, idx) => {
-                    const itemName = item.product_name || item.product_name_snapshot;
-                    const qty = Number(item.total_quantity || item.quantity) || 1;
-                    const unitLabel = item.variant_label || item.variant_snapshot || 'Pkt';
-                    const baseMrp = Number(item.unit_price || item.unit_price_snapshot) || 0;
-                    const productAmount = parseFloat((baseMrp * qty).toFixed(2));
+                    const itemName = item.product_name || item.product_name_snapshot || item.productName || item.name || 'Milk Product';
+                    const unitLabel = item.variant_label || item.variant_snapshot || item.variantLabel || 'Pkt';
+                    const daysCount = Number(item.days_active_in_month || item.scheduled_days_count || item.itemDays || item.days || (item.selected_days || item.selectedDays || []).length || bill.total_deliveries_count || 1);
+                    const perDayQty = Number(item.quantity_per_day || item.quantity || 1);
+                    const qty = Number(item.total_quantity || item.totalQty || (perDayQty * daysCount) || 1);
+                    const baseMrp = Number(item.unit_price ?? item.unit_price_snapshot ?? item.unitPrice ?? item.selling_price ?? item.sellingPrice ?? 0);
+                    const productAmount = Number(item.milkSubtotal ?? item.product_subtotal ?? (baseMrp * qty)) || parseFloat((baseMrp * qty).toFixed(2));
 
                     return (
                       <tr key={idx} style={{ borderBottom: '1px solid #e2e8f0' }}>
@@ -579,10 +585,10 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                           <div style={{ color: '#0f172a' }}>{itemName}</div>
                           <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '2px', fontWeight: 'normal', display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
                             <span style={{ background: '#f1f5f9', padding: '1px 5px', borderRadius: '4px', border: '1px solid #e2e8f0', color: '#0054a6', fontWeight: '700' }}>
-                              📅 {item.days_active_in_month ? `${item.days_active_in_month} Scheduled Days` : (item.delivered_days_count ? `${item.delivered_days_count} Delivered Days` : (bill.total_deliveries_count ? `${bill.total_deliveries_count} Days` : 'Scheduled'))}
+                              📅 {item.days_active_in_month ? `${item.days_active_in_month} Scheduled Days` : (item.itemDays ? `${item.itemDays} Scheduled Days` : (item.days ? `${item.days} Scheduled Days` : (item.delivered_days_count ? `${item.delivered_days_count} Delivered Days` : (bill.total_deliveries_count ? `${bill.total_deliveries_count} Days` : 'Scheduled'))))}
                             </span>
                             <span>
-                              ({item.quantity_per_day || (item.days_active_in_month ? Math.round(qty / item.days_active_in_month) : Math.round(qty / (bill.total_deliveries_count || 30)) || 1)} {unitLabel}/day)
+                              ({perDayQty} {unitLabel}/day)
                             </span>
                             {item.custom_days && (
                               <span style={{ color: '#059669', fontWeight: '700' }}>• {item.custom_days}</span>
