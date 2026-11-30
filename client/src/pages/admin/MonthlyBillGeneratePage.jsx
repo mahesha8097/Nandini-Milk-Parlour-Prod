@@ -1554,7 +1554,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
   // -------------------------------------------------------------
   // SHARE WHATSAPP CALCULATION WITH INVOICE PICTURE
   // -------------------------------------------------------------
-  const handleShareWhatsApp = () => {
+  const handleShareWhatsApp = async () => {
     if (!selectedCustomer) return;
 
     // Save bill and schedule in background without blocking WhatsApp launch
@@ -1607,46 +1607,44 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     const whatsappUrl = buildWhatsAppUrl(phoneFormatted, fullMsg);
     setWhatsappDirectUrl(whatsappUrl);
 
-    // 1. Immediately launch WhatsApp within the direct user tap gesture!
-    openWhatsApp(phoneFormatted, fullMsg);
-
-    // 2. Desktop helper: copy picture to clipboard in the background so user can Ctrl+V in WhatsApp Web
     const isMobile = typeof navigator !== 'undefined' && (
       /Android|iPhone|iPad|iPod|webOS|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
       (typeof window !== 'undefined' && window.innerWidth < 768)
     );
 
+    // 1. On desktop: Copy picture to clipboard FIRST while current tab is focused and user gesture is active!
     if (!isMobile) {
-      setWhatsappModalOpen(true);
-      setToastMsg('💬 WhatsApp Web opened! Preparing invoice picture to clipboard...');
-      setTimeout(async () => {
-        try {
-          const invoiceElement = document.getElementById('printable-invoice-content');
-          if (invoiceElement && typeof html2canvas !== 'undefined') {
-            const canvas = await html2canvas(invoiceElement, {
-              scale: 2,
-              width: 800,
-              useCORS: true,
-              allowTaint: false,
-              backgroundColor: '#ffffff',
-              logging: false
-            });
-            const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
-            if (blob && navigator.clipboard?.write) {
-              await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-              setCopiedBlob(blob);
-              setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
-              setTimeout(() => setToastMsg(''), 8000);
-            }
+      setToastMsg('📸 Copying invoice picture to clipboard...');
+      try {
+        const invoiceElement = document.getElementById('printable-invoice-content');
+        if (invoiceElement && typeof html2canvas !== 'undefined') {
+          const canvas = await html2canvas(invoiceElement, {
+            scale: 2,
+            width: 800,
+            useCORS: true,
+            allowTaint: false,
+            backgroundColor: '#ffffff',
+            logging: false
+          });
+          const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+          if (blob && navigator.clipboard?.write) {
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+            setCopiedBlob(blob);
+            setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
+            setTimeout(() => setToastMsg(''), 8000);
           }
-        } catch (e) {
-          console.warn('Clipboard copy note:', e);
         }
-      }, 100);
+      } catch (e) {
+        console.warn('Clipboard copy note:', e);
+      }
+      setWhatsappModalOpen(true);
     } else {
       setToastMsg('💬 Opening WhatsApp customer chat with invoice details...');
       setTimeout(() => setToastMsg(''), 4000);
     }
+
+    // 2. Now open WhatsApp (after clipboard copy succeeds so tab focus is not lost prematurely)!
+    openWhatsApp(phoneFormatted, fullMsg);
   };
 
   const handleDownloadImage = async () => {

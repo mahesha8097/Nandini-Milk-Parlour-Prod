@@ -244,7 +244,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
     }
   };
 
-  const handleShareWhatsApp = () => {
+  const handleShareWhatsApp = async () => {
     let phone = bill.customer_phone || '';
     if (!phone || String(phone).trim().length < 5) {
       phone = window.prompt(`Customer "${bill.customer_name || 'Customer'}" does not have a phone number saved.\nPlease enter 10-digit WhatsApp mobile number:`);
@@ -302,50 +302,48 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
     const whatsappUrl = buildWhatsAppUrl(phoneFormatted, fullMsg);
     setWhatsappDirectUrl(whatsappUrl);
 
-    // 1. Immediately launch WhatsApp within the direct user tap gesture!
-    try {
-      openWhatsApp(phoneFormatted, fullMsg);
-    } catch (e) {
-      console.warn('Direct openWhatsApp error, falling back to direct location:', e);
-      window.location.href = whatsappUrl;
-    }
-
-    // 2. Desktop helper: copy picture to clipboard in the background so user can Ctrl+V in WhatsApp Web
     const isMobile = typeof navigator !== 'undefined' && (
       /Android|iPhone|iPad|iPod|webOS|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ||
       (typeof window !== 'undefined' && window.innerWidth < 768)
     );
 
+    // 1. On desktop: Copy picture to clipboard FIRST while current tab is focused and user gesture is active!
     if (!isMobile) {
-      setWhatsappModalOpen(true);
-      setToastMsg('💬 WhatsApp Web opened! Preparing invoice picture to clipboard...');
-      setTimeout(async () => {
-        try {
-          const invoiceElement = document.getElementById('printable-invoice-content');
-          if (invoiceElement && typeof html2canvas !== 'undefined') {
-            const canvas = await html2canvas(invoiceElement, {
-              scale: 2,
-              width: 800,
-              useCORS: true,
-              allowTaint: false,
-              backgroundColor: '#ffffff',
-              logging: false
-            });
-            const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
-            if (blob && navigator.clipboard?.write) {
-              await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-              setCopiedBlob(blob);
-              setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
-              setTimeout(() => setToastMsg(''), 8000);
-            }
+      setToastMsg('📸 Copying invoice picture to clipboard...');
+      try {
+        const invoiceElement = document.getElementById('printable-invoice-content');
+        if (invoiceElement && typeof html2canvas !== 'undefined') {
+          const canvas = await html2canvas(invoiceElement, {
+            scale: 2,
+            width: 800,
+            useCORS: true,
+            allowTaint: false,
+            backgroundColor: '#ffffff',
+            logging: false
+          });
+          const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+          if (blob && navigator.clipboard?.write) {
+            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+            setCopiedBlob(blob);
+            setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
+            setTimeout(() => setToastMsg(''), 8000);
           }
-        } catch (e) {
-          console.warn('Clipboard copy note:', e);
         }
-      }, 100);
+      } catch (e) {
+        console.warn('Clipboard copy note:', e);
+      }
+      setWhatsappModalOpen(true);
     } else {
       setToastMsg('💬 Opening WhatsApp customer chat with invoice details...');
       setTimeout(() => setToastMsg(''), 4000);
+    }
+
+    // 2. Now open WhatsApp (after clipboard copy succeeds so tab focus is not lost prematurely)!
+    try {
+      openWhatsApp(phoneFormatted, fullMsg);
+    } catch (e) {
+      console.warn('Direct openWhatsApp error, falling back to direct location:', e);
+      window.location.href = whatsappUrl;
     }
   };
 
