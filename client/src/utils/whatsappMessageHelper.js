@@ -78,7 +78,14 @@ export function buildWhatsAppBillingMessage({
     const invoiceNo = bill?.bill_number || `NB-${(bill?.billing_month || '').replace('-', '')}-${String(customer.id || '').padStart(4, '0')}`;
     const invoiceAmount = Number(bill?.gross_amount || 0);
     const advanceAdjusted = Number(bill?.advance_adjusted || 0);
-    const previousDue = Number(bill?.previous_due || bill?.customer_pending_balance || 0);
+    const thisMonthNet = Math.max(0, invoiceAmount - advanceAdjusted);
+    const previousDue = Number(
+      bill?.previous_due !== undefined && Number(bill.previous_due) > 0
+        ? bill.previous_due
+        : (bill?.customer_pending_balance !== undefined && Number(bill.customer_pending_balance) > thisMonthNet
+            ? Number(bill.customer_pending_balance) - thisMonthNet
+            : (customer?.pending_balance || customer?.pendingBalance || 0))
+    );
 
     let remainingAdvance = 0;
     if (customer.remaining_advance !== undefined) {
@@ -91,9 +98,9 @@ export function buildWhatsAppBillingMessage({
       remainingAdvance = Number(customer.advance_balance || 0);
     }
 
-    const netPayable = bill?.net_payable !== undefined
+    const totalToPay = (bill?.net_payable !== undefined && Number(bill.net_payable) > thisMonthNet)
       ? Number(bill.net_payable)
-      : Math.max(0, invoiceAmount - advanceAdjusted + previousDue);
+      : parseFloat((thisMonthNet + previousDue).toFixed(2));
 
     msg += `🥛 *Nandini Milk Parlour - ${period} Bill*\n\n`;
     msg += `*Invoice:* ${invoiceNo}\n`;
@@ -106,8 +113,8 @@ export function buildWhatsAppBillingMessage({
       msg += `*Previous Due:* +₹${previousDue.toFixed(2)}\n`;
     }
 
-    if (netPayable > 0) {
-      msg += `*Total to Pay:* ₹${netPayable.toFixed(2)}\n\n`;
+    if (totalToPay > 0) {
+      msg += `*Total to Pay:* ₹${totalToPay.toFixed(2)}\n\n`;
       msg += `*Pay via GPay / PhonePe / Paytm:* ${upiPhone}\n`;
       if (upiId) msg += `*UPI ID:* ${upiId}\n`;
     } else {
@@ -126,10 +133,17 @@ export function buildWhatsAppBillingMessage({
     const invoiceNo = bill?.bill_number || `NB-${(bill?.billing_month || '').replace('-', '')}-${String(customer.id || '').padStart(4, '0')}`;
     const invoiceAmount = Number(bill?.gross_amount || 0);
     const amountPaid = Number(bill?.paid_amount || 0);
-    const previousDue = Number(bill?.previous_due || bill?.customer_pending_balance || 0);
-    const outstanding = bill?.net_payable !== undefined
+    const thisMonthNet = Math.max(0, invoiceAmount - amountPaid);
+    const previousDue = Number(
+      bill?.previous_due !== undefined && Number(bill.previous_due) > 0
+        ? bill.previous_due
+        : (bill?.customer_pending_balance !== undefined && Number(bill.customer_pending_balance) > thisMonthNet
+            ? Number(bill.customer_pending_balance) - thisMonthNet
+            : (customer?.pending_balance || customer?.pendingBalance || 0))
+    );
+    const outstanding = (bill?.net_payable !== undefined && Number(bill.net_payable) > thisMonthNet)
       ? Number(bill.net_payable)
-      : Math.max(0, invoiceAmount - amountPaid + previousDue);
+      : parseFloat((thisMonthNet + previousDue).toFixed(2));
 
     msg += `🥛 *Nandini Milk Parlour - ${period} Bill*\n\n`;
     msg += `*Invoice:* ${invoiceNo}\n`;
@@ -163,10 +177,17 @@ export function buildWhatsAppBillingMessage({
     const invoiceNo = bill?.bill_number || `WB-${String(bill?.id || '').padStart(4, '0')}`;
     const invoiceAmount = Number(bill?.gross_amount || 0);
     const amountPaid = Number(bill?.paid_amount || 0);
-    const previousDue = Number(bill?.previous_due || bill?.customer_pending_balance || 0);
-    const outstanding = bill?.net_payable !== undefined
+    const thisPeriodNet = Math.max(0, invoiceAmount - amountPaid);
+    const previousDue = Number(
+      bill?.previous_due !== undefined && Number(bill.previous_due) > 0
+        ? bill.previous_due
+        : (bill?.customer_pending_balance !== undefined && Number(bill.customer_pending_balance) > thisPeriodNet
+            ? Number(bill.customer_pending_balance) - thisPeriodNet
+            : (customer?.pending_balance || customer?.pendingBalance || 0))
+    );
+    const outstanding = (bill?.net_payable !== undefined && Number(bill.net_payable) > thisPeriodNet)
       ? Number(bill.net_payable)
-      : Math.max(0, invoiceAmount - amountPaid + previousDue);
+      : parseFloat((thisPeriodNet + previousDue).toFixed(2));
 
     msg += `🥛 *Nandini Milk Parlour - Weekly Bill*\n\n`;
     msg += `*Invoice:* ${invoiceNo}\n`;
@@ -243,6 +264,11 @@ export function buildWhatsAppBillingMessage({
         if (upiId) msg += `*UPI ID:* ${upiId}\n`;
       }
     }
+  }
+
+  // Online Statement / Direct Payment Link
+  if (statementUrl) {
+    msg += `\n📱 *View & Pay Online:*\n${statementUrl}\n`;
   }
 
   // Optional online link (only if cloudImageUrl passed)

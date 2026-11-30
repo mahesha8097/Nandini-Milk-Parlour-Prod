@@ -678,10 +678,20 @@ router.get('/statement', async (req, res) => {
       const totalDeliveredItems = daysList.filter(d => d.status === 'DELIVERED').reduce((acc, d) => acc + d.totalItems, 0);
 
       // Resolve Month Bill Gross: use actual bill if prepaid, else projected advance gross
-      const finalGross = (bill && bill.billing_type === 'PREPAID') ? bill.gross_amount : parseFloat(projectedGross.toFixed(2));
+      const finalGross = (bill && bill.billing_type === 'PREPAID') ? Number(bill.gross_amount) : parseFloat(projectedGross.toFixed(2));
       const currentAdvance = customer.advance_balance || 0;
-      const finalAdvanceAdjusted = (bill && bill.billing_type === 'PREPAID') ? bill.advance_adjusted : Math.min(currentAdvance, finalGross);
-      const finalNetPayable = (bill && bill.billing_type === 'PREPAID') ? bill.net_payable : Math.max(0, parseFloat((finalGross - finalAdvanceAdjusted).toFixed(2)));
+      const finalAdvanceAdjusted = (bill && bill.billing_type === 'PREPAID') ? Number(bill.advance_adjusted) : Math.min(currentAdvance, finalGross);
+      const thisMonthNet = Math.max(0, parseFloat((finalGross - finalAdvanceAdjusted).toFixed(2)));
+
+      const previousDue = Number(
+        bill?.previous_due !== undefined && Number(bill.previous_due) > 0
+          ? bill.previous_due
+          : Math.max(0, parseFloat((Number(customer.pending_balance || 0) - thisMonthNet).toFixed(2)))
+      );
+      const totalAmountToPay = (bill?.net_payable !== undefined && Number(bill.net_payable) > thisMonthNet)
+        ? Number(bill.net_payable)
+        : parseFloat((thisMonthNet + previousDue).toFixed(2));
+      const finalNetPayable = totalAmountToPay;
 
       res.json({
         success: true,
@@ -725,8 +735,9 @@ router.get('/statement', async (req, res) => {
           dueDate: bill.due_date,
           grossAmount: bill.gross_amount,
           advanceAdjusted: bill.advance_adjusted,
-          previousDue: bill.previous_due,
-          netPayable: bill.net_payable,
+          previousDue: previousDue,
+          netPayable: finalNetPayable,
+          totalAmountToPay: totalAmountToPay,
           paidAmount: bill.paid_amount,
           status: bill.status,
           createdAt: bill.created_at,
@@ -745,6 +756,9 @@ router.get('/statement', async (req, res) => {
           deliveryChargesTotal: (bill && bill.billing_type === 'PREPAID') ? bill.delivery_charges_total : parseFloat(projectedDeliveryCharges.toFixed(2)),
           monthBillGross: finalGross,
           advanceAdjusted: finalAdvanceAdjusted,
+          thisMonthNet,
+          previousDue,
+          totalAmountToPay,
           netPayable: finalNetPayable,
           daysInMonth
         },
@@ -802,7 +816,17 @@ router.get('/statement', async (req, res) => {
       totalDeliveredAmount = parseFloat(totalDeliveredAmount.toFixed(2));
       const finalGross = bill ? Number(bill.gross_amount) : totalDeliveredAmount;
       const finalAdvanceAdjusted = bill ? Number(bill.advance_adjusted) : Math.min(Number(customer.advance_balance || 0), finalGross);
-      const finalNetPayable = bill ? Number(bill.net_payable) : Math.max(0, parseFloat((finalGross - finalAdvanceAdjusted).toFixed(2)));
+      const thisMonthNet = Math.max(0, parseFloat((finalGross - finalAdvanceAdjusted).toFixed(2)));
+
+      const previousDue = Number(
+        bill?.previous_due !== undefined && Number(bill.previous_due) > 0
+          ? bill.previous_due
+          : Math.max(0, parseFloat((Number(customer.pending_balance || 0) - thisMonthNet).toFixed(2)))
+      );
+      const totalAmountToPay = (bill?.net_payable !== undefined && Number(bill.net_payable) > thisMonthNet)
+        ? Number(bill.net_payable)
+        : parseFloat((thisMonthNet + previousDue).toFixed(2));
+      const finalNetPayable = totalAmountToPay;
 
       res.json({
         success: true,
@@ -846,8 +870,9 @@ router.get('/statement', async (req, res) => {
           dueDate: bill.due_date,
           grossAmount: Number(bill.gross_amount || 0),
           advanceAdjusted: Number(bill.advance_adjusted || 0),
-          previousDue: Number(bill.previous_due || 0),
-          netPayable: Number(bill.net_payable || 0),
+          previousDue: previousDue,
+          netPayable: finalNetPayable,
+          totalAmountToPay: totalAmountToPay,
           paidAmount: Number(bill.paid_amount || 0),
           status: bill.status,
           createdAt: bill.created_at,
@@ -864,6 +889,9 @@ router.get('/statement', async (req, res) => {
           deliveryChargesTotal: bill ? Number(bill.delivery_charges_total || 0) : parseFloat(totalDeliveredCharges.toFixed(2)),
           monthBillGross: finalGross,
           advanceAdjusted: finalAdvanceAdjusted,
+          thisMonthNet,
+          previousDue,
+          totalAmountToPay,
           netPayable: finalNetPayable,
           daysInMonth: daysInPeriod,
           periodLabel: periodLabel || displayMonth

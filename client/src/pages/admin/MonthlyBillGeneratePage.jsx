@@ -1442,6 +1442,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
         delivery_charges_total: totalDeliveryCharges,
         advance_adjusted: advanceAdjusted,
         net_payable: netPayable,
+        previous_due: customerPending || 0,
         notes: `Monthly Advance Bill (${selectedMonth}, ${scheduledMilkDaysCount} active milk days scheduled${noMilkDaysCount > 0 ? `, ${noMilkDaysCount} days off` : ''})`
       };
 

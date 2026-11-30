@@ -224,7 +224,16 @@ export default function CustomerStatementView() {
   const isWeekly = Boolean(data.isWeekly || (bill && bill.billingType === 'WEEKLY') || customer?.billingType === 'WEEKLY');
   const monthBillValue = (bill ? Number(bill.grossAmount) : Number(summary.monthBillGross || summary.totalDeliveryAmount || 0));
   const advanceSettledValue = (bill ? Number(bill.advanceAdjusted) : Number(summary.advanceAdjusted || 0));
-  const netPayableValue = (bill ? Number(bill.netPayable) : (summary.netPayable !== undefined ? Number(summary.netPayable) : Math.max(0, monthBillValue - advanceSettledValue)));
+  const thisMonthNet = Math.max(0, monthBillValue - advanceSettledValue);
+  const rawPrevDue = Number(bill?.previousDue !== undefined ? bill.previousDue : (summary?.previousDue || 0));
+  const custPending = Number(customer?.pendingBalance || 0);
+  const previousDueValue = rawPrevDue > 0
+    ? rawPrevDue
+    : Math.max(0, parseFloat((custPending - thisMonthNet).toFixed(2)));
+  const totalAmountToPay = (bill?.netPayable !== undefined && Number(bill.netPayable) > thisMonthNet)
+    ? Number(bill.netPayable)
+    : parseFloat((thisMonthNet + previousDueValue).toFixed(2));
+  const netPayableValue = totalAmountToPay;
   const isPaid = (bill && (bill.status === 'PAID' || bill.status === 'ADVANCE_PAID')) ||
                  (bill && bill.status !== 'PENDING' && netPayableValue === 0) ||
                  (!bill && netPayableValue === 0 && Number(customer?.pendingBalance || 0) === 0);
@@ -679,7 +688,7 @@ export default function CustomerStatementView() {
           </div>
 
           {/* Advance & Net Payable Breakdown */}
-          {(advanceSettledValue > 0 || netPayableValue !== undefined) && (
+          {(advanceSettledValue > 0 || previousDueValue > 0 || netPayableValue !== undefined) && (
             <div style={{
               backgroundColor: '#000000',
               border: '1px solid #1e293b',
@@ -691,11 +700,17 @@ export default function CustomerStatementView() {
               {advanceSettledValue > 0 && (
                 <div style={{ display: 'flex', justifyContent: 'space-between', color: '#4ade80', marginBottom: '6px', fontWeight: 700 }}>
                   <span>Advance Settled:</span>
-                  <span>₹{advanceSettledValue.toFixed(2)}</span>
+                  <span>- ₹{advanceSettledValue.toFixed(2)}</span>
                 </div>
               )}
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, fontSize: '0.95rem', color: '#ffffff' }}>
-                <span>Net Payable:</span>
+              {previousDueValue > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#f87171', marginBottom: '6px', fontWeight: 700 }}>
+                  <span>Previous Pending Due:</span>
+                  <span>+ ₹{previousDueValue.toFixed(2)}</span>
+                </div>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, fontSize: '0.95rem', color: '#ffffff', borderTop: (advanceSettledValue > 0 || previousDueValue > 0) ? '1px solid #1e293b' : 'none', paddingTop: (advanceSettledValue > 0 || previousDueValue > 0) ? '6px' : '0' }}>
+                <span>Total Amount to Pay:</span>
                 <span style={{ color: netPayableValue === 0 ? '#4ade80' : '#38bdf8' }}>
                   ₹{netPayableValue.toFixed(2)} {netPayableValue === 0 ? '(All Clear ✓)' : ''}
                 </span>
@@ -1519,16 +1534,22 @@ export default function CustomerStatementView() {
                   <span style={{ fontWeight: 600 }}>₹0.00</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', fontWeight: 800, borderTop: '1px solid #cbd5e1', paddingTop: '3px', marginBottom: '2px', color: '#0f172a' }}>
-                  <span>Total Bill:</span>
+                  <span>This Month Bill:</span>
                   <span>₹{monthBillValue.toFixed(2)}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', color: '#16a34a', marginBottom: '2px' }}>
                   <span>Received / Adjusted:</span>
-                  <span style={{ fontWeight: 700 }}>₹{Number(bill?.paidAmount || 0).toFixed(2)}</span>
+                  <span style={{ fontWeight: 700 }}>- ₹{Number(bill?.paidAmount || advanceSettledValue || 0).toFixed(2)}</span>
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', fontWeight: 900, borderTop: '1px solid #e2e8f0', paddingTop: '3px', marginTop: '2px', color: netPayableValue > 0 ? '#dc2626' : '#15803d' }}>
-                  <span>Net Due (Payable):</span>
-                  <span>₹{netPayableValue.toFixed(2)}</span>
+                {previousDueValue > 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', color: '#dc2626', marginBottom: '2px', fontWeight: 700 }}>
+                    <span>Previous Pending Due:</span>
+                    <span>+ ₹{previousDueValue.toFixed(2)}</span>
+                  </div>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', fontWeight: 900, borderTop: '1px solid #e2e8f0', paddingTop: '3px', marginTop: '2px', color: totalAmountToPay > 0 ? '#dc2626' : '#15803d' }}>
+                  <span>Total Amount to Pay:</span>
+                  <span>₹{totalAmountToPay.toFixed(2)}</span>
                 </div>
               </div>
             </div>

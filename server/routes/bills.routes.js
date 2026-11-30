@@ -117,6 +117,7 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
       delivery_charges_total,
       advance_adjusted,
       net_payable,
+      previous_due,
       notes
     } = req.body;
 
@@ -153,6 +154,12 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
       WHERE customer_id = ? AND billing_month = ?
       ORDER BY id DESC LIMIT 1
     `).get(customer.id, billing_month);
+
+    const finalPrevDue = previous_due !== undefined
+      ? parseFloat(Number(previous_due).toFixed(2))
+      : (existingBill && existingBill.previous_due !== undefined && Number(existingBill.previous_due) > 0
+          ? parseFloat(Number(existingBill.previous_due).toFixed(2))
+          : Math.max(0, parseFloat((Number(customer.pending_balance || 0) - (existingBill ? Number(existingBill.net_payable || 0) : 0)).toFixed(2))));
 
     let billStatus = 'PENDING';
     if (finalNet === 0) {
@@ -222,15 +229,13 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
     let savedBillId = null;
 
     if (existingBill) {
-      const oldNet = parseFloat(existingBill.net_payable) || 0;
-      const netDiff = parseFloat((finalNet - oldNet).toFixed(2));
-
       await db.prepare(`
         UPDATE bills
         SET total_deliveries_count = ?,
             product_subtotal = ?,
             delivery_charges_total = ?,
             gross_amount = ?,
+            previous_due = ?,
             advance_adjusted = ?,
             net_payable = ?,
             status = ?,
@@ -245,6 +250,7 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
         finalProdSubtotal,
         finalDelCharges,
         finalGross,
+        finalPrevDue,
         finalAdvAdj,
         finalNet,
         billStatus,
@@ -256,16 +262,12 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
       );
       savedBillId = existingBill.id;
 
-      if (netDiff !== 0) {
-        const freshCust = await db.prepare('SELECT pending_balance FROM customers WHERE id = ?').get(customer.id);
-        const curBal = Number(freshCust?.pending_balance || 0);
-        const newBal = Math.max(0, parseFloat((curBal + netDiff).toFixed(2)));
-        await db.prepare(`
-          UPDATE customers
-          SET pending_balance = ?, updated_at = datetime('now', 'localtime')
-          WHERE id = ?
-        `).run(newBal, customer.id);
-      }
+      const newBal = Math.max(0, parseFloat((finalPrevDue + finalNet).toFixed(2)));
+      await db.prepare(`
+        UPDATE customers
+        SET pending_balance = ?, updated_at = datetime('now', 'localtime')
+        WHERE id = ?
+      `).run(newBal, customer.id);
 
       // Reconcile customer's advance balance (wallet) if advance adjusted changed
       const oldAdv = parseFloat(existingBill.advance_adjusted) || 0;
@@ -296,6 +298,7 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
               product_subtotal = ?,
               delivery_charges_total = ?,
               gross_amount = ?,
+              previous_due = ?,
               advance_adjusted = ?,
               net_payable = ?,
               status = ?,
@@ -311,6 +314,7 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
           finalProdSubtotal,
           finalDelCharges,
           finalGross,
+          finalPrevDue,
           finalAdvAdj,
           finalNet,
           billStatus,
@@ -332,7 +336,7 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
             ) VALUES (
               ?, ?, ?, ?, ?, ?,
               ?, ?, ?, ?,
-              0, ?, ?, 0, ?, 'FINALIZED',
+              ?, ?, ?, 0, ?, 'FINALIZED',
               ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
             )
           `).run(
@@ -346,6 +350,7 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
             finalProdSubtotal,
             finalDelCharges,
             finalGross,
+            finalPrevDue,
             finalAdvAdj,
             finalNet,
             billStatus,
@@ -370,6 +375,7 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
                     product_subtotal = ?,
                     delivery_charges_total = ?,
                     gross_amount = ?,
+                    previous_due = ?,
                     advance_adjusted = ?,
                     net_payable = ?,
                     status = ?,
@@ -385,6 +391,7 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
                 finalProdSubtotal,
                 finalDelCharges,
                 finalGross,
+                finalPrevDue,
                 finalAdvAdj,
                 finalNet,
                 billStatus,
@@ -404,13 +411,12 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
         }
       }
 
-      if (finalNet > 0) {
-        await db.prepare(`
-          UPDATE customers
-          SET pending_balance = pending_balance + ?, updated_at = datetime('now', 'localtime')
-          WHERE id = ?
-        `).run(finalNet, customer.id);
-      }
+      const newCustPending = Math.max(0, parseFloat((finalPrevDue + finalNet).toFixed(2)));
+      await db.prepare(`
+        UPDATE customers
+        SET pending_balance = ?, updated_at = datetime('now', 'localtime')
+        WHERE id = ?
+      `).run(newCustPending, customer.id);
 
       if (finalAdvAdj > 0) {
         const freshCustAdv = await db.prepare('SELECT advance_balance FROM customers WHERE id = ?').get(customer.id);
