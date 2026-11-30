@@ -172,6 +172,12 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
   const totalAdvancePaid = parseFloat((remainingAdvance + advanceAdjusted).toFixed(2));
   const hasAdvance = totalAdvancePaid > 0 || advanceAdjusted > 0 || bill.billing_type === 'PREPAID';
   const currentPending = bill.customer_pending_balance !== undefined ? (Number(bill.customer_pending_balance) || 0) : (previousDue + netPayable);
+  const totalAmountToPay = parseFloat((netPayable + (previousDue || 0)).toFixed(2));
+  const isFullyPaid = (bill.status === 'PAID' || bill.status === 'ADVANCE_PAID') && totalAmountToPay === 0;
+  const isPartial = bill.status === 'PARTIALLY_PAID' || (advanceAdjusted > 0 && totalAmountToPay > 0);
+  const displayStatus = isFullyPaid
+    ? bill.status
+    : (isPartial ? 'PARTIALLY_PAID' : (bill.status && bill.status !== 'ADVANCE_PAID' && bill.status !== 'PAID' ? bill.status : 'PENDING'));
 
   const handlePrint = () => {
     const printElement = document.getElementById('printable-invoice-content');
@@ -585,8 +591,18 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                   Month: <strong>{bill.billing_month}</strong>
                 </div>
                 <div style={{ marginTop: '4px' }}>
-                  <span className={`badge ${bill.status === 'PAID' || bill.status === 'ADVANCE_PAID' ? 'badge-success' : 'badge-danger'}`} style={{ fontSize: '0.7rem', padding: '3px 8px' }}>
-                    {bill.status}
+                  <span
+                    className={`badge ${isFullyPaid ? 'badge-success' : isPartial ? 'badge-warning' : 'badge-danger'}`}
+                    style={{
+                      fontSize: '0.7rem',
+                      padding: '3px 8px',
+                      fontWeight: '800',
+                      background: isFullyPaid ? '#ecfdf5' : (isPartial ? '#fffbeb' : '#fef2f2'),
+                      color: isFullyPaid ? '#059669' : (isPartial ? '#d97706' : '#dc2626'),
+                      border: `1px solid ${isFullyPaid ? '#a7f3d0' : (isPartial ? '#fde68a' : '#fecaca')}`
+                    }}
+                  >
+                    {displayStatus}
                   </span>
                 </div>
               </div>

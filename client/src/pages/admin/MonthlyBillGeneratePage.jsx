@@ -1409,6 +1409,12 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     : 0;
   const netPayable = parseFloat(Math.max(0, grossTotalBill - advanceAdjusted).toFixed(2));
   const remainingAdvance = parseFloat(Math.max(0, customerAdvance - advanceAdjusted).toFixed(2));
+  const totalAmountToPay = parseFloat((netPayable + (customerPending || 0)).toFixed(2));
+  const isFullySettled = totalAmountToPay === 0 && grossTotalBill > 0;
+  const isPartiallySettled = advanceAdjusted > 0 && totalAmountToPay > 0;
+  const invoiceStatus = isFullySettled
+    ? (advanceAdjusted > 0 ? 'ADVANCE_PAID' : 'PAID')
+    : (isPartiallySettled ? 'PARTIALLY_PAID' : 'PENDING');
 
 
   // Invoice Number & Meta
@@ -3565,8 +3571,18 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
                 Month: <strong>{selectedMonth}</strong>
               </div>
               <div style={{ marginTop: '4px' }}>
-                <span className="badge badge-success" style={{ fontSize: '0.7rem', padding: '3px 8px' }}>
-                  ADVANCE_PAID
+                <span
+                  className={`badge ${isFullySettled ? 'badge-success' : (isPartiallySettled ? 'badge-warning' : 'badge-danger')}`}
+                  style={{
+                    fontSize: '0.7rem',
+                    padding: '3px 8px',
+                    fontWeight: '800',
+                    background: isFullySettled ? '#ecfdf5' : (isPartiallySettled ? '#fffbeb' : '#fef2f2'),
+                    color: isFullySettled ? '#059669' : (isPartiallySettled ? '#d97706' : '#dc2626'),
+                    border: `1px solid ${isFullySettled ? '#a7f3d0' : (isPartiallySettled ? '#fde68a' : '#fecaca')}`
+                  }}
+                >
+                  {invoiceStatus}
                 </span>
               </div>
             </div>

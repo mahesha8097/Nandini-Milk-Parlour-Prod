@@ -234,9 +234,8 @@ export default function CustomerStatementView() {
     ? Number(bill.netPayable)
     : parseFloat((thisMonthNet + previousDueValue).toFixed(2));
   const netPayableValue = totalAmountToPay;
-  const isPaid = (bill && (bill.status === 'PAID' || bill.status === 'ADVANCE_PAID')) ||
-                 (bill && bill.status !== 'PENDING' && netPayableValue === 0) ||
-                 (!bill && netPayableValue === 0 && Number(customer?.pendingBalance || 0) === 0);
+  const isPaid = (netPayableValue === 0 && Number(customer?.pendingBalance || 0) === 0) ||
+                 (bill && (bill.status === 'PAID' || bill.status === 'ADVANCE_PAID') && netPayableValue === 0);
 
   const handleCopy = (text, label) => {
     if (navigator.clipboard) {
@@ -1359,11 +1358,11 @@ export default function CustomerStatementView() {
                     borderRadius: '4px',
                     fontSize: '0.68rem',
                     fontWeight: 800,
-                    background: isPaid ? '#dcfce7' : '#fee2e2',
-                    color: isPaid ? '#15803d' : '#b91c1c',
-                    border: `1px solid ${isPaid ? '#86efac' : '#fca5a5'}`
+                    background: isPaid ? '#dcfce7' : (advanceSettledValue > 0 && netPayableValue > 0 ? '#fffbeb' : '#fee2e2'),
+                    color: isPaid ? '#15803d' : (advanceSettledValue > 0 && netPayableValue > 0 ? '#d97706' : '#b91c1c'),
+                    border: `1px solid ${isPaid ? '#86efac' : (advanceSettledValue > 0 && netPayableValue > 0 ? '#fde68a' : '#fca5a5')}`
                   }}>
-                    {isPaid ? 'PAID' : (bill?.status || 'PENDING')}
+                    {isPaid ? (bill?.status === 'ADVANCE_PAID' ? 'ADVANCE_PAID' : 'PAID') : (advanceSettledValue > 0 && netPayableValue > 0 ? 'PARTIALLY_PAID' : 'PENDING')}
                   </span>
                 </div>
               </div>
