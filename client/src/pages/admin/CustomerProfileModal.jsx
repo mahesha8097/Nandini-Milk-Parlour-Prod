@@ -269,8 +269,9 @@ export default function CustomerProfileModal({
       alert(res.message || 'Bills successfully merged into a single invoice!');
       await fetchCustomerProfile();
       onRefreshList?.();
-      if (res.mergedBill?.id) {
-        setSelectedBillId(res.mergedBill.id);
+      const merged = res.mergedBill || res.bill;
+      if (merged?.id) {
+        setSelectedBillId(merged.id);
       }
     } catch (err) {
       alert(err.message || 'Failed to merge pending bills');

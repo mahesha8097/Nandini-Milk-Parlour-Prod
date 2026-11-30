@@ -188,27 +188,34 @@ router.get('/statement', async (req, res) => {
     // Fetch available bills for customer so they can toggle past weeks/months
     const billRows = await db.prepare(`
       SELECT id, bill_number, billing_month, billing_type, start_date, end_date,
-             gross_amount, net_payable, paid_amount, status
+             gross_amount, previous_due, net_payable, paid_amount, status
       FROM bills
       WHERE customer_id = ? AND status != 'CANCELLED'
       ORDER BY id DESC
       LIMIT 15
     `).all(customer.id);
 
-    const availableBills = billRows.map(b => ({
-      id: b.id,
-      billNumber: b.bill_number,
-      billingMonth: b.billing_month,
-      period: b.billing_month || (b.start_date && b.end_date ? `${b.start_date} to ${b.end_date}` : ''),
-      startDate: b.start_date,
-      endDate: b.end_date,
-      grossAmount: Number(b.gross_amount || 0),
-      netPayable: Number(b.net_payable || 0),
-      paidAmount: Number(b.paid_amount || 0),
-      status: b.status,
-      billingType: b.billing_type,
-      isCurrent: Boolean(bill && bill.id === b.id)
-    }));
+    const availableBills = billRows.map(b => {
+      const prevDue = Number(b.previous_due || 0);
+      const netPay = Number(b.net_payable || 0);
+      const paid = Number(b.paid_amount || 0);
+      const totalPayable = Math.max(0, (netPay + prevDue) - paid);
+      return {
+        id: b.id,
+        billNumber: b.bill_number,
+        billingMonth: b.billing_month,
+        period: b.billing_month || (b.start_date && b.end_date ? `${b.start_date} to ${b.end_date}` : ''),
+        startDate: b.start_date,
+        endDate: b.end_date,
+        grossAmount: Number(b.gross_amount || 0),
+        previousDue: prevDue,
+        netPayable: totalPayable,
+        paidAmount: paid,
+        status: b.status,
+        billingType: b.billing_type,
+        isCurrent: Boolean(bill && bill.id === b.id)
+      };
+    });
 
     // Fetch verified payments for customer
     const paymentRows = await db.prepare(`

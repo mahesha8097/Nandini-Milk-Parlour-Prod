@@ -1979,13 +1979,13 @@ async function mergePendingBillsForCustomer(customerId, billIds = null) {
     const placeholders = billIds.map(() => '?').join(',');
     billsToMerge = await db.prepare(`
       SELECT * FROM bills
-      WHERE customer_id = ? AND status = 'PENDING' AND id IN (${placeholders})
+      WHERE customer_id = ? AND status IN ('PENDING', 'PARTIALLY_PAID') AND id IN (${placeholders})
       ORDER BY start_date ASC, bill_date ASC, id ASC
     `).all(customerId, ...billIds);
   } else {
     billsToMerge = await db.prepare(`
       SELECT * FROM bills
-      WHERE customer_id = ? AND status = 'PENDING'
+      WHERE customer_id = ? AND status IN ('PENDING', 'PARTIALLY_PAID')
       ORDER BY start_date ASC, bill_date ASC, id ASC
     `).all(customerId);
   }
@@ -1994,7 +1994,8 @@ async function mergePendingBillsForCustomer(customerId, billIds = null) {
     return {
       message: 'Customer has fewer than 2 pending bills to merge.',
       merged: false,
-      bill: billsToMerge[0] || null
+      bill: billsToMerge[0] || null,
+      mergedBill: billsToMerge[0] || null
     };
   }
 
@@ -2004,7 +2005,7 @@ async function mergePendingBillsForCustomer(customerId, billIds = null) {
   let totalProdSubtotal = 0;
   let totalDelCharges = 0;
   let totalAdvAdjusted = 0;
-  let totalNetPayable = 0;
+  let totalPaidAmount = 0;
   let totalDeliveriesCount = 0;
 
   const itemGroupMap = new Map();
@@ -2014,7 +2015,7 @@ async function mergePendingBillsForCustomer(customerId, billIds = null) {
     totalProdSubtotal += Number(b.product_subtotal || 0);
     totalDelCharges += Number(b.delivery_charges_total || 0);
     totalAdvAdjusted += Number(b.advance_adjusted || 0);
-    totalNetPayable += Number(b.net_payable || 0);
+    totalPaidAmount += Number(b.paid_amount || 0);
     totalDeliveriesCount += Number(b.total_deliveries_count || 0);
 
     const bStart = b.start_date || (b.billing_month?.length === 7 ? `${b.billing_month}-01` : b.bill_date);
@@ -2032,17 +2033,39 @@ async function mergePendingBillsForCustomer(customerId, billIds = null) {
 
     if (Array.isArray(parsedItems)) {
       for (const it of parsedItems) {
-        const key = `${it.product_id}_${it.variant_label || ''}_${it.unit_price}`;
+        const pId = it.product_id || it.productId || 0;
+        const pName = it.product_name || it.productName || 'Milk Product';
+        const vLabel = it.variant_label || it.variantLabel || it.variant_snapshot || 'Pkt';
+        const uPrice = Number(it.unit_price ?? it.unitPrice ?? it.selling_price ?? 0);
+        const key = `${pId}_${vLabel}_${uPrice}`;
         if (!itemGroupMap.has(key)) {
-          itemGroupMap.set(key, { ...it });
+          itemGroupMap.set(key, {
+            ...it,
+            product_id: pId,
+            productId: pId,
+            product_name: pName,
+            productName: pName,
+            variant_label: vLabel,
+            variantLabel: vLabel,
+            unit_price: uPrice,
+            unitPrice: uPrice,
+            quantity: Number(it.quantity || it.quantity_per_day || 1),
+            total_quantity: Number(it.total_quantity || it.totalQty || it.quantity || 1),
+            product_subtotal: Number(it.product_subtotal || it.milkSubtotal || 0),
+            delivery_charges_total: Number(it.delivery_charges_total || it.deliveryChargeTotal || 0),
+            total_line_amount: Number(it.total_line_amount || it.lineTotal || 0),
+            delivered_days_count: Number(it.delivered_days_count || 0),
+            days_active_in_month: Number(it.days_active_in_month || it.itemDays || it.days || 0)
+          });
         } else {
           const existing = itemGroupMap.get(key);
-          existing.quantity = Number(existing.quantity || 0) + Number(it.quantity || 0);
-          existing.total_quantity = Number(existing.total_quantity || 0) + Number(it.total_quantity || 0);
-          existing.product_subtotal = parseFloat((Number(existing.product_subtotal || 0) + Number(it.product_subtotal || 0)).toFixed(2));
-          existing.delivery_charges_total = parseFloat((Number(existing.delivery_charges_total || 0) + Number(it.delivery_charges_total || 0)).toFixed(2));
-          existing.total_line_amount = parseFloat((Number(existing.total_line_amount || 0) + Number(it.total_line_amount || 0)).toFixed(2));
+          existing.quantity = Number(existing.quantity || 0) + Number(it.quantity || it.quantity_per_day || 0);
+          existing.total_quantity = Number(existing.total_quantity || 0) + Number(it.total_quantity || it.totalQty || it.quantity || 0);
+          existing.product_subtotal = parseFloat((Number(existing.product_subtotal || 0) + Number(it.product_subtotal || it.milkSubtotal || 0)).toFixed(2));
+          existing.delivery_charges_total = parseFloat((Number(existing.delivery_charges_total || 0) + Number(it.delivery_charges_total || it.deliveryChargeTotal || 0)).toFixed(2));
+          existing.total_line_amount = parseFloat((Number(existing.total_line_amount || 0) + Number(it.total_line_amount || it.lineTotal || 0)).toFixed(2));
           existing.delivered_days_count = Number(existing.delivered_days_count || 0) + Number(it.delivered_days_count || 0);
+          existing.days_active_in_month = Number(existing.days_active_in_month || 0) + Number(it.days_active_in_month || it.itemDays || it.days || 0);
         }
       }
     }
@@ -2052,38 +2075,59 @@ async function mergePendingBillsForCustomer(customerId, billIds = null) {
   totalProdSubtotal = parseFloat(totalProdSubtotal.toFixed(2));
   totalDelCharges = parseFloat(totalDelCharges.toFixed(2));
   totalAdvAdjusted = parseFloat(totalAdvAdjusted.toFixed(2));
-  totalNetPayable = parseFloat(totalNetPayable.toFixed(2));
+  totalPaidAmount = parseFloat(totalPaidAmount.toFixed(2));
+  
+  // Total net payable strictly combines all outstanding balances
+  const totalNetPayable = Math.max(0, parseFloat(billsToMerge.reduce((sum, b) => sum + Number(b.net_payable || 0), 0).toFixed(2)));
 
   const mergedItems = Array.from(itemGroupMap.values());
   const billDate = latestEnd || getLocalDateString();
   const dueDate = billDate;
-  const billingMonthStr = `${earliestStart} to ${latestEnd}`;
 
-  const primaryBill = billsToMerge[0];
-  const newBillNumber = primaryBill.billing_type === 'WEEKLY'
-    ? (primaryBill.bill_number.startsWith('WB-') ? primaryBill.bill_number : await generateWeeklyBillNumber(earliestStart))
-    : await generateWeeklyBillNumber(earliestStart);
+  // Use the most recent bill as the primary surviving invoice
+  const primaryBill = billsToMerge[billsToMerge.length - 1];
+  const customerBillingType = customer.billing_type || primaryBill.billing_type || 'PREPAID';
+  const isWeekly = customerBillingType === 'WEEKLY';
+  const billingType = isWeekly ? 'WEEKLY' : customerBillingType;
+
+  let newBillNumber = primaryBill.bill_number;
+  if (isWeekly) {
+    newBillNumber = primaryBill.bill_number.startsWith('WB-')
+      ? primaryBill.bill_number
+      : await generateWeeklyBillNumber(earliestStart);
+  } else {
+    if (!newBillNumber || !newBillNumber.startsWith('NB-')) {
+      const ym = (latestEnd || billDate).slice(0, 7).replace('-', '');
+      newBillNumber = `NB-${ym}-${String(customerId).padStart(4, '0')}`;
+    }
+  }
+
+  const allMonths = Array.from(new Set(billsToMerge.map(b => b.billing_month).filter(Boolean))).sort();
+  const billingMonthStr = allMonths.length > 1
+    ? `${allMonths[0]} to ${allMonths[allMonths.length - 1]}`
+    : (primaryBill.billing_month || (earliestStart && latestEnd ? `${earliestStart} to ${latestEnd}` : 'Monthly'));
 
   await db.prepare(`
     UPDATE bills
-    SET bill_number = ?, billing_month = ?, billing_type = 'WEEKLY',
+    SET bill_number = ?, billing_month = ?, billing_type = ?,
         bill_date = ?, due_date = ?, start_date = ?, end_date = ?,
         total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
         gross_amount = ?, previous_due = 0, advance_adjusted = ?, net_payable = ?,
-        paid_amount = 0, status = 'PENDING', items_json = ?,
+        paid_amount = ?, status = 'PENDING', items_json = ?,
         notes = ?, updated_at = datetime('now', 'localtime')
     WHERE id = ?
   `).run(
-    newBillNumber, billingMonthStr,
+    newBillNumber, billingMonthStr, billingType,
     billDate, dueDate, earliestStart, latestEnd,
     totalDeliveriesCount, totalProdSubtotal, totalDelCharges,
     totalGross, totalAdvAdjusted, totalNetPayable,
+    totalPaidAmount,
     JSON.stringify(mergedItems),
-    `Merged Single Payment Invoice (${billingMonthStr}, ${billsToMerge.length} bills combined, ${totalDeliveriesCount} deliveries)`,
+    `Merged Consolidated Invoice (${billingMonthStr}, ${billsToMerge.length} bills combined, ${totalDeliveriesCount} deliveries)`,
     primaryBill.id
   );
 
-  const otherBillIds = billsToMerge.slice(1).map(b => b.id);
+  const otherBillIds = billsToMerge.filter(b => b.id !== primaryBill.id).map(b => b.id);
   for (const id of otherBillIds) {
     await db.prepare('DELETE FROM bills WHERE id = ?').run(id);
     await db.prepare('DELETE FROM customer_ledger WHERE customer_id = ? AND reference_id = ?').run(customerId, `BILL-${id}`);
@@ -2103,14 +2147,15 @@ async function mergePendingBillsForCustomer(customerId, billIds = null) {
     advanceToAdjust: totalAdvAdjusted,
     advanceBalanceAfter: Number(customer.advance_balance || 0),
     pendingBalanceAfter: totalNetPayable,
-    description: `Merged Single Payment Invoice (${billingMonthStr}, ${billsToMerge.length} bills combined, Net: ₹${totalNetPayable})`
+    description: `Merged Consolidated Invoice (${billingMonthStr}, ${billsToMerge.length} bills combined, Net: ₹${totalNetPayable})`
   });
 
   const finalBill = await db.prepare('SELECT * FROM bills WHERE id = ?').get(primaryBill.id);
   return {
     message: `Successfully merged ${billsToMerge.length} pending bills into single invoice #${finalBill.bill_number} (₹${finalBill.net_payable})`,
     merged: true,
-    bill: finalBill
+    bill: finalBill,
+    mergedBill: finalBill
   };
 }
 

@@ -22,7 +22,8 @@ import {
   Search,
   X,
   Download,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Layers
 } from 'lucide-react';
 
 export default function BillsPage() {
@@ -251,6 +252,47 @@ export default function BillsPage() {
       fetchBills();
     } catch (err) {
       alert(err.message || 'Failed to delete bill');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const pendingBillsCountByCustomer = useMemo(() => {
+    const counts = {};
+    for (const b of bills) {
+      if (b.status === 'PENDING' || b.status === 'PARTIALLY_PAID') {
+        counts[b.customer_id] = (counts[b.customer_id] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [bills]);
+
+  const handleMergeCustomerBills = async (customerId, customerName) => {
+    const customerPending = bills.filter(b => b.customer_id === customerId && (b.status === 'PENDING' || b.status === 'PARTIALLY_PAID'));
+    if (customerPending.length < 2) {
+      alert(`Customer ${customerName || customerId} has fewer than 2 pending bills to merge.`);
+      return;
+    }
+    const totalPending = customerPending.reduce((sum, b) => sum + (parseFloat(b.net_payable) || 0), 0);
+    const billNums = customerPending.map(b => b.bill_number).join(', ');
+    if (!window.confirm(`Merge ${customerPending.length} pending bills (${billNums}) for "${customerName}" into 1 single consolidated invoice of ₹${totalPending.toFixed(2)}?\n\nThis will combine all item lines and replace separate pending invoices with 1 single bill.`)) {
+      return;
+    }
+
+    try {
+      setLoading(true);
+      const res = await api.post('/bills/merge-pending', {
+        customerId,
+        billIds: customerPending.map(b => b.id)
+      });
+      alert(res.message || 'Bills successfully merged into a single invoice!');
+      await fetchBills();
+      const merged = res.mergedBill || res.bill;
+      if (merged?.id) {
+        setSelectedBillId(merged.id);
+      }
+    } catch (err) {
+      alert(err.message || 'Failed to merge pending bills');
     } finally {
       setLoading(false);
     }
@@ -511,6 +553,16 @@ export default function BillsPage() {
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: '6px' }}>
+                        {((pendingBillsCountByCustomer[bill.customer_id] || 0) >= 2) && (bill.status === 'PENDING' || bill.status === 'PARTIALLY_PAID') && (
+                          <button
+                            onClick={() => handleMergeCustomerBills(bill.customer_id, bill.customer_name)}
+                            className="btn btn-outline btn-sm"
+                            style={{ padding: '6px 10px', color: '#7c3aed', borderColor: '#c4b5fd', backgroundColor: 'rgba(124, 58, 237, 0.08)' }}
+                            title={`Merge ${pendingBillsCountByCustomer[bill.customer_id]} pending bills for ${bill.customer_name} into 1 single invoice`}
+                          >
+                            <Layers size={15} />
+                          </button>
+                        )}
                         <button
                           onClick={() => setSelectedBillId(bill.id)}
                           className="btn btn-outline btn-sm"
@@ -634,6 +686,17 @@ export default function BillsPage() {
                     <Eye size={14} /> View
                   </button>
 
+                  {((pendingBillsCountByCustomer[bill.customer_id] || 0) >= 2) && (bill.status === 'PENDING' || bill.status === 'PARTIALLY_PAID') && (
+                    <button
+                      type="button"
+                      onClick={() => handleMergeCustomerBills(bill.customer_id, bill.customer_name)}
+                      className="btn btn-outline btn-sm"
+                      style={{ minHeight: '36px', padding: '6px 10px', color: '#7c3aed', borderColor: '#c4b5fd', backgroundColor: 'rgba(124, 58, 237, 0.08)' }}
+                      title="Merge pending bills"
+                    >
+                      <Layers size={14} /> Merge
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleOpenEditBill(bill)}
