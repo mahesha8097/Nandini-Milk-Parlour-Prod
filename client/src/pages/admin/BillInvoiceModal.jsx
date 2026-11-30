@@ -682,27 +682,29 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                   <span style={{ fontWeight: '600' }}>₹0.00</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', fontWeight: '800', borderTop: '1px solid #cbd5e1', paddingTop: '4px', marginBottom: '4px', color: '#0f172a' }}>
-                  <span>Total Bill:</span>
+                  <span>This Month Bill:</span>
                   <span>₹{grossAmount.toFixed(2)}</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: '#16a34a', marginBottom: '3px' }}>
                   <span>Received / Adjusted:</span>
-                  <span style={{ fontWeight: '700' }}>₹{totalReceived.toFixed(2)}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: netPayable > 0 ? '#dc2626' : '#16a34a', marginBottom: '3px' }}>
-                  <span>Net Due (Payable):</span>
-                  <span style={{ fontWeight: '700' }}>₹{netPayable.toFixed(2)}</span>
+                  <span style={{ fontWeight: '700' }}>- ₹{totalReceived.toFixed(2)}</span>
                 </div>
                 {previousDue > 0 && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', color: '#64748b', marginTop: '2px' }}>
-                    <span>Previous Due:</span>
-                    <span>₹{previousDue.toFixed(2)}</span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: '#dc2626', marginBottom: '3px', fontWeight: '600' }}>
+                    <span>Previous Pending Due:</span>
+                    <span style={{ fontWeight: '700' }}>+ ₹{previousDue.toFixed(2)}</span>
                   </div>
                 )}
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', fontWeight: '800', borderTop: '1px solid #e2e8f0', paddingTop: '4px', marginTop: '3px', color: remainingAdvance > 0 ? '#15803d' : (currentPending > 0 ? '#dc2626' : '#0054a6') }}>
-                  <span>{remainingAdvance > 0 ? 'Remaining Advance Balance:' : 'Pending Due:'}</span>
-                  <span>₹{(remainingAdvance > 0 ? remainingAdvance : currentPending).toFixed(2)}</span>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', color: (netPayable + previousDue) > 0 ? '#0054a6' : '#16a34a', borderTop: '1px solid #cbd5e1', paddingTop: '4px', marginTop: '3px', fontWeight: '900' }}>
+                  <span>Total Amount to Pay:</span>
+                  <span>₹{(netPayable + previousDue).toFixed(2)}</span>
                 </div>
+                {remainingAdvance > 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', fontWeight: '800', borderTop: '1px solid #e2e8f0', paddingTop: '4px', marginTop: '3px', color: '#15803d' }}>
+                    <span>Remaining Advance Balance:</span>
+                    <span>₹{remainingAdvance.toFixed(2)}</span>
+                  </div>
+                )}
               </div>
             </div>
 

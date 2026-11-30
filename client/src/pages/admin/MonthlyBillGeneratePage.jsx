@@ -3617,26 +3617,33 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', fontWeight: '800', borderTop: '1px solid #cbd5e1', paddingTop: '4px', marginBottom: '4px', color: '#0f172a' }}>
-                <span>Total Bill:</span>
+                <span>This Month Bill:</span>
                 <span>₹{grossTotalBill.toFixed(2)}</span>
               </div>
 
               {advanceAdjusted > 0 && (
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: '#16a34a', marginBottom: '3px' }}>
                   <span>Deducted from Advance:</span>
-                  <span style={{ fontWeight: '700' }}>₹{advanceAdjusted.toFixed(2)}</span>
+                  <span style={{ fontWeight: '700' }}>- ₹{advanceAdjusted.toFixed(2)}</span>
                 </div>
               )}
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: netPayable > 0 ? '#0054a6' : '#15803d', marginBottom: '3px', fontWeight: '800' }}>
-                <span>{netPayable === 0 ? 'Net Payable (Paid from Advance):' : 'Total Amount to Pay:'}</span>
-                <span>₹{netPayable.toFixed(2)}</span>
+              {customerPending > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: '#dc2626', marginBottom: '3px', fontWeight: '600' }}>
+                  <span>Previous Pending Due:</span>
+                  <span style={{ fontWeight: '700' }}>+ ₹{customerPending.toFixed(2)}</span>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', color: (netPayable + customerPending) > 0 ? '#0054a6' : '#15803d', borderTop: '1px solid #cbd5e1', paddingTop: '4px', marginTop: '3px', fontWeight: '900' }}>
+                <span>Total Amount to Pay:</span>
+                <span>₹{(netPayable + customerPending).toFixed(2)}</span>
               </div>
 
-              {(remainingAdvance > 0 || customerPending > 0) && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', fontWeight: '800', borderTop: '1px solid #e2e8f0', paddingTop: '4px', marginTop: '3px', color: remainingAdvance > 0 ? '#15803d' : '#dc2626' }}>
-                  <span>{remainingAdvance > 0 ? 'Remaining Advance Balance:' : 'Pending Due:'}</span>
-                  <span>₹{(remainingAdvance > 0 ? remainingAdvance : customerPending).toFixed(2)}</span>
+              {remainingAdvance > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', fontWeight: '800', borderTop: '1px solid #e2e8f0', paddingTop: '4px', marginTop: '3px', color: '#15803d' }}>
+                  <span>Remaining Advance Balance:</span>
+                  <span>₹{remainingAdvance.toFixed(2)}</span>
                 </div>
               )}
             </div>
