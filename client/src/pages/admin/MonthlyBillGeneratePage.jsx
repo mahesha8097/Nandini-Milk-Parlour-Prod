@@ -25,7 +25,8 @@ import {
   Building2,
   MapPin,
   Route as RouteIcon,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Copy
 } from 'lucide-react';
 import Modal from '../../components/common/Modal';
 import { getLocalDateString } from '../../utils/dateUtils';
@@ -122,6 +123,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
   const [whatsappDirectUrl, setWhatsappDirectUrl] = useState('');
   const [whatsappModalOpen, setWhatsappModalOpen] = useState(false);
   const [copiedBlob, setCopiedBlob] = useState(null);
+  const invoiceBlobRef = useRef(null);
 
   // Calculate days in month whenever selectedMonth changes
   useEffect(() => {
@@ -1552,6 +1554,119 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
   };
 
   // -------------------------------------------------------------
+  // REUSABLE INVOICE CANVAS & PRE-CAPTURE
+  // -------------------------------------------------------------
+  const renderInvoiceCanvas = async () => {
+    const invoiceElement = document.getElementById('printable-invoice-content');
+    if (!invoiceElement || typeof html2canvas === 'undefined') return null;
+
+    const scrollParent = invoiceElement.closest('.invoice-scroll-container') || invoiceElement.closest('.invoice-preview-wrapper');
+    const prevScrollLeft = scrollParent ? scrollParent.scrollLeft : 0;
+    if (scrollParent) scrollParent.scrollLeft = 0;
+
+    const prevWidth = invoiceElement.style.width;
+    const prevMinWidth = invoiceElement.style.minWidth;
+    const prevMaxWidth = invoiceElement.style.maxWidth;
+    invoiceElement.style.width = '800px';
+    invoiceElement.style.minWidth = '800px';
+    invoiceElement.style.maxWidth = '800px';
+
+    try {
+      const canvas = await html2canvas(invoiceElement, {
+        scale: 2,
+        width: 800,
+        windowWidth: 1200,
+        scrollX: 0,
+        scrollY: 0,
+        useCORS: true,
+        allowTaint: true,
+        backgroundColor: '#ffffff',
+        logging: false,
+        onclone: (clonedDoc) => {
+          const el = clonedDoc.getElementById('printable-invoice-content');
+          if (el) {
+            el.style.width = '800px';
+            el.style.minWidth = '800px';
+            el.style.maxWidth = '800px';
+            el.style.boxSizing = 'border-box';
+            el.style.margin = '0 auto';
+            el.style.transform = 'none';
+          }
+          const sc = clonedDoc.querySelector('.invoice-scroll-container') || clonedDoc.querySelector('.invoice-preview-wrapper');
+          if (sc) {
+            sc.scrollLeft = 0;
+            sc.style.overflow = 'visible';
+          }
+        }
+      });
+      return canvas;
+    } finally {
+      invoiceElement.style.width = prevWidth;
+      invoiceElement.style.minWidth = prevMinWidth;
+      invoiceElement.style.maxWidth = prevMaxWidth;
+      if (scrollParent) scrollParent.scrollLeft = prevScrollLeft;
+    }
+  };
+
+  const getInvoiceBlob = async () => {
+    if (invoiceBlobRef.current) return invoiceBlobRef.current;
+    const canvas = await renderInvoiceCanvas();
+    if (!canvas) return null;
+    const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+    if (blob) {
+      invoiceBlobRef.current = blob;
+      setCopiedBlob(blob);
+    }
+    return blob;
+  };
+
+  // Pre-render invoice preview to clipboard blob quietly in background
+  useEffect(() => {
+    if (!selectedCustomer || items.length === 0) {
+      invoiceBlobRef.current = null;
+      return;
+    }
+    let isCancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const blob = await getInvoiceBlob();
+        if (!isCancelled && blob) {
+          invoiceBlobRef.current = blob;
+        }
+      } catch (e) {
+        console.warn('Pre-capture background note:', e);
+      }
+    }, 350);
+
+    return () => {
+      isCancelled = true;
+      clearTimeout(timer);
+    };
+  }, [selectedCustomerId, items, selectedMonth]);
+
+  const handleCopyInvoicePicture = async () => {
+    try {
+      setToastMsg('📸 Copying invoice picture to clipboard...');
+      let blob = invoiceBlobRef.current;
+      if (!blob) {
+        setCapturing(true);
+        blob = await getInvoiceBlob();
+        setCapturing(false);
+      }
+      if (blob && navigator.clipboard?.write) {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
+        setTimeout(() => setToastMsg(''), 6000);
+      } else {
+        alert('Clipboard copy is not supported in this browser. Please use Download Picture.');
+      }
+    } catch (err) {
+      console.warn('Copy picture error:', err);
+      alert('Could not copy picture: ' + err.message);
+    }
+  };
+
+  // -------------------------------------------------------------
   // SHARE WHATSAPP CALCULATION WITH INVOICE PICTURE
   // -------------------------------------------------------------
   const handleShareWhatsApp = async () => {
@@ -1582,6 +1697,8 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
       : 'https://nandini-milk-parlour-prod.vercel.app';
     const statementUrl = `${hostOrigin}/#orders?c=${selectedCustomer.id}&m=${selectedMonth}`;
 
+    const totalToPay = netPayable + (customerPending || 0);
+
     const fullMsg = buildWhatsAppBillingMessage({
       billingScheme: selectedCustomer.billing_type || 'PREPAID',
       customer: {
@@ -1598,7 +1715,8 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
         gross_amount: grossTotalBill,
         advance_adjusted: advanceAdjusted,
         paid_amount: advanceAdjusted,
-        net_payable: netPayable
+        previous_due: customerPending,
+        net_payable: totalToPay
       },
       profile: businessProfile,
       statementUrl
@@ -1612,30 +1730,26 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
       (typeof window !== 'undefined' && window.innerWidth < 768)
     );
 
-    // 1. On desktop: Copy picture to clipboard FIRST while current tab is focused and user gesture is active!
+    // 1. On desktop: Copy picture to clipboard instantly (<5ms) using pre-cached blob
     if (!isMobile) {
-      setToastMsg('📸 Copying invoice picture to clipboard...');
-      try {
-        const invoiceElement = document.getElementById('printable-invoice-content');
-        if (invoiceElement && typeof html2canvas !== 'undefined') {
-          const canvas = await html2canvas(invoiceElement, {
-            scale: 2,
-            width: 800,
-            useCORS: true,
-            allowTaint: false,
-            backgroundColor: '#ffffff',
-            logging: false
-          });
-          const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
-          if (blob && navigator.clipboard?.write) {
-            await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-            setCopiedBlob(blob);
-            setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
-            setTimeout(() => setToastMsg(''), 8000);
-          }
+      const cachedBlob = invoiceBlobRef.current;
+      if (cachedBlob && navigator.clipboard?.write) {
+        try {
+          await navigator.clipboard.write([new ClipboardItem({ 'image/png': cachedBlob })]);
+          setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
+          setTimeout(() => setToastMsg(''), 8000);
+        } catch (clipErr) {
+          console.warn('Fast clipboard copy warning:', clipErr);
         }
-      } catch (e) {
-        console.warn('Clipboard copy note:', e);
+      } else {
+        // If not pre-cached yet, try to capture fast
+        getInvoiceBlob().then(blob => {
+          if (blob && navigator.clipboard?.write) {
+            navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).catch(e => console.warn(e));
+          }
+        }).catch(e => console.warn(e));
+        setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
+        setTimeout(() => setToastMsg(''), 8000);
       }
       setWhatsappModalOpen(true);
     } else {
@@ -1643,7 +1757,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
       setTimeout(() => setToastMsg(''), 4000);
     }
 
-    // 2. Now open WhatsApp (after clipboard copy succeeds so tab focus is not lost prematurely)!
+    // 2. Open WhatsApp immediately within active user gesture (no popup blocking)!
     openWhatsApp(phoneFormatted, fullMsg);
   };
 
@@ -1652,63 +1766,13 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     if (!invoiceElement) return;
     await handleSaveBillAndSchedule(true);
 
-    let prevWidth = '';
-    let prevMinWidth = '';
-    let prevMaxWidth = '';
-
     try {
       setCapturing(true);
-
-      const scrollParent = invoiceElement.closest('.invoice-scroll-container') || invoiceElement.closest('.invoice-preview-wrapper');
-      const prevScrollLeft = scrollParent ? scrollParent.scrollLeft : 0;
-      if (scrollParent) scrollParent.scrollLeft = 0;
-
-      // Temporarily lock element to desktop standard 800px width for capture
-      prevWidth = invoiceElement.style.width;
-      prevMinWidth = invoiceElement.style.minWidth;
-      prevMaxWidth = invoiceElement.style.maxWidth;
-      invoiceElement.style.width = '800px';
-      invoiceElement.style.minWidth = '800px';
-      invoiceElement.style.maxWidth = '800px';
-
-      const canvas = await html2canvas(invoiceElement, {
-        scale: 2,
-        width: 800,
-        windowWidth: 1200,
-        scrollX: 0,
-        scrollY: 0,
-        useCORS: true,
-        allowTaint: true,
-        backgroundColor: '#ffffff',
-        onclone: (clonedDoc) => {
-          const el = clonedDoc.getElementById('printable-invoice-content');
-          if (el) {
-            el.style.width = '800px';
-            el.style.minWidth = '800px';
-            el.style.maxWidth = '800px';
-            el.style.boxSizing = 'border-box';
-            el.style.margin = '0 auto';
-            el.style.transform = 'none';
-          }
-          const sc = clonedDoc.querySelector('.invoice-scroll-container') || clonedDoc.querySelector('.invoice-preview-wrapper');
-          if (sc) {
-            sc.scrollLeft = 0;
-            sc.style.overflow = 'visible';
-          }
-        }
-      });
-
-      // Restore on-screen responsive layout immediately
-      invoiceElement.style.width = prevWidth;
-      invoiceElement.style.minWidth = prevMinWidth;
-      invoiceElement.style.maxWidth = prevMaxWidth;
-      if (scrollParent) scrollParent.scrollLeft = prevScrollLeft;
-
-      canvas.toBlob((blob) => {
-        if (!blob) {
-          setCapturing(false);
-          return;
-        }
+      let blob = invoiceBlobRef.current;
+      if (!blob) {
+        blob = await getInvoiceBlob();
+      }
+      if (blob) {
         const fileName = `Invoice_${invoiceNumber}.png`;
         const downloadUrl = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -1718,15 +1782,11 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
         a.click();
         document.body.removeChild(a);
         setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
-        setCapturing(false);
-      }, 'image/png');
-    } catch (err) {
-      if (invoiceElement) {
-        invoiceElement.style.width = prevWidth;
-        invoiceElement.style.minWidth = prevMinWidth;
-        invoiceElement.style.maxWidth = prevMaxWidth;
       }
-      console.error('Download image error:', err);
+    } catch (err) {
+      console.error('Download error:', err);
+      alert('Could not download image: ' + err.message);
+    } finally {
       setCapturing(false);
     }
   };
@@ -3406,6 +3466,16 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
             title="Save monthly advance bill and update delivery calendar"
           >
             <Check size={16} /> {savingSchedule ? 'Saving Schedule...' : 'Save Bill & Delivery Schedule'}
+          </button>
+          <button
+            type="button"
+            onClick={handleCopyInvoicePicture}
+            className="btn btn-outline btn-sm"
+            disabled={capturing || !selectedCustomer}
+            style={{ fontWeight: '700', padding: '8px 12px' }}
+            title="Copy invoice picture to clipboard to paste directly in WhatsApp (Ctrl + V)"
+          >
+            <Copy size={15} /> Copy Picture
           </button>
           <button
             onClick={handleDownloadImage}

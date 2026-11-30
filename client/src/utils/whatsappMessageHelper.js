@@ -78,6 +78,7 @@ export function buildWhatsAppBillingMessage({
     const invoiceNo = bill?.bill_number || `NB-${(bill?.billing_month || '').replace('-', '')}-${String(customer.id || '').padStart(4, '0')}`;
     const invoiceAmount = Number(bill?.gross_amount || 0);
     const advanceAdjusted = Number(bill?.advance_adjusted || 0);
+    const previousDue = Number(bill?.previous_due || bill?.customer_pending_balance || 0);
 
     let remainingAdvance = 0;
     if (customer.remaining_advance !== undefined) {
@@ -90,27 +91,30 @@ export function buildWhatsAppBillingMessage({
       remainingAdvance = Number(customer.advance_balance || 0);
     }
 
-    const netPayable = bill?.net_payable !== undefined ? Number(bill.net_payable) : Math.max(0, invoiceAmount - advanceAdjusted);
+    const netPayable = bill?.net_payable !== undefined
+      ? Number(bill.net_payable)
+      : Math.max(0, invoiceAmount - advanceAdjusted + previousDue);
 
-    msg += `Dear Valued Customer,\n\n`;
-    msg += `Your ${period} invoice/bill has been generated.\n\n`;
-    msg += `*Invoice No:* ${invoiceNo}\n`;
-    msg += `*Customer / Flat:* ${customerFlat}\n`;
-    msg += `*Billing Scheme:* Prepaid (Monthly Advance)\n`;
-    msg += `*Invoice Amount:* ₹${invoiceAmount.toFixed(2)}\n`;
-    if (customer.total_advance_paid !== undefined && Number(customer.total_advance_paid) > 0) {
-      msg += `*Advance Paid:* ₹${Number(customer.total_advance_paid).toFixed(2)}\n`;
+    msg += `🥛 *Nandini Milk Parlour - ${period} Bill*\n\n`;
+    msg += `*Invoice:* ${invoiceNo}\n`;
+    msg += `*Customer:* ${customerFlat}\n`;
+    msg += `*Bill Amount:* ₹${invoiceAmount.toFixed(2)}\n`;
+    if (advanceAdjusted > 0) {
+      msg += `*Advance Deducted:* -₹${advanceAdjusted.toFixed(2)}\n`;
     }
-    msg += `*Advance Adjusted:* ₹${advanceAdjusted.toFixed(2)}\n`;
-    msg += `*Remaining Advance Balance:* ₹${remainingAdvance.toFixed(2)}\n`;
+    if (previousDue > 0) {
+      msg += `*Previous Due:* +₹${previousDue.toFixed(2)}\n`;
+    }
 
     if (netPayable > 0) {
-      msg += `*Net Payable:* ₹${netPayable.toFixed(2)}\n`;
-      msg += `\n*Payment Details:*\n`;
-      msg += `*GPay / PhonePe / Paytm:* ${upiPhone}\n`;
+      msg += `*Total to Pay:* ₹${netPayable.toFixed(2)}\n\n`;
+      msg += `*Pay via GPay / PhonePe / Paytm:* ${upiPhone}\n`;
       if (upiId) msg += `*UPI ID:* ${upiId}\n`;
     } else {
-      msg += `*Net Payable:* ₹0.00 (All Clear ✓)\n`;
+      msg += `*Total to Pay:* ₹0.00 (All Clear ✓)\n`;
+    }
+    if (remainingAdvance > 0) {
+      msg += `*Remaining Advance:* ₹${remainingAdvance.toFixed(2)}\n`;
     }
 
   // =========================================================================
@@ -122,22 +126,27 @@ export function buildWhatsAppBillingMessage({
     const invoiceNo = bill?.bill_number || `NB-${(bill?.billing_month || '').replace('-', '')}-${String(customer.id || '').padStart(4, '0')}`;
     const invoiceAmount = Number(bill?.gross_amount || 0);
     const amountPaid = Number(bill?.paid_amount || 0);
-    const outstanding = bill?.net_payable !== undefined ? Number(bill.net_payable) : Math.max(0, invoiceAmount - amountPaid);
+    const previousDue = Number(bill?.previous_due || bill?.customer_pending_balance || 0);
+    const outstanding = bill?.net_payable !== undefined
+      ? Number(bill.net_payable)
+      : Math.max(0, invoiceAmount - amountPaid + previousDue);
 
-    msg += `Dear Valued Customer,\n\n`;
-    msg += `Your ${period} invoice/bill has been generated.\n\n`;
-    msg += `*Invoice No:* ${invoiceNo}\n`;
-    msg += `*Customer / Flat:* ${customerFlat}\n`;
-    msg += `*Billing Scheme:* Postpaid\n`;
-    msg += `*Invoice Amount:* ₹${invoiceAmount.toFixed(2)}\n`;
-    msg += `*Amount Paid:* ₹${amountPaid.toFixed(2)}\n`;
+    msg += `🥛 *Nandini Milk Parlour - ${period} Bill*\n\n`;
+    msg += `*Invoice:* ${invoiceNo}\n`;
+    msg += `*Customer:* ${customerFlat}\n`;
+    msg += `*Bill Amount:* ₹${invoiceAmount.toFixed(2)}\n`;
+    if (amountPaid > 0) {
+      msg += `*Paid Amount:* ₹${amountPaid.toFixed(2)}\n`;
+    }
+    if (previousDue > 0) {
+      msg += `*Previous Due:* +₹${previousDue.toFixed(2)}\n`;
+    }
     if (outstanding > 0) {
-      msg += `*Outstanding Balance:* ₹${outstanding.toFixed(2)}\n`;
-      msg += `\n*Payment Details:*\n`;
-      msg += `*GPay / PhonePe / Paytm:* ${upiPhone}\n`;
+      msg += `*Total Outstanding:* ₹${outstanding.toFixed(2)}\n\n`;
+      msg += `*Pay via GPay / PhonePe / Paytm:* ${upiPhone}\n`;
       if (upiId) msg += `*UPI ID:* ${upiId}\n`;
     } else {
-      msg += `*Outstanding Balance:* ₹0.00 (All Clear ✓)\n`;
+      msg += `*Total Outstanding:* ₹0.00 (All Clear ✓)\n`;
     }
 
   // =========================================================================
@@ -154,23 +163,28 @@ export function buildWhatsAppBillingMessage({
     const invoiceNo = bill?.bill_number || `WB-${String(bill?.id || '').padStart(4, '0')}`;
     const invoiceAmount = Number(bill?.gross_amount || 0);
     const amountPaid = Number(bill?.paid_amount || 0);
-    const outstanding = bill?.net_payable !== undefined ? Number(bill.net_payable) : Math.max(0, invoiceAmount - amountPaid);
+    const previousDue = Number(bill?.previous_due || bill?.customer_pending_balance || 0);
+    const outstanding = bill?.net_payable !== undefined
+      ? Number(bill.net_payable)
+      : Math.max(0, invoiceAmount - amountPaid + previousDue);
 
-    msg += `Dear Valued Customer,\n\n`;
-    msg += `Your ${periodRange} invoice/bill has been generated.\n\n`;
-    msg += `*Invoice No:* ${invoiceNo}\n`;
-    msg += `*Customer / Flat:* ${customerFlat}\n`;
-    msg += `*Billing Scheme:* Weekly Bill\n`;
-    msg += `*Billing Period:* ${periodRange}\n`;
-    msg += `*Invoice Amount:* ₹${invoiceAmount.toFixed(2)}\n`;
-    msg += `*Amount Paid:* ₹${amountPaid.toFixed(2)}\n`;
+    msg += `🥛 *Nandini Milk Parlour - Weekly Bill*\n\n`;
+    msg += `*Invoice:* ${invoiceNo}\n`;
+    msg += `*Customer:* ${customerFlat}\n`;
+    msg += `*Period:* ${periodRange}\n`;
+    msg += `*Bill Amount:* ₹${invoiceAmount.toFixed(2)}\n`;
+    if (amountPaid > 0) {
+      msg += `*Paid Amount:* ₹${amountPaid.toFixed(2)}\n`;
+    }
+    if (previousDue > 0) {
+      msg += `*Previous Due:* +₹${previousDue.toFixed(2)}\n`;
+    }
     if (outstanding > 0) {
-      msg += `*Outstanding Balance:* ₹${outstanding.toFixed(2)}\n`;
-      msg += `\n*Payment Details:*\n`;
-      msg += `*GPay / PhonePe / Paytm:* ${upiPhone}\n`;
+      msg += `*Total to Pay:* ₹${outstanding.toFixed(2)}\n\n`;
+      msg += `*Pay via GPay / PhonePe / Paytm:* ${upiPhone}\n`;
       if (upiId) msg += `*UPI ID:* ${upiId}\n`;
     } else {
-      msg += `*Outstanding Balance:* ₹0.00 (All Clear ✓)\n`;
+      msg += `*Total to Pay:* ₹0.00 (All Clear ✓)\n`;
     }
 
   // =========================================================================
@@ -186,24 +200,18 @@ export function buildWhatsAppBillingMessage({
     const paymentReceived = Number(payment?.amount || payment?.paid_amount || bill?.paid_amount || 0);
     const isPaid = paymentReceived >= deliveryAmount && deliveryAmount > 0;
     const paymentStatus = payment?.status || (isPaid ? 'Paid ✓' : (paymentReceived > 0 ? `Partial (₹${paymentReceived.toFixed(2)})` : 'Pending'));
-    const paymentMode = payment?.payment_method || payment?.payment_mode || 'Cash';
 
-    msg += `Dear Valued Customer,\n\n`;
-    msg += `Your ${deliveryDate} daily payment receipt has been generated.\n\n`;
-    msg += `*Receipt No:* ${receiptNo}\n`;
-    msg += `*Customer / Flat:* ${customerFlat}\n`;
-    msg += `*Billing Scheme:* Daily Payment\n`;
-    msg += `*Delivery Date:* ${deliveryDate}\n`;
-    msg += `*Delivery Amount:* ₹${deliveryAmount.toFixed(2)}\n`;
-    msg += `*Payment Received:* ₹${paymentReceived.toFixed(2)}\n`;
-    msg += `*Payment Status:* ${paymentStatus}\n`;
-    msg += `*Payment Mode:* ${paymentMode}\n`;
+    msg += `🥛 *Nandini Milk Parlour - Daily Receipt*\n\n`;
+    msg += `*Receipt:* ${receiptNo}\n`;
+    msg += `*Customer:* ${customerFlat}\n`;
+    msg += `*Date:* ${deliveryDate}\n`;
+    msg += `*Amount:* ₹${deliveryAmount.toFixed(2)}\n`;
+    msg += `*Status:* ${paymentStatus}\n`;
 
     if (!isPaid && deliveryAmount > paymentReceived) {
       const due = deliveryAmount - paymentReceived;
-      msg += `*Balance Due:* ₹${due.toFixed(2)}\n`;
-      msg += `\n*Payment Details:*\n`;
-      msg += `*GPay / PhonePe / Paytm:* ${upiPhone}\n`;
+      msg += `*Balance Due:* ₹${due.toFixed(2)}\n\n`;
+      msg += `*Pay via GPay / PhonePe / Paytm:* ${upiPhone}\n`;
       if (upiId) msg += `*UPI ID:* ${upiId}\n`;
     }
 
@@ -219,17 +227,10 @@ export function buildWhatsAppBillingMessage({
     const couponsUsed = coupon?.used_coupons !== undefined ? Number(coupon.used_coupons) : (coupon?.used || 0);
     const remainingCoupons = coupon?.remaining_coupons !== undefined ? Number(coupon.remaining_coupons) : (customer?.coupon_balance || 0);
 
-    msg += `Dear Valued Customer,\n\n`;
-    msg += `Your ${period} coupon statement/bill has been generated.\n\n`;
-    msg += `*Invoice No:* ${invoiceNo}\n`;
-    msg += `*Customer / Flat:* ${customerFlat}\n`;
-    msg += `*Billing Scheme:* Coupon System\n`;
-    if (period) {
-      msg += `*Coupon Statement Period:* ${period}\n`;
-    }
-    if (coupon?.book_number) {
-      msg += `*Coupon Book:* #${coupon.book_number}\n`;
-    }
+    msg += `🥛 *Nandini Milk Parlour - Coupon Statement*\n\n`;
+    msg += `*Invoice:* ${invoiceNo}\n`;
+    msg += `*Customer:* ${customerFlat}\n`;
+    msg += `*Period:* ${period}\n`;
     msg += `*Coupons Purchased:* ${couponsPurchased}\n`;
     msg += `*Coupons Used:* ${couponsUsed}\n`;
     msg += `*Remaining Coupons:* ${remainingCoupons}\n`;
@@ -237,26 +238,21 @@ export function buildWhatsAppBillingMessage({
     if (bill && Number(bill.gross_amount) > 0) {
       msg += `*Book Amount:* ₹${Number(bill.gross_amount).toFixed(2)}\n`;
       if (Number(bill.net_payable) > 0) {
-        msg += `*Net Payable:* ₹${Number(bill.net_payable).toFixed(2)}\n`;
-        msg += `\n*Payment Details:*\n`;
-        msg += `*GPay / PhonePe / Paytm:* ${upiPhone}\n`;
+        msg += `*Total to Pay:* ₹${Number(bill.net_payable).toFixed(2)}\n\n`;
+        msg += `*Pay via GPay / PhonePe / Paytm:* ${upiPhone}\n`;
         if (upiId) msg += `*UPI ID:* ${upiId}\n`;
       }
     }
   }
 
-  // Online Statement / Invoice Link (where attachment is not supported or for online verification)
-  if (statementUrl) {
-    msg += `\n📱 *View Online Invoice & Deliveries:* \n${statementUrl}\n`;
-  }
+  // Optional online link (only if cloudImageUrl passed)
   if (cloudImageUrl) {
-    msg += `\n📸 *View / Download Invoice Picture:* \n${cloudImageUrl}\n`;
+    msg += `\n📸 *View Picture:* ${cloudImageUrl}\n`;
   }
 
-  // Common Professional Closing Message
-  msg += `\nKindly refer to the attached invoice/receipt for complete details.\n\n`;
-  msg += `We sincerely appreciate your continued trust and support.\n\n`;
-  msg += `*Thank you for choosing Nandini Milk Parlour.* 🙏`;
+  // Concise professional footer (guaranteed to fit well under WhatsApp caption limit)
+  msg += `\n📄 _Invoice picture attached above._\n`;
+  msg += `Thank you for choosing Nandini Milk Parlour! 🙏`;
 
   return msg;
 }
