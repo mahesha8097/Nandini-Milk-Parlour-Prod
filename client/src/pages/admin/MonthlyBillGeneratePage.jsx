@@ -124,6 +124,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
   const [whatsappModalOpen, setWhatsappModalOpen] = useState(false);
   const [copiedBlob, setCopiedBlob] = useState(null);
   const invoiceBlobRef = useRef(null);
+  const cachedInvoiceKeyRef = useRef('');
 
   // Calculate days in month whenever selectedMonth changes
   useEffect(() => {
@@ -1615,51 +1616,65 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     }
   };
 
-  const getInvoiceBlob = async () => {
-    if (invoiceBlobRef.current) return invoiceBlobRef.current;
+  const getInvoiceKey = () => {
+    if (!selectedCustomer || items.length === 0) return '';
+    const itemsSignature = items.map(i => `${i.product_id || i.productId}_${i.quantity || i.quantity_per_day}_${i.days || i.itemDays}`).join(',');
+    return `${selectedCustomerId}_${selectedMonth}_${invoiceNumber}_${grossTotalBill}_${advanceAdjusted}_${customerPending}_${items.length}_${itemsSignature}`;
+  };
+
+  const getInvoiceBlob = async (force = false) => {
+    const currentKey = getInvoiceKey();
+    if (!force && invoiceBlobRef.current && cachedInvoiceKeyRef.current === currentKey) {
+      return invoiceBlobRef.current;
+    }
     const canvas = await renderInvoiceCanvas();
     if (!canvas) return null;
     const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
     if (blob) {
       invoiceBlobRef.current = blob;
+      cachedInvoiceKeyRef.current = currentKey;
       setCopiedBlob(blob);
     }
     return blob;
   };
 
-  // Pre-render invoice preview to clipboard blob quietly in background
+  // Pre-render invoice preview to clipboard blob quietly in background whenever invoice state updates
   useEffect(() => {
+    invoiceBlobRef.current = null;
+    cachedInvoiceKeyRef.current = '';
+    setCopiedBlob(null);
+
     if (!selectedCustomer || items.length === 0) {
-      invoiceBlobRef.current = null;
       return;
     }
     let isCancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const blob = await getInvoiceBlob();
+        const blob = await getInvoiceBlob(true);
         if (!isCancelled && blob) {
           invoiceBlobRef.current = blob;
+          cachedInvoiceKeyRef.current = getInvoiceKey();
         }
       } catch (e) {
         console.warn('Pre-capture background note:', e);
       }
-    }, 350);
+    }, 400);
 
     return () => {
       isCancelled = true;
       clearTimeout(timer);
     };
-  }, [selectedCustomerId, items, selectedMonth]);
+  }, [selectedCustomerId, items, selectedMonth, grossTotalBill, advanceAdjusted, customerPending, invoiceNumber]);
 
   const handleCopyInvoicePicture = async () => {
     try {
       setToastMsg('📸 Copying invoice picture to clipboard...');
-      let blob = invoiceBlobRef.current;
-      if (!blob) {
-        setCapturing(true);
-        blob = await getInvoiceBlob();
-        setCapturing(false);
-      }
+      setCapturing(true);
+      const currentKey = getInvoiceKey();
+      let blob = (invoiceBlobRef.current && cachedInvoiceKeyRef.current === currentKey)
+        ? invoiceBlobRef.current
+        : await getInvoiceBlob(true);
+      setCapturing(false);
       if (blob && navigator.clipboard?.write) {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
         setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
@@ -1668,6 +1683,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
         alert('Clipboard copy is not supported in this browser. Please use Download Picture.');
       }
     } catch (err) {
+      setCapturing(false);
       console.warn('Copy picture error:', err);
       alert('Could not copy picture: ' + err.message);
     }
@@ -1736,17 +1752,17 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     openWhatsApp(phoneFormatted, fullMsg);
 
     // 2. Copy invoice picture to clipboard in background for instant pasting (Ctrl + V)
-    const cachedBlob = invoiceBlobRef.current;
-    if (cachedBlob && navigator.clipboard?.write) {
-      navigator.clipboard.write([new ClipboardItem({ 'image/png': cachedBlob })])
+    const currentKey = getInvoiceKey();
+    if (invoiceBlobRef.current && cachedInvoiceKeyRef.current === currentKey && navigator.clipboard?.write) {
+      navigator.clipboard.write([new ClipboardItem({ 'image/png': invoiceBlobRef.current })])
         .then(() => {
           setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
           setTimeout(() => setToastMsg(''), 8000);
         })
         .catch(clipErr => console.warn('Fast clipboard copy warning:', clipErr));
     } else {
-      // If not pre-cached yet, capture in background
-      getInvoiceBlob().then(blob => {
+      // If not pre-cached yet or key changed, capture fresh in background
+      getInvoiceBlob(true).then(blob => {
         if (blob && navigator.clipboard?.write) {
           navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).catch(e => console.warn(e));
         }
@@ -1763,10 +1779,11 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
 
     try {
       setCapturing(true);
-      let blob = invoiceBlobRef.current;
-      if (!blob) {
-        blob = await getInvoiceBlob();
-      }
+      const currentKey = getInvoiceKey();
+      let blob = (invoiceBlobRef.current && cachedInvoiceKeyRef.current === currentKey)
+        ? invoiceBlobRef.current
+        : await getInvoiceBlob(true);
+      setCapturing(false);
       if (blob) {
         const fileName = `Invoice_${invoiceNumber}.png`;
         const downloadUrl = URL.createObjectURL(blob);
@@ -1779,10 +1796,9 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
         setTimeout(() => URL.revokeObjectURL(downloadUrl), 5000);
       }
     } catch (err) {
+      setCapturing(false);
       console.error('Download error:', err);
       alert('Could not download image: ' + err.message);
-    } finally {
-      setCapturing(false);
     }
   };
 

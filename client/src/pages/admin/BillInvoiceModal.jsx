@@ -25,6 +25,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
   const [whatsappModalOpen, setWhatsappModalOpen] = useState(false);
   const [copiedBlob, setCopiedBlob] = useState(null);
   const invoiceBlobRef = useRef(null);
+  const cachedInvoiceKeyRef = useRef('');
 
   const fetchBill = async () => {
     try {
@@ -87,13 +88,24 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
     }
   };
 
-  const getInvoiceBlob = async () => {
-    if (invoiceBlobRef.current) return invoiceBlobRef.current;
+  const getInvoiceKey = () => {
+    if (!data?.bill?.id) return '';
+    const b = data.bill;
+    const itemsLen = (data.items || []).length;
+    return `${b.id}_${b.bill_number}_${b.gross_amount}_${b.advance_adjusted}_${b.net_payable}_${b.status}_${b.updated_at || ''}_${itemsLen}`;
+  };
+
+  const getInvoiceBlob = async (force = false) => {
+    const currentKey = getInvoiceKey();
+    if (!force && invoiceBlobRef.current && cachedInvoiceKeyRef.current === currentKey) {
+      return invoiceBlobRef.current;
+    }
     const canvas = await renderInvoiceCanvas();
     if (!canvas) return null;
     const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
     if (blob) {
       invoiceBlobRef.current = blob;
+      cachedInvoiceKeyRef.current = currentKey;
       setCopiedBlob(blob);
     }
     return blob;
@@ -101,32 +113,39 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
 
   // Pre-render invoice to clipboard blob quietly in background whenever invoice is loaded
   useEffect(() => {
+    invoiceBlobRef.current = null;
+    cachedInvoiceKeyRef.current = '';
+    setCopiedBlob(null);
+
     if (!isOpen || loading || !data?.bill?.id) {
-      invoiceBlobRef.current = null;
       return;
     }
     let isCancelled = false;
     const timer = setTimeout(async () => {
       try {
-        const blob = await getInvoiceBlob();
+        const blob = await getInvoiceBlob(true);
         if (!isCancelled && blob) {
           invoiceBlobRef.current = blob;
+          cachedInvoiceKeyRef.current = getInvoiceKey();
         }
       } catch (e) {
         console.warn('Pre-capture background note:', e);
       }
-    }, 250);
+    }, 300);
 
     return () => {
       isCancelled = true;
       clearTimeout(timer);
     };
-  }, [isOpen, loading, data?.bill?.id]);
+  }, [isOpen, loading, data?.bill?.id, data?.bill?.updated_at, data?.bill?.net_payable]);
 
   const handleRecalculate = async (basis = 'AUTO') => {
     try {
       setRecalculating(true);
       setSuccessMsg('');
+      invoiceBlobRef.current = null;
+      cachedInvoiceKeyRef.current = '';
+      setCopiedBlob(null);
       const res = await api.post(`/bills/${billId}/regenerate`, { billingBasis: basis });
       const basisDesc = basis === 'DELIVERIES' ? 'using actual deliveries marked till today' : 'successfully';
       setSuccessMsg(`Invoice recalculated ${basisDesc}!`);
@@ -277,12 +296,12 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
   const handleCopyInvoicePicture = async () => {
     try {
       setToastMsg('📸 Copying invoice picture to clipboard...');
-      let blob = invoiceBlobRef.current;
-      if (!blob) {
-        setCapturing(true);
-        blob = await getInvoiceBlob();
-        setCapturing(false);
-      }
+      setCapturing(true);
+      const currentKey = getInvoiceKey();
+      let blob = (invoiceBlobRef.current && cachedInvoiceKeyRef.current === currentKey)
+        ? invoiceBlobRef.current
+        : await getInvoiceBlob(true);
+      setCapturing(false);
       if (blob && navigator.clipboard?.write) {
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
         setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
@@ -291,6 +310,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
         alert('Clipboard copy is not supported in this browser. Please use Download Picture.');
       }
     } catch (err) {
+      setCapturing(false);
       console.warn('Copy picture error:', err);
       alert('Could not copy picture: ' + err.message);
     }
@@ -302,10 +322,11 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
 
     try {
       setCapturing(true);
-      let blob = invoiceBlobRef.current;
-      if (!blob) {
-        blob = await getInvoiceBlob();
-      }
+      const currentKey = getInvoiceKey();
+      let blob = (invoiceBlobRef.current && cachedInvoiceKeyRef.current === currentKey)
+        ? invoiceBlobRef.current
+        : await getInvoiceBlob(true);
+      setCapturing(false);
       if (blob) {
         const fileName = `Invoice_${bill.bill_number || 'bill'}.png`;
         const url = URL.createObjectURL(blob);
@@ -315,13 +336,12 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
       }
     } catch (err) {
+      setCapturing(false);
       console.error('Download error:', err);
       alert('Could not download image: ' + err.message);
-    } finally {
-      setCapturing(false);
     }
   };
 
@@ -390,17 +410,17 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
     openWhatsApp(phoneFormatted, fullMsg);
 
     // 2. Copy invoice picture to clipboard in background for instant pasting (Ctrl + V)
-    const cachedBlob = invoiceBlobRef.current;
-    if (cachedBlob && navigator.clipboard?.write) {
-      navigator.clipboard.write([new ClipboardItem({ 'image/png': cachedBlob })])
+    const currentKey = getInvoiceKey();
+    if (invoiceBlobRef.current && cachedInvoiceKeyRef.current === currentKey && navigator.clipboard?.write) {
+      navigator.clipboard.write([new ClipboardItem({ 'image/png': invoiceBlobRef.current })])
         .then(() => {
           setToastMsg('📸 Invoice picture copied to clipboard! Press Ctrl + V in WhatsApp chat to paste.');
           setTimeout(() => setToastMsg(''), 8000);
         })
         .catch(clipErr => console.warn('Fast clipboard copy warning:', clipErr));
     } else {
-      // If not pre-cached yet, capture in background
-      getInvoiceBlob().then(blob => {
+      // If not pre-cached yet or key changed, capture fresh in background
+      getInvoiceBlob(true).then(blob => {
         if (blob && navigator.clipboard?.write) {
           navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).catch(e => console.warn(e));
         }
