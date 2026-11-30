@@ -742,8 +742,8 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
           b.deliveryChargesTotal += itemDelCharge;
           b.activeDates.push(dayDate);
         } else {
-          // Delivered delivery on a day not covered by matching subscription (e.g. before start_date or different qty)
-          const delKey = `${del.product_id}_${del.quantity}`;
+          // Delivered delivery on a day not covered by matching subscription (e.g. before start_date or different qty/price)
+          const delKey = `${del.product_id}_${del.quantity}_${del.selling_price}`;
           if (!delBreakdown[delKey]) {
             delBreakdown[delKey] = {
               productId: del.product_id,
@@ -1215,7 +1215,7 @@ async function generateDeliveredMilkBill(customer, billingMonth, forceRegenerate
         } catch (syncErr) {}
       }
 
-      const key = `${del.product_id}_${del.variant_snapshot || ''}`;
+      const key = `${del.product_id}_${del.variant_snapshot || ''}_${del.unit_price_snapshot}`;
       if (!productGroupMap.has(key)) {
         productGroupMap.set(key, {
           product_id: del.product_id,
@@ -1597,7 +1597,7 @@ async function generateWeeklyBillForCustomer(customer, startDate, endDate, optio
           } catch (syncErr) {}
         }
 
-        const key = `${del.product_id}_${del.variant_snapshot || ''}`;
+        const key = `${del.product_id}_${del.variant_snapshot || ''}_${del.unit_price_snapshot}`;
         if (!productGroupMap.has(key)) {
           productGroupMap.set(key, {
             product_id: del.product_id,

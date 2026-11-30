@@ -23,6 +23,51 @@ const {
 } = require('../services/couponService');
 
 /**
+ * Resolves the effective product price for a specific date.
+ * If deliveryDate is in the past, looks up the historical unit_price_snapshot recorded on that date
+ * or closest preceding date so price changes made later do not retroactively alter past delivery prices.
+ */
+async function getProductPriceForDate(productId, deliveryDate, fallbackPrice) {
+  const today = getLocalDateString();
+  if (!deliveryDate || deliveryDate >= today) {
+    return Number(fallbackPrice || 0);
+  }
+  try {
+    const sameDay = await db.prepare(`
+      SELECT unit_price_snapshot FROM deliveries
+      WHERE product_id = ? AND delivery_date = ? AND unit_price_snapshot > 0
+      LIMIT 1
+    `).get(productId, deliveryDate);
+    if (sameDay && Number(sameDay.unit_price_snapshot) > 0) {
+      return Number(sameDay.unit_price_snapshot);
+    }
+
+    const pastDay = await db.prepare(`
+      SELECT unit_price_snapshot FROM deliveries
+      WHERE product_id = ? AND delivery_date <= ? AND unit_price_snapshot > 0
+      ORDER BY delivery_date DESC, id DESC
+      LIMIT 1
+    `).get(productId, deliveryDate);
+    if (pastDay && Number(pastDay.unit_price_snapshot) > 0) {
+      return Number(pastDay.unit_price_snapshot);
+    }
+
+    const nextDay = await db.prepare(`
+      SELECT unit_price_snapshot FROM deliveries
+      WHERE product_id = ? AND delivery_date > ? AND delivery_date < ? AND unit_price_snapshot > 0
+      ORDER BY delivery_date ASC, id ASC
+      LIMIT 1
+    `).get(productId, deliveryDate, today);
+    if (nextDay && Number(nextDay.unit_price_snapshot) > 0) {
+      return Number(nextDay.unit_price_snapshot);
+    }
+  } catch (e) {
+    console.warn('getProductPriceForDate lookup notice:', e.message);
+  }
+  return Number(fallbackPrice || 0);
+}
+
+/**
  * Ensures pending delivery items exist for a given date based on active customer subscriptions.
  * Works for both House and Bulk/Hotel customers who have active subscriptions.
  */
@@ -189,7 +234,8 @@ async function syncDeliveriesForDate(dateStr, deliveryBoyId = null, agentId = nu
   }
 
   for (const cust of customerSubsMap.values()) {
-    const items = cust.subs.map((s) => {
+    const items = [];
+    for (const s of cust.subs) {
       const reqRow = reqMap.get(`${cust.customer_id}_${s.product_id}`);
       let effQty = s.quantity;
       let isSkipped = false;
@@ -219,7 +265,11 @@ async function syncDeliveriesForDate(dateStr, deliveryBoyId = null, agentId = nu
       const resolvedProductId = isCustomTarget ? targetProd.id : s.product_id;
       const resolvedProductName = isCustomTarget ? targetProd.name : s.product_name;
 
-      return {
+      const effSellingPrice = dateStr < getLocalDateString()
+        ? await getProductPriceForDate(resolvedProductId, dateStr, activeProduct.selling_price)
+        : activeProduct.selling_price;
+
+      items.push({
         subscriptionId: s.id,
         productId: resolvedProductId,
         productName: resolvedProductName,
@@ -228,14 +278,14 @@ async function syncDeliveriesForDate(dateStr, deliveryBoyId = null, agentId = nu
         unitVolumeLitres: activeProduct.unit_volume_litres || getDeliveryUnitVolumeLitres({ product_name_snapshot: resolvedProductName, variant_snapshot: activeProduct.variant_label }, activeProduct),
         quantity: effQty,
         normalQuantity: s.quantity,
-        sellingPrice: activeProduct.selling_price,
+        sellingPrice: effSellingPrice,
         deliveryChargeType: activeProduct.delivery_charge_type,
         fixedDeliveryCharge: activeProduct.fixed_delivery_charge,
         isSkipped,
         reqReason,
         baseSubscriptionProductId: s.product_id
-      };
-    });
+      });
+    }
 
     // If all items already exist in deliveries table, skip customer completely
     const hasMissing = items.some((item) => !existingMap.has(`${cust.customer_id}_${item.productId}`));
@@ -1455,6 +1505,10 @@ router.post('/temporary-change', verifyToken, async (req, res) => {
         WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
       `).get(customer.id, effTargetProdId, targetDate);
 
+      const effectiveUnitPrice = (existingForNewProd && Number(existingForNewProd.unit_price_snapshot) > 0)
+        ? Number(existingForNewProd.unit_price_snapshot)
+        : await getProductPriceForDate(targetProduct.id, targetDate, targetProduct.selling_price);
+
       if (existingForNewProd) {
         await db.prepare(`
           UPDATE deliveries
@@ -1466,7 +1520,7 @@ router.post('/temporary-change', verifyToken, async (req, res) => {
           WHERE id = ?
         `).run(
           qty === 0 ? normalQuantity : qty,
-          targetProduct.selling_price,
+          effectiveUnitPrice,
           qty === 0 ? 'SKIPPED' : 'PENDING',
           reasonText || `Product swapped to ${targetProduct.name}`,
           existingForNewProd.id
@@ -1494,14 +1548,18 @@ router.post('/temporary-change', verifyToken, async (req, res) => {
           targetProduct.variant_label,
           targetProduct.unit_volume_litres || getDeliveryUnitVolumeLitres(null, targetProduct),
           qty === 0 ? normalQuantity : qty,
-          targetProduct.selling_price,
+          effectiveUnitPrice,
           qty === 0 ? 'SKIPPED' : 'PENDING',
           reasonText || `Product swapped to ${targetProduct.name}`,
           targetDel.id
         );
       }
     } else if (targetDel) {
-      // Same product, update quantity and status
+      // Same product, update quantity and status (PRESERVE existing unit_price_snapshot so past price changes are protected)
+      const effectiveUnitPrice = (targetDel && Number(targetDel.unit_price_snapshot) > 0)
+        ? Number(targetDel.unit_price_snapshot)
+        : await getProductPriceForDate(targetProduct.id, targetDate, targetProduct.selling_price);
+
       await db.prepare(`
         UPDATE deliveries
         SET quantity = ?,
@@ -1512,13 +1570,15 @@ router.post('/temporary-change', verifyToken, async (req, res) => {
         WHERE id = ?
       `).run(
         qty === 0 ? normalQuantity : qty,
-        targetProduct.selling_price,
+        effectiveUnitPrice,
         qty === 0 ? 'SKIPPED' : (targetDel.status === 'SKIPPED' ? 'PENDING' : targetDel.status),
         reasonText || (qty === 0 ? 'Temporary Skip: Customer requested skip today' : (qty !== normalQuantity ? 'Temporary quantity change' : '')),
         targetDel.id
       );
     } else {
       // Insert new delivery row if not present
+      const effectiveUnitPrice = await getProductPriceForDate(targetProduct.id, targetDate, targetProduct.selling_price);
+
       const insertRes = await db.prepare(`
         INSERT INTO deliveries (
           customer_id, delivery_boy_id, delivery_date, product_id,
@@ -1536,7 +1596,7 @@ router.post('/temporary-change', verifyToken, async (req, res) => {
       `).run(
         customer.id, customer.delivery_boy_id || null, targetDate, targetProduct.id,
         targetProduct.name, targetProduct.category, targetProduct.variant_label,
-        targetProduct.unit_volume_litres || getDeliveryUnitVolumeLitres(null, targetProduct), qty === 0 ? normalQuantity : qty, targetProduct.selling_price,
+        targetProduct.unit_volume_litres || getDeliveryUnitVolumeLitres(null, targetProduct), qty === 0 ? normalQuantity : qty, effectiveUnitPrice,
         qty === 0 ? 'SKIPPED' : 'PENDING',
         reasonText || (qty === 0 ? 'Temporary Skip: Customer requested skip today' : ''),
         customer.agent_id || req.agentId || 1
@@ -1725,10 +1785,14 @@ router.post('/extra', verifyToken, async (req, res) => {
 
       let deliveryId = null;
 
+      const effUnitPrice = (existing && Number(existing.unit_price_snapshot) > 0)
+        ? Number(existing.unit_price_snapshot)
+        : await getProductPriceForDate(product.id, targetDate, product.selling_price);
+
       if (existing) {
         // Increment quantity on existing delivery
         const newQty = (existing.status === 'SKIPPED' && existing.quantity === 0) ? qty : (existing.quantity + qty);
-        const totalProductAmount = parseFloat((product.selling_price * newQty).toFixed(2));
+        const totalProductAmount = parseFloat((effUnitPrice * newQty).toFixed(2));
 
         const calc = calculateDeliveryChargesForCustomerDay(customer, [{
           productId: product.id,
@@ -1737,7 +1801,7 @@ router.post('/extra', verifyToken, async (req, res) => {
           variantLabel: product.variant_label,
           unitVolumeLitres: product.unit_volume_litres,
           quantity: newQty,
-          sellingPrice: product.selling_price,
+          sellingPrice: effUnitPrice,
           deliveryChargeType: product.delivery_charge_type,
           fixedDeliveryCharge: product.fixed_delivery_charge
         }], customer.billing_type);
@@ -1760,7 +1824,7 @@ router.post('/extra', verifyToken, async (req, res) => {
           WHERE id = ?
         `).run(
           newQty,
-          product.selling_price,
+          effUnitPrice,
           totalProductAmount,
           deliveryCharge,
           totalAmount,
@@ -1771,7 +1835,7 @@ router.post('/extra', verifyToken, async (req, res) => {
         deliveryId = existing.id;
       } else {
         // Insert new delivery record
-        const totalProductAmount = parseFloat((product.selling_price * qty).toFixed(2));
+        const totalProductAmount = parseFloat((effUnitPrice * qty).toFixed(2));
         const calc = calculateDeliveryChargesForCustomerDay(customer, [{
           productId: product.id,
           productName: product.name,
@@ -1779,7 +1843,7 @@ router.post('/extra', verifyToken, async (req, res) => {
           variantLabel: product.variant_label,
           unitVolumeLitres: product.unit_volume_litres,
           quantity: qty,
-          sellingPrice: product.selling_price,
+          sellingPrice: effUnitPrice,
           deliveryChargeType: product.delivery_charge_type,
           fixedDeliveryCharge: product.fixed_delivery_charge
         }], customer.billing_type);
@@ -1811,7 +1875,7 @@ router.post('/extra', verifyToken, async (req, res) => {
           product.variant_label,
           product.unit_volume_litres,
           qty,
-          product.selling_price,
+          effUnitPrice,
           totalProductAmount,
           deliveryCharge,
           totalAmount,
@@ -1911,9 +1975,13 @@ router.post('/adhoc', verifyToken, async (req, res) => {
     const existing = await db.prepare('SELECT * FROM deliveries WHERE customer_id = ? AND product_id = ? AND delivery_date = ?').get(customer_id, product_id, targetDate);
 
     let deliveryId;
+    const effUnitPrice = (existing && Number(existing.unit_price_snapshot) > 0)
+      ? Number(existing.unit_price_snapshot)
+      : await getProductPriceForDate(product.id, targetDate, product.selling_price);
+
     if (existing) {
       const newQty = existing.quantity + qty;
-      const totalProduct = parseFloat((product.selling_price * newQty).toFixed(2));
+      const totalProduct = parseFloat((effUnitPrice * newQty).toFixed(2));
       const itemCalc = calculateDeliveryChargesForCustomerDay(customer, [{
         productId: product.id,
         productName: product.name,
@@ -1921,7 +1989,7 @@ router.post('/adhoc', verifyToken, async (req, res) => {
         variantLabel: product.variant_label,
         unitVolumeLitres: product.unit_volume_litres,
         quantity: newQty,
-        sellingPrice: product.selling_price,
+        sellingPrice: effUnitPrice,
         deliveryChargeType: product.delivery_charge_type,
         fixedDeliveryCharge: product.fixed_delivery_charge
       }], customer.billing_type);
@@ -1934,10 +2002,10 @@ router.post('/adhoc', verifyToken, async (req, res) => {
             delivery_charge_snapshot = ?, total_amount = ?, status = 'DELIVERED',
             notes = COALESCE(notes || ' ', '') || ?, updated_at = datetime('now', 'localtime')
         WHERE id = ?
-      `).run(newQty, product.selling_price, totalProduct, charge, totalAmount, ` [Adhoc +${qty}]`, existing.id);
+      `).run(newQty, effUnitPrice, totalProduct, charge, totalAmount, ` [Adhoc +${qty}]`, existing.id);
       deliveryId = existing.id;
     } else {
-      const totalProduct = parseFloat((product.selling_price * qty).toFixed(2));
+      const totalProduct = parseFloat((effUnitPrice * qty).toFixed(2));
       const itemCalc = calculateDeliveryChargesForCustomerDay(customer, [{
         productId: product.id,
         productName: product.name,
@@ -1945,7 +2013,7 @@ router.post('/adhoc', verifyToken, async (req, res) => {
         variantLabel: product.variant_label,
         unitVolumeLitres: product.unit_volume_litres,
         quantity: qty,
-        sellingPrice: product.selling_price,
+        sellingPrice: effUnitPrice,
         deliveryChargeType: product.delivery_charge_type,
         fixedDeliveryCharge: product.fixed_delivery_charge
       }], customer.billing_type);
@@ -1976,7 +2044,7 @@ router.post('/adhoc', verifyToken, async (req, res) => {
         product.variant_label,
         product.unit_volume_litres,
         qty,
-        product.selling_price,
+        effUnitPrice,
         totalProduct,
         charge,
         totalAmount,
