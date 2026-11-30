@@ -360,6 +360,26 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
       }]);
     }
 
+    // Fetch latest reconciled dues and surplus advance for customer & target month
+    api.get(`/customers/${custId}/dues?month=${targetMonth}`)
+      .then(res => {
+        if (res) {
+          const freshAdv = Number(res.advance_balance ?? res.surplus_advance ?? 0);
+          const freshPending = Number(res.pending_balance ?? 0);
+          setCustomers(prevCusts => prevCusts.map(c => {
+            if (String(c.id) === String(custId)) {
+              return {
+                ...c,
+                advance_balance: freshAdv,
+                pending_balance: freshPending
+              };
+            }
+            return c;
+          }));
+        }
+      })
+      .catch(() => {});
+
     // Auto-load saved custom calendar schedule if a bill was already generated/saved for this customer and month
     api.get(`/bills?customer_id=${custId}&month=${targetMonth}`)
       .then(res => {
@@ -506,6 +526,26 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
                 }
               }
             } catch (e) {}
+          }
+        })
+        .catch(() => {});
+
+      // Also refresh customer's reconciled dues and surplus advance for the new month
+      api.get(`/customers/${selectedCustomerId}/dues?month=${newMonth}`)
+        .then(res => {
+          if (res) {
+            const freshAdv = Number(res.advance_balance ?? res.surplus_advance ?? 0);
+            const freshPending = Number(res.pending_balance ?? 0);
+            setCustomers(prevCusts => prevCusts.map(c => {
+              if (String(c.id) === String(selectedCustomerId)) {
+                return {
+                  ...c,
+                  advance_balance: freshAdv,
+                  pending_balance: freshPending
+                };
+              }
+              return c;
+            }));
           }
         })
         .catch(() => {});

@@ -211,20 +211,30 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
 
   // 2. Compute historical payments strictly for these concluded past periods vs total gross billed
   const allPayments = await db.prepare(`
-    SELECT id, bill_id, amount, payment_date
+    SELECT id, bill_id, amount, payment_date, notes
     FROM payments
     WHERE customer_id = ? AND is_deleted = 0
   `).all(customerId);
 
   const pastBillIds = new Set(pastBills.map(b => b.id));
+  const pastBillNumbers = new Set(pastBills.map(b => b.bill_number).filter(Boolean));
   const pastPayments = allPayments.filter(p => {
     if (p.payment_date && p.payment_date < dateCutoff) return true;
     if (p.bill_id && pastBillIds.has(p.bill_id)) return true;
+    if (p.notes && Array.from(pastBillNumbers).some(bn => p.notes.includes(bn))) return true;
     return false;
   });
 
   // Account for bills already marked PAID or settled offline with paid_amount where no separate payment record exists
   const recordedBillIds = new Set(pastPayments.filter(p => p.bill_id).map(p => p.bill_id));
+  for (const p of pastPayments) {
+    for (const b of pastBills) {
+      if (b.bill_number && p.notes && p.notes.includes(b.bill_number)) {
+        recordedBillIds.add(b.id);
+      }
+    }
+  }
+
   let extraPaidFromBills = 0;
   for (const b of pastBills) {
     if (!recordedBillIds.has(b.id)) {
@@ -254,8 +264,8 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
     remainingUnpaidPastDues = Math.abs(netBalance);
   }
 
-  // Update customer's advance_balance and pending_balance only if explicitly requested
-  if (options.updateCustomerRow === true) {
+  // Update customer's advance_balance and pending_balance unless explicitly disabled
+  if (options.updateCustomerRow !== false) {
     await db.prepare(`
       UPDATE customers
       SET advance_balance = ?, pending_balance = ?, updated_at = datetime('now', 'localtime')
@@ -277,7 +287,7 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
  */
 async function calculateCustomerPendingDues(customerId, { excludeBillId = null, upToBillDate = null } = {}) {
   const targetMonth = upToBillDate ? upToBillDate.slice(0, 7) : new Date().toISOString().slice(0, 7);
-  const { surplusAdvance, remainingUnpaidPastDues } = await reconcileCustomerPastMonths(customerId, targetMonth, { updateCustomerRow: false });
+  const { surplusAdvance, remainingUnpaidPastDues } = await reconcileCustomerPastMonths(customerId, targetMonth, { updateCustomerRow: true });
 
   let query = `
     SELECT id, bill_number, billing_month, bill_date, start_date, end_date, gross_amount,
@@ -530,8 +540,8 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
       AND (s.end_date IS NULL OR s.end_date = '' OR s.end_date >= ?)
   `).all(customer.id, monthEnd, monthStart);
 
-  // Fetch actual delivered records for this customer in billingMonth
-  const deliveredDeliveries = await db.prepare(`
+  // Fetch actual delivery records for this customer in billingMonth (both DELIVERED and SKIPPED)
+  const monthDeliveries = await db.prepare(`
     SELECT d.*, 
            COALESCE(d.product_name_snapshot, p.name) as product_name,
            COALESCE(d.category_snapshot, p.category) as category,
@@ -543,9 +553,14 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
     LEFT JOIN products p ON d.product_id = p.id
     WHERE d.customer_id = ?
       AND d.delivery_date >= ? AND d.delivery_date <= ?
-      AND d.status = 'DELIVERED'
     ORDER BY d.delivery_date ASC, d.id ASC
   `).all(customer.id, monthStart, monthEnd);
+
+  const deliveredDeliveries = monthDeliveries.filter(d => d.status === 'DELIVERED');
+  const skippedDatesSet = new Set(
+    monthDeliveries.filter(d => d.status === 'SKIPPED' || d.status === 'MISSED' || (Number(d.quantity) === 0 && d.status !== 'DELIVERED'))
+                   .map(d => d.delivery_date)
+  );
 
   if ((!subs || subs.length === 0) && (!deliveredDeliveries || deliveredDeliveries.length === 0)) {
     if (existing && forceRegenerate) {
@@ -759,7 +774,12 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
         }
       }
     } else {
-      // 2. No deliveries recorded for this day yet -> Use subscription projection
+      // 2. Check if delivery was explicitly marked SKIPPED/MISSED on this day
+      if (skippedDatesSet.has(dayDate)) {
+        continue; // Milk was skipped on this day, do not bill or project
+      }
+
+      // No deliveries recorded for this day yet -> Use subscription projection
       const isVacation = activeVacations.some(v => v.start_date <= dayDate && v.end_date >= dayDate);
       const isSavedOff = (savedOffDays && savedOffDays.has(d)) || (savedSelectedDays && !savedSelectedDays.has(d));
       if (isVacation || isSavedOff) {

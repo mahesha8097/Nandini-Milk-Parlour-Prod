@@ -268,8 +268,14 @@ router.get('/:id/dues', verifyToken, async (req, res) => {
       return res.status(404).json({ error: 'Customer not found' });
     }
 
+    const targetMonth = req.query.month || new Date().toISOString().slice(0, 7);
     const { calculateCustomerPendingDues } = require('../services/billingService');
-    const duesInfo = await calculateCustomerPendingDues(customerId);
+    const duesInfo = await calculateCustomerPendingDues(customerId, {
+      upToBillDate: `${targetMonth}-01`
+    });
+
+    const freshCustomer = await db.prepare('SELECT advance_balance, pending_balance FROM customers WHERE id = ?').get(customerId);
+    const activeAdvance = Math.max(Number(freshCustomer?.advance_balance || 0), Number(duesInfo.surplusAdvance || 0));
 
     // Also get all non-cancelled bills to provide complete context
     const bills = await db.prepare(`
@@ -283,8 +289,9 @@ router.get('/:id/dues', verifyToken, async (req, res) => {
 
     res.json({
       customer,
-      pending_balance: customer.pending_balance,
-      advance_balance: customer.advance_balance,
+      pending_balance: freshCustomer?.pending_balance ?? customer.pending_balance,
+      advance_balance: activeAdvance,
+      surplus_advance: duesInfo.surplusAdvance || 0,
       total_unpaid_bills: duesInfo.totalUnpaid,
       unpaid_bills: duesInfo.unpaidBillsList.map(b => ({
         ...b,
