@@ -88,10 +88,16 @@ export default function CustomerStatementView() {
     try {
       setCapturing(true);
       const canvas = await html2canvas(targetElement, {
-        scale: 2,
+        scale: 1.5,
         backgroundColor: '#ffffff',
         useCORS: true,
-        logging: false
+        logging: false,
+        ignoreElements: (el) => {
+          if (!el || !el.tagName) return false;
+          const tag = el.tagName.toUpperCase();
+          if (tag === 'HTML' || tag === 'HEAD' || tag === 'BODY' || tag === 'STYLE' || tag === 'LINK') return false;
+          return !(el === targetElement || targetElement.contains(el) || el.contains(targetElement));
+        }
       });
       const customerClean = (customer?.name || 'Customer').replace(/[^a-zA-Z0-9]/g, '_');
       const periodClean = (data?.periodLabel || bill?.billingMonth || selectedMonth || 'Monthly_Invoice').replace(/[^a-zA-Z0-9]/g, '_');
@@ -113,10 +119,16 @@ export default function CustomerStatementView() {
     try {
       setCapturingMonthly(true);
       const canvas = await html2canvas(targetElement, {
-        scale: 2,
+        scale: 1.5,
         backgroundColor: '#ffffff',
         useCORS: true,
-        logging: false
+        logging: false,
+        ignoreElements: (el) => {
+          if (!el || !el.tagName) return false;
+          const tag = el.tagName.toUpperCase();
+          if (tag === 'HTML' || tag === 'HEAD' || tag === 'BODY' || tag === 'STYLE' || tag === 'LINK') return false;
+          return !(el === targetElement || targetElement.contains(el) || el.contains(targetElement));
+        }
       });
       const customerClean = (customer?.name || 'Customer').replace(/[^a-zA-Z0-9]/g, '_');
       const periodClean = (data?.periodLabel || bill?.billingMonth || selectedMonth || 'Monthly_Invoice').replace(/[^a-zA-Z0-9]/g, '_');

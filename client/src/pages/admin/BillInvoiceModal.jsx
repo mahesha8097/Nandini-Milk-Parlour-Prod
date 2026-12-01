@@ -65,6 +65,12 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
         allowTaint: true,
         backgroundColor: '#ffffff',
         logging: false,
+        ignoreElements: (el) => {
+          if (!el || !el.tagName) return false;
+          const tag = el.tagName.toUpperCase();
+          if (tag === 'HTML' || tag === 'HEAD' || tag === 'BODY' || tag === 'STYLE' || tag === 'LINK') return false;
+          return !(el === invoiceElement || invoiceElement.contains(el) || el.contains(invoiceElement));
+        },
         onclone: (clonedDoc) => {
           const el = clonedDoc.getElementById('printable-invoice-content');
           if (el) {

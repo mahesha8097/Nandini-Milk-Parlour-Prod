@@ -1580,6 +1580,12 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
         allowTaint: true,
         backgroundColor: '#ffffff',
         logging: false,
+        ignoreElements: (el) => {
+          if (!el || !el.tagName) return false;
+          const tag = el.tagName.toUpperCase();
+          if (tag === 'HTML' || tag === 'HEAD' || tag === 'BODY' || tag === 'STYLE' || tag === 'LINK') return false;
+          return !(el === invoiceElement || invoiceElement.contains(el) || el.contains(invoiceElement));
+        },
         onclone: (clonedDoc) => {
           const el = clonedDoc.getElementById('printable-invoice-content');
           if (el) {
@@ -1628,44 +1634,11 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     return blob;
   };
 
-  // Pre-render invoice preview to clipboard blob only during browser idle time so clicks & scrolling never freeze
+  // Reset cached invoice blob whenever invoice state changes (captured on demand in ~100ms via ignoreElements)
   useEffect(() => {
     invoiceBlobRef.current = null;
     cachedInvoiceKeyRef.current = '';
     setCopiedBlob(null);
-
-    if (!selectedCustomer || items.length === 0) {
-      return;
-    }
-    let isCancelled = false;
-    let idleHandle = null;
-    const timer = setTimeout(() => {
-      const runCapture = async () => {
-        if (isCancelled) return;
-        try {
-          const blob = await getInvoiceBlob(true);
-          if (!isCancelled && blob) {
-            invoiceBlobRef.current = blob;
-            cachedInvoiceKeyRef.current = getInvoiceKey();
-          }
-        } catch (e) {
-          console.warn('Pre-capture background note:', e);
-        }
-      };
-      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
-        idleHandle = window.requestIdleCallback(runCapture, { timeout: 2000 });
-      } else {
-        runCapture();
-      }
-    }, 1100);
-
-    return () => {
-      isCancelled = true;
-      clearTimeout(timer);
-      if (idleHandle !== null && typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
-        window.cancelIdleCallback(idleHandle);
-      }
-    };
   }, [selectedCustomerId, items, selectedMonth, grossTotalBill, advanceAdjusted, customerPending, invoiceNumber]);
 
   const handleCopyInvoicePicture = async () => {
