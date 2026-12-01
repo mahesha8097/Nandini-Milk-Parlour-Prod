@@ -202,6 +202,23 @@ export default function CustomerStatementView() {
               border-radius: 8px;
               padding: 16px 18px;
             }
+            .print-sheet table {
+              page-break-inside: auto;
+            }
+            .print-sheet thead {
+              display: table-header-group;
+            }
+            .print-sheet tr {
+              page-break-inside: avoid;
+              break-inside: avoid;
+            }
+            .print-avoid-break {
+              page-break-inside: avoid;
+              break-inside: avoid;
+            }
+            .invoice-datewise-scroll {
+              overflow: visible !important;
+            }
           </style>
         </head>
         <body>
@@ -498,8 +515,21 @@ export default function CustomerStatementView() {
             border: 1px solid #cbd5e1 !important;
             background: #ffffff !important;
             color: #0f172a !important;
+            overflow: visible !important;
+          }
+          #official-full-monthly-invoice table {
+            page-break-inside: auto;
+          }
+          #official-full-monthly-invoice thead {
+            display: table-header-group;
+          }
+          #official-full-monthly-invoice tr,
+          #official-full-monthly-invoice .print-avoid-break {
             page-break-inside: avoid;
             break-inside: avoid;
+          }
+          .invoice-datewise-scroll {
+            overflow: visible !important;
           }
           @page {
             size: A4 portrait;
@@ -1584,8 +1614,144 @@ export default function CustomerStatementView() {
               </div>
             </div>
 
+            {/* Date-Wise Delivered / Scheduled Products Breakdown (Visible on Invoice, Download & Print PDF) */}
+            {printableDays && printableDays.length > 0 && (() => {
+              const deliveredDaysOnly = printableDays.filter(d => d.status === 'DELIVERED');
+              const hasDeliveredDays = deliveredDaysOnly.length > 0;
+              const totalDeliveredPkts = deliveredDaysOnly.reduce((acc, d) => acc + Number(d.totalItems || 0), 0);
+              const totalDeliveredAmt = deliveredDaysOnly.reduce((acc, d) => acc + Number(d.totalAmount || 0), 0);
+              const totalScheduledPkts = printableDays.reduce((acc, d) => acc + Number(d.totalItems || 0), 0);
+              const totalScheduledAmt = printableDays.reduce((acc, d) => acc + Number(d.totalAmount || 0), 0);
+
+              return (
+                <div style={{ marginBottom: '12px' }}>
+                  <div style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginBottom: '6px',
+                    flexWrap: 'wrap',
+                    gap: '6px'
+                  }}>
+                    <div style={{
+                      fontSize: '0.74rem',
+                      fontWeight: 800,
+                      color: '#0054a6',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.04em'
+                    }}>
+                      DATE-WISE DELIVERED PRODUCTS SCHEDULE
+                    </div>
+                    <span style={{
+                      fontSize: '0.7rem',
+                      color: '#0284c7',
+                      fontWeight: 800,
+                      background: '#eff6ff',
+                      padding: '2px 8px',
+                      borderRadius: '4px',
+                      border: '1px solid #bfdbfe'
+                    }}>
+                      {hasDeliveredDays
+                        ? `${deliveredDaysOnly.length} Delivered Day${deliveredDaysOnly.length === 1 ? '' : 's'}`
+                        : `${printableDays.length} Scheduled Days`}
+                    </span>
+                  </div>
+
+                  <div className="invoice-datewise-scroll" style={{ width: '100%', overflowX: 'auto', border: '1px solid #e2e8f0', borderRadius: '6px' }}>
+                    <table style={{ width: '100%', minWidth: '480px', borderCollapse: 'collapse', fontSize: '0.72rem' }}>
+                      <thead>
+                        <tr style={{ background: '#f1f5f9', borderBottom: '2px solid #cbd5e1', color: '#334155' }}>
+                          <th style={{ padding: '6px 6px', textAlign: 'center', width: '28px' }}>#</th>
+                          <th style={{ padding: '6px 6px', textAlign: 'left', width: '138px' }}>DATE</th>
+                          <th style={{ padding: '6px 6px', textAlign: 'left' }}>PRODUCT DELIVERED</th>
+                          <th style={{ padding: '6px 6px', textAlign: 'center', width: '64px' }}>QUANTITY</th>
+                          <th style={{ padding: '6px 6px', textAlign: 'right', width: '62px' }}>RATE (₹)</th>
+                          <th style={{ padding: '6px 6px', textAlign: 'right', width: '74px' }}>AMOUNT (₹)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {printableDays.map((day, idx) => {
+                          const isSkipped = day.status === 'SKIPPED';
+                          const activeDayItems = (day.items || []).filter(it => it.status !== 'SKIPPED' && Number(it.quantity || 0) > 0);
+
+                          if (isSkipped || activeDayItems.length === 0) {
+                            return (
+                              <tr key={day.date} style={{ borderBottom: '1px solid #e2e8f0', background: idx % 2 === 0 ? '#ffffff' : '#f8fafc', color: '#94a3b8' }}>
+                                <td style={{ padding: '5px 6px', textAlign: 'center' }}>{idx + 1}</td>
+                                <td style={{ padding: '5px 6px', fontWeight: 600 }}>{day.formattedDate || day.date}</td>
+                                <td style={{ padding: '5px 6px', fontStyle: 'italic', color: '#94a3b8' }}>Delivery Paused / Skipped</td>
+                                <td style={{ padding: '5px 6px', textAlign: 'center' }}>0 pkts</td>
+                                <td style={{ padding: '5px 6px', textAlign: 'right' }}>—</td>
+                                <td style={{ padding: '5px 6px', textAlign: 'right', fontWeight: 600 }}>0.00</td>
+                              </tr>
+                            );
+                          }
+
+                          return activeDayItems.map((it, itIdx) => {
+                            const lineAmt = Number(it.totalAmount !== undefined ? it.totalAmount : ((it.quantity || 0) * (it.unitPrice || 0)));
+                            return (
+                              <tr key={`${day.date}-${itIdx}`} style={{ borderBottom: '1px solid #e2e8f0', background: idx % 2 === 0 ? '#ffffff' : '#f8fafc' }}>
+                                <td style={{ padding: '5px 6px', textAlign: 'center', color: '#64748b' }}>
+                                  {itIdx === 0 ? idx + 1 : ''}
+                                </td>
+                                <td style={{ padding: '5px 6px', fontWeight: 700, color: '#0f172a' }}>
+                                  {itIdx === 0 ? (
+                                    <div>
+                                      <span>{day.formattedDate || day.date}</span>
+                                      {day.status === 'DELIVERED' && (
+                                        <span style={{ fontSize: '0.64rem', color: '#16a34a', fontWeight: 700, marginLeft: '4px' }}>
+                                          ✓ {day.deliveredTime || 'Delivered'}
+                                        </span>
+                                      )}
+                                      {day.status === 'SCHEDULED' && (
+                                        <span style={{ fontSize: '0.62rem', color: '#0284c7', fontWeight: 700, marginLeft: '4px' }}>
+                                          (Scheduled)
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : ''}
+                                </td>
+                                <td style={{ padding: '5px 6px', fontWeight: 700, color: '#0f172a' }}>
+                                  {it.productName} {it.variantLabel ? `(${it.variantLabel})` : ''}
+                                </td>
+                                <td style={{ padding: '5px 6px', textAlign: 'center', fontWeight: 800, color: '#0284c7' }}>
+                                  {it.quantity} {Number(it.quantity) === 1 ? 'pkt' : 'pkts'}
+                                </td>
+                                <td style={{ padding: '5px 6px', textAlign: 'right', color: '#475569' }}>
+                                  {Number(it.unitPrice || 0).toFixed(2)}
+                                </td>
+                                <td style={{ padding: '5px 6px', textAlign: 'right', fontWeight: 800, color: '#0f172a' }}>
+                                  {lineAmt.toFixed(2)}
+                                </td>
+                              </tr>
+                            );
+                          });
+                        })}
+                      </tbody>
+                      <tfoot>
+                        <tr style={{ background: '#f8fafc', borderTop: '2px solid #cbd5e1', fontWeight: 800 }}>
+                          <td colSpan={3} style={{ padding: '7px 6px', color: '#0f172a' }}>
+                            {hasDeliveredDays ? 'TOTAL DELIVERED' : 'TOTAL SCHEDULED'}
+                          </td>
+                          <td style={{ padding: '7px 6px', textAlign: 'center', color: '#0284c7', fontSize: '0.78rem' }}>
+                            {hasDeliveredDays ? totalDeliveredPkts : totalScheduledPkts} pkts
+                          </td>
+                          <td style={{ padding: '7px 6px', textAlign: 'right', color: '#64748b', fontSize: '0.7rem' }}>
+                            Total:
+                          </td>
+                          <td style={{ padding: '7px 6px', textAlign: 'right', color: '#16a34a', fontSize: '0.82rem' }}>
+                            ₹{(hasDeliveredDays ? totalDeliveredAmt : totalScheduledAmt).toFixed(2)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Bill Summary Breakdown (100% Mobile Full-Width) */}
-            <div style={{ width: '100%', marginBottom: '12px' }}>
+            <div className="print-avoid-break" style={{ width: '100%', marginBottom: '12px' }}>
               <div style={{ width: '100%', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '8px 12px', boxSizing: 'border-box' }}>
                 {(() => {
                   const prodSubtotal = invoiceItems.reduce((acc, it) => acc + (Number(it.amount) || 0), 0);
@@ -1651,7 +1817,7 @@ export default function CustomerStatementView() {
             </div>
 
             {/* Payment Details & Authorized Signatory Section (Responsive) */}
-            <div style={{
+            <div className="print-avoid-break" style={{
               display: 'grid',
               gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
               gap: '10px',
