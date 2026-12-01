@@ -5,6 +5,8 @@ const {
   generateDeliveredMilkBill,
   generateAdvanceBillForPrepaidCustomer,
   generateBillForCustomer,
+  generateBillNumber,
+  insertBillWithConflictHandling,
   calculateCustomerPendingDues,
   recordPaymentTransaction
 } = require('../services/billingService');
@@ -373,8 +375,80 @@ async function runTests() {
       }
     }
 
+    // ================================================================
+    // TEST 13: Bill Number Collision Prevention & Retry Safeguard
+    // ================================================================
+    let collisionCustId = null;
+    try {
+      const colCust = await db.prepare(`
+        INSERT INTO customers (
+          name, phone, address, flat_no, customer_category, billing_type,
+          status, pending_balance, advance_balance, agent_id, created_at, updated_at
+        ) VALUES (
+          'TEST BILL NUM COLLISION CUST', '9999977777', 'Test Villa', 'C-13', 'HOUSE', 'PREPAID',
+          'ACTIVE', 0, 0, 1, datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `).run();
+      collisionCustId = colCust.lastInsertRowid;
+
+      const testMonth = '2099-01';
+      const collidingBillNum = `NB-209901-${String(collisionCustId).padStart(4, '0')}`;
+
+      // Occupy collisionCustId's preferred bill number with testCustId's bill
+      await db.prepare(`
+        INSERT INTO bills (
+          customer_id, billing_month, bill_number, gross_amount, net_payable,
+          advance_adjusted, paid_amount, status, billing_type, bill_date, due_date, agent_id,
+          created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, 100, 100,
+          0, 0, 'PENDING', 'PREPAID', '2099-01-01', '2099-01-05', 1,
+          datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `).run(testCustId, testMonth, collidingBillNum);
+
+      // 13a: generateBillNumber with preferredCustomerId must skip taken collidingBillNum
+      const nextNum = await generateBillNumber(testMonth, collisionCustId);
+      assert.notStrictEqual(nextNum, collidingBillNum, 'generateBillNumber must skip already-taken preferred bill number');
+
+      // 13b: insertBillWithConflictHandling must retry cleanly if invoked with collidingBillNum
+      const insertRes = await insertBillWithConflictHandling({
+        initialBillNumber: collidingBillNum,
+        nextBillNumberFn: () => generateBillNumber(testMonth),
+        runInsert: (bn) => db.prepare(`
+          INSERT INTO bills (
+            bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
+            total_deliveries_count, product_subtotal, delivery_charges_total, gross_amount,
+            previous_due, advance_adjusted, net_payable, paid_amount, status, lifecycle_stage,
+            items_json, notes, agent_id, created_at, updated_at
+          ) VALUES (
+            ?, ?, ?, 'PREPAID', '2099-01-01', '2099-01-05',
+            1, 100, 0, 100,
+            0, 0, 100, 0, 'PENDING', 'FINALIZED',
+            '[]', 'Collision retry test', 1, datetime('now', 'localtime'), datetime('now', 'localtime')
+          )
+        `).run(bn, collisionCustId, testMonth),
+        findConflictBill: () => db.prepare(`
+          SELECT id, bill_number FROM bills
+          WHERE customer_id = ? AND billing_month = ? AND billing_type = 'PREPAID'
+          ORDER BY id DESC LIMIT 1
+        `).get(collisionCustId, testMonth),
+        updateConflictBill: () => {}
+      });
+
+      assert.ok(insertRes.billId, 'insertBillWithConflictHandling must insert bill after bill_number collision');
+      assert.notStrictEqual(insertRes.billNumber, collidingBillNum, 'Inserted bill must receive a fresh unique bill_number');
+      console.log(`[TEST 13] Bill number collision avoided & retried cleanly (${collidingBillNum} -> ${insertRes.billNumber}) ✓`);
+    } finally {
+      await db.prepare('DELETE FROM bills WHERE billing_month = ? AND customer_id = ?').run('2099-01', testCustId);
+      if (collisionCustId) {
+        await db.prepare('DELETE FROM bills WHERE customer_id = ?').run(collisionCustId);
+        await db.prepare('DELETE FROM customers WHERE id = ?').run(collisionCustId);
+      }
+    }
+
     console.log('\n================================================================');
-    console.log(' ALL 12 BILLING DUES & PAYMENT FLOW TESTS PASSED SUCCESSFULLY! ✓');
+    console.log(' ALL 13 BILLING DUES & PAYMENT FLOW TESTS PASSED SUCCESSFULLY! ✓');
     console.log('================================================================\n');
   } finally {
     // Cleanup test data

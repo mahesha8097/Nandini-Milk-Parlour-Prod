@@ -11,31 +11,98 @@ function getDaysInMonth(yearMonthStr) {
 }
 
 /**
- * Helper to generate sequential unique bill numbers: NB-YYYYMM-XXXX
+ * Helper to generate unique bill numbers: NB-YYYYMM-XXXX
+ * If preferredCustomerId is provided and free, prefers NB-YYYYMM-<paddedId> so manual schedules align cleanly;
+ * otherwise picks the next unused sequential number for that month.
  */
-/**
- * Helper to generate sequential unique bill numbers: NB-YYYYMM-XXXX
- */
-async function generateBillNumber(billingMonth) {
+async function generateBillNumber(billingMonth, preferredCustomerId = null) {
   const cleanMonth = billingMonth.replace('-', '');
   const prefix = `NB-${cleanMonth}-`;
-  const maxRow = await db.prepare(`SELECT bill_number FROM bills WHERE bill_number LIKE ? ORDER BY id DESC LIMIT 1`).get(`${prefix}%`);
-  let nextSeq = 1;
-  if (maxRow && maxRow.bill_number) {
-    const parts = maxRow.bill_number.split('-');
-    const lastNum = parseInt(parts[parts.length - 1], 10);
-    if (!isNaN(lastNum)) {
-      nextSeq = lastNum + 1;
+
+  if (preferredCustomerId !== null && preferredCustomerId !== undefined) {
+    const preferred = `${prefix}${String(preferredCustomerId).padStart(4, '0')}`;
+    const taken = await db.prepare('SELECT id FROM bills WHERE bill_number = ?').get(preferred);
+    if (!taken) {
+      return preferred;
     }
   }
+
+  const existingRows = await db.prepare(`SELECT bill_number FROM bills WHERE bill_number LIKE ?`).all(`${prefix}%`);
+  const existingSet = new Set();
+  let maxSeq = 0;
+  for (const row of existingRows) {
+    if (!row.bill_number) continue;
+    existingSet.add(row.bill_number);
+    const parts = row.bill_number.split('-');
+    const num = parseInt(parts[parts.length - 1], 10);
+    if (!isNaN(num) && num > maxSeq) {
+      maxSeq = num;
+    }
+  }
+
+  let nextSeq = Math.max(1, maxSeq + 1);
   let billNum = `${prefix}${nextSeq.toString().padStart(4, '0')}`;
-  let exists = await db.prepare('SELECT id FROM bills WHERE bill_number = ?').get(billNum);
-  while (exists) {
+  while (existingSet.has(billNum) || await db.prepare('SELECT id FROM bills WHERE bill_number = ?').get(billNum)) {
     nextSeq++;
     billNum = `${prefix}${nextSeq.toString().padStart(4, '0')}`;
-    exists = await db.prepare('SELECT id FROM bills WHERE bill_number = ?').get(billNum);
   }
   return billNum;
+}
+
+/**
+ * Inserts a bill row while safely handling both bill_number collisions (regenerates & retries)
+ * and concurrent (customer_id, billing_month, billing_type) duplicates (updates existing row).
+ */
+async function insertBillWithConflictHandling({
+  runInsert,
+  initialBillNumber,
+  nextBillNumberFn,
+  findConflictBill,
+  updateConflictBill
+}) {
+  let currentBillNumber = initialBillNumber;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    try {
+      const info = await runInsert(currentBillNumber);
+      return { billId: info.lastInsertRowid, billNumber: currentBillNumber };
+    } catch (insertErr) {
+      const msg = (insertErr?.message || '').toLowerCase();
+      const isUniqueErr =
+        msg.includes('bills.customer_id, bills.billing_month, bills.billing_type') ||
+        msg.includes('unique constraint') ||
+        msg.includes('duplicate key');
+
+      if (!isUniqueErr) {
+        throw insertErr;
+      }
+
+      const isBillNumberCollision =
+        msg.includes('bills_bill_number_key') ||
+        msg.includes('bills.bill_number') ||
+        msg.includes('bill_number');
+
+      if (isBillNumberCollision) {
+        if (attempt < 5 && typeof nextBillNumberFn === 'function') {
+          currentBillNumber = await nextBillNumberFn();
+          continue;
+        }
+        throw insertErr;
+      }
+
+      const fallbackBill = findConflictBill ? await findConflictBill() : null;
+      if (fallbackBill) {
+        await updateConflictBill(fallbackBill.id);
+        return { billId: fallbackBill.id, billNumber: fallbackBill.bill_number || currentBillNumber };
+      }
+
+      // Defensive fallback if constraint message did not name the constraint explicitly
+      if (attempt < 5 && typeof nextBillNumberFn === 'function') {
+        currentBillNumber = await nextBillNumberFn();
+        continue;
+      }
+      throw insertErr;
+    }
+  }
 }
 
 /**
@@ -1088,44 +1155,36 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
         )
       `);
 
-      try {
-        const info = await insertStmt.run(
-          billNumber, customer.id, billingMonth, billDate, dueDate,
+      const insertRes = await insertBillWithConflictHandling({
+        initialBillNumber: billNumber,
+        nextBillNumberFn: () => generateBillNumber(billingMonth),
+        runInsert: (bn) => insertStmt.run(
+          bn, customer.id, billingMonth, billDate, dueDate,
           totalDeliveriesCount, totalProductSubtotal, totalDeliveryCharges, grossAmount,
           previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
           itemsJsonPayload, notesText, billStartDate, billEndDate,
           customer.agent_id || 1
-        );
-        billId = info.lastInsertRowid;
-      } catch (insertErr) {
-        if (insertErr.message && (insertErr.message.includes('bills.customer_id, bills.billing_month, bills.billing_type') || insertErr.message.includes('unique constraint') || insertErr.message.includes('duplicate key'))) {
-          const fallbackBill = await db.prepare(`
-            SELECT id FROM bills
-            WHERE customer_id = ? AND billing_month = ? AND billing_type = 'PREPAID'
-            ORDER BY id DESC LIMIT 1
-          `).get(customer.id, billingMonth);
-          if (fallbackBill) {
-            await db.prepare(`
-              UPDATE bills
-              SET billing_type = 'PREPAID', total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
-                  gross_amount = ?, previous_due = ?, advance_adjusted = ?, net_payable = ?,
-                  paid_amount = ?, status = ?, items_json = ?, notes = ?, start_date = ?, end_date = ?,
-                  updated_at = datetime('now', 'localtime')
-              WHERE id = ?
-            `).run(
-              totalDeliveriesCount, totalProductSubtotal, totalDeliveryCharges, grossAmount,
-              previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
-              itemsJsonPayload, notesText, billStartDate, billEndDate,
-              fallbackBill.id
-            );
-            billId = fallbackBill.id;
-          } else {
-            throw insertErr;
-          }
-        } else {
-          throw insertErr;
-        }
-      }
+        ),
+        findConflictBill: () => db.prepare(`
+          SELECT id, bill_number FROM bills
+          WHERE customer_id = ? AND billing_month = ? AND billing_type = 'PREPAID'
+          ORDER BY id DESC LIMIT 1
+        `).get(customer.id, billingMonth),
+        updateConflictBill: (fallbackId) => db.prepare(`
+          UPDATE bills
+          SET billing_type = 'PREPAID', total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
+              gross_amount = ?, previous_due = ?, advance_adjusted = ?, net_payable = ?,
+              paid_amount = ?, status = ?, items_json = ?, notes = ?, start_date = ?, end_date = ?,
+              updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `).run(
+          totalDeliveriesCount, totalProductSubtotal, totalDeliveryCharges, grossAmount,
+          previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
+          itemsJsonPayload, notesText, billStartDate, billEndDate,
+          fallbackId
+        )
+      });
+      billId = insertRes.billId;
     }
   }
 
@@ -1391,8 +1450,10 @@ async function generateDeliveredMilkBill(customer, billingMonth, forceRegenerate
       );
       billId = conflictBill.id;
     } else {
-      try {
-        const info = await db.prepare(`
+      const insertRes = await insertBillWithConflictHandling({
+        initialBillNumber: billNumber,
+        nextBillNumberFn: () => generateBillNumber(billingMonth),
+        runInsert: (bn) => db.prepare(`
           INSERT INTO bills (
             bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
             start_date, end_date,
@@ -1407,45 +1468,35 @@ async function generateDeliveredMilkBill(customer, billingMonth, forceRegenerate
             ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
           )
         `).run(
-          billNumber, customer.id, billingMonth, billingType, billDate, dueDate,
+          bn, customer.id, billingMonth, billingType, billDate, dueDate,
           delStartDate, delEndDate,
           deliveries.length, totalProductSubtotal, totalDeliveryCharges, grossAmount,
           previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
           JSON.stringify(groupedItems), `Delivered Milk Bill (${delStartDate} to ${delEndDate}, ${deliveries.length} items, Deducted from Advance: ₹${advanceToAdjust})`,
           customer.agent_id || 1
-        );
-        billId = info.lastInsertRowid;
-      } catch (insertErr) {
-        if (insertErr.message && (insertErr.message.includes('bills.customer_id, bills.billing_month, bills.billing_type') || insertErr.message.includes('unique constraint') || insertErr.message.includes('duplicate key'))) {
-          const fallbackBill = await db.prepare(`
-            SELECT id FROM bills
-            WHERE customer_id = ? AND billing_month = ? AND billing_type = ?
-            ORDER BY id DESC LIMIT 1
-          `).get(customer.id, billingMonth, billingType);
-          if (fallbackBill) {
-            await db.prepare(`
-              UPDATE bills
-              SET billing_type = ?, total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
-                  gross_amount = ?, previous_due = ?, advance_adjusted = ?, net_payable = ?,
-                  paid_amount = ?, status = ?, items_json = ?, notes = ?,
-                  bill_date = ?, due_date = ?, start_date = ?, end_date = ?,
-                  updated_at = datetime('now', 'localtime')
-              WHERE id = ?
-            `).run(
-              billingType, deliveries.length, totalProductSubtotal, totalDeliveryCharges, grossAmount,
-              previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
-              JSON.stringify(groupedItems), `Delivered Milk Bill (${delStartDate} to ${delEndDate}, ${deliveries.length} items, Deducted from Advance: ₹${advanceToAdjust})`,
-              billDate, dueDate, delStartDate, delEndDate,
-              fallbackBill.id
-            );
-            billId = fallbackBill.id;
-          } else {
-            throw insertErr;
-          }
-        } else {
-          throw insertErr;
-        }
-      }
+        ),
+        findConflictBill: () => db.prepare(`
+          SELECT id, bill_number FROM bills
+          WHERE customer_id = ? AND billing_month = ? AND billing_type = ?
+          ORDER BY id DESC LIMIT 1
+        `).get(customer.id, billingMonth, billingType),
+        updateConflictBill: (fallbackId) => db.prepare(`
+          UPDATE bills
+          SET billing_type = ?, total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
+              gross_amount = ?, previous_due = ?, advance_adjusted = ?, net_payable = ?,
+              paid_amount = ?, status = ?, items_json = ?, notes = ?,
+              bill_date = ?, due_date = ?, start_date = ?, end_date = ?,
+              updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `).run(
+          billingType, deliveries.length, totalProductSubtotal, totalDeliveryCharges, grossAmount,
+          previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
+          JSON.stringify(groupedItems), `Delivered Milk Bill (${delStartDate} to ${delEndDate}, ${deliveries.length} items, Deducted from Advance: ₹${advanceToAdjust})`,
+          billDate, dueDate, delStartDate, delEndDate,
+          fallbackId
+        )
+      });
+      billId = insertRes.billId;
     }
   }
 
@@ -1486,21 +1537,23 @@ async function generatePostpaidBill(customer, billingMonth, forceRegenerate = fa
 async function generateWeeklyBillNumber(startDateStr) {
   const cleanDate = (startDateStr || '').replace(/-/g, '');
   const prefix = `WB-${cleanDate}-`;
-  const maxRow = await db.prepare(`SELECT bill_number FROM bills WHERE bill_number LIKE ? ORDER BY id DESC LIMIT 1`).get(`${prefix}%`);
-  let nextSeq = 1;
-  if (maxRow && maxRow.bill_number) {
-    const parts = maxRow.bill_number.split('-');
-    const lastNum = parseInt(parts[parts.length - 1], 10);
-    if (!isNaN(lastNum)) {
-      nextSeq = lastNum + 1;
+  const existingRows = await db.prepare(`SELECT bill_number FROM bills WHERE bill_number LIKE ?`).all(`${prefix}%`);
+  const existingSet = new Set();
+  let maxSeq = 0;
+  for (const row of existingRows) {
+    if (!row.bill_number) continue;
+    existingSet.add(row.bill_number);
+    const parts = row.bill_number.split('-');
+    const num = parseInt(parts[parts.length - 1], 10);
+    if (!isNaN(num) && num > maxSeq) {
+      maxSeq = num;
     }
   }
+  let nextSeq = Math.max(1, maxSeq + 1);
   let billNum = `${prefix}${nextSeq.toString().padStart(4, '0')}`;
-  let exists = await db.prepare('SELECT id FROM bills WHERE bill_number = ?').get(billNum);
-  while (exists) {
+  while (existingSet.has(billNum) || await db.prepare('SELECT id FROM bills WHERE bill_number = ?').get(billNum)) {
     nextSeq++;
     billNum = `${prefix}${nextSeq.toString().padStart(4, '0')}`;
-    exists = await db.prepare('SELECT id FROM bills WHERE bill_number = ?').get(billNum);
   }
   return billNum;
 }
@@ -1857,8 +1910,10 @@ async function generateWeeklyBillForCustomer(customer, startDate, endDate, optio
       );
       billId = conflictBill.id;
     } else {
-      try {
-        const info = await db.prepare(`
+      const insertRes = await insertBillWithConflictHandling({
+        initialBillNumber: billNumber,
+        nextBillNumberFn: () => generateWeeklyBillNumber(startDate),
+        runInsert: (bn) => db.prepare(`
           INSERT INTO bills (
             bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
             start_date, end_date,
@@ -1873,44 +1928,34 @@ async function generateWeeklyBillForCustomer(customer, startDate, endDate, optio
             ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
           )
         `).run(
-          billNumber, customer.id, billingMonthStr, billDate, dueDate,
+          bn, customer.id, billingMonthStr, billDate, dueDate,
           startDate, endDate,
           totalItemsCount, totalProductSubtotal, totalDeliveryCharges, grossAmount,
           previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
           JSON.stringify(groupedItems), billNote || `Weekly Bill (${startDate} to ${endDate})`,
           customer.agent_id || 1
-        );
-        billId = info.lastInsertRowid;
-      } catch (insertErr) {
-        if (insertErr.message && (insertErr.message.includes('bills.customer_id, bills.billing_month, bills.billing_type') || insertErr.message.includes('unique constraint') || insertErr.message.includes('duplicate key'))) {
-          const fallbackBill = await db.prepare(`
-            SELECT id FROM bills
-            WHERE customer_id = ? AND billing_month = ? AND billing_type = 'WEEKLY'
-            ORDER BY id DESC LIMIT 1
-          `).get(customer.id, billingMonthStr);
-          if (fallbackBill) {
-            await db.prepare(`
-              UPDATE bills
-              SET total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
-                  gross_amount = ?, previous_due = ?, advance_adjusted = ?, net_payable = ?,
-                  paid_amount = ?, status = ?, items_json = ?, notes = ?, start_date = ?, end_date = ?,
-                  updated_at = datetime('now', 'localtime')
-              WHERE id = ?
-            `).run(
-              totalItemsCount, totalProductSubtotal, totalDeliveryCharges, grossAmount,
-              previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
-              JSON.stringify(groupedItems), billNote || `Weekly Bill (${startDate} to ${endDate})`,
-              startDate, endDate,
-              fallbackBill.id
-            );
-            billId = fallbackBill.id;
-          } else {
-            throw insertErr;
-          }
-        } else {
-          throw insertErr;
-        }
-      }
+        ),
+        findConflictBill: () => db.prepare(`
+          SELECT id, bill_number FROM bills
+          WHERE customer_id = ? AND billing_month = ? AND billing_type = 'WEEKLY'
+          ORDER BY id DESC LIMIT 1
+        `).get(customer.id, billingMonthStr),
+        updateConflictBill: (fallbackId) => db.prepare(`
+          UPDATE bills
+          SET total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
+              gross_amount = ?, previous_due = ?, advance_adjusted = ?, net_payable = ?,
+              paid_amount = ?, status = ?, items_json = ?, notes = ?, start_date = ?, end_date = ?,
+              updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `).run(
+          totalItemsCount, totalProductSubtotal, totalDeliveryCharges, grossAmount,
+          previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
+          JSON.stringify(groupedItems), billNote || `Weekly Bill (${startDate} to ${endDate})`,
+          startDate, endDate,
+          fallbackId
+        )
+      });
+      billId = insertRes.billId;
     }
   }
 
@@ -3050,6 +3095,7 @@ module.exports = {
   getDaysInMonth,
   generateBillNumber,
   generateWeeklyBillNumber,
+  insertBillWithConflictHandling,
   generateAdvanceBillForPrepaidCustomer,
   generatePostpaidBill,
   generateDeliveredMilkBill,

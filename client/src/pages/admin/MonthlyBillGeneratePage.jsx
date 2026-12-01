@@ -80,6 +80,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
   const [defaultMonthDays, setDefaultMonthDays] = useState(31);
   const [items, setItems] = useState([]); // Array of { productId, productName, variantLabel, unitVolumeLitres, unitPrice, quantity, days, startDate, endDate, selectedDays }
   const [existingPaidAmount, setExistingPaidAmount] = useState(0);
+  const [savedBillNumber, setSavedBillNumber] = useState(null);
 
   // Delivery Charge Calculation Rule Key: 'COMBINED_DAILY' (1L of two different milks = ₹3/day) or 'PER_PACKET' (₹2 per packet)
   const [deliveryRuleMode, setDeliveryRuleMode] = useState('COMBINED_DAILY');
@@ -334,6 +335,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
 
   const handleSelectCustomer = (custId, custList = customers, prodList = products, targetMonth = selectedMonth) => {
     setSelectedCustomerId(custId);
+    setSavedBillNumber(null);
     const cust = custList.find(c => String(c.id) === String(custId));
     if (!cust) return;
 
@@ -394,6 +396,9 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     api.get(`/bills?customer_id=${custId}&month=${targetMonth}`)
       .then(res => {
         const bills = Array.isArray(res) ? res : (res?.data || []);
+        if (bills.length > 0 && bills[0].bill_number) {
+          setSavedBillNumber(bills[0].bill_number);
+        }
         if (bills.length > 0 && bills[0].items_json) {
           try {
             const parsed = typeof bills[0].items_json === 'string' ? JSON.parse(bills[0].items_json) : bills[0].items_json;
@@ -445,6 +450,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
 
   const handleMonthChange = (newMonth) => {
     setSelectedMonth(newMonth);
+    setSavedBillNumber(null);
     const [year, month] = newMonth.split('-').map(Number);
     const totalDays = new Date(year, month, 0).getDate();
     setDefaultMonthDays(totalDays);
@@ -493,6 +499,9 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
       api.get(`/bills?customer_id=${selectedCustomerId}&month=${newMonth}`)
         .then(res => {
           const bills = Array.isArray(res) ? res : (res?.data || []);
+          if (bills.length > 0 && bills[0].bill_number) {
+            setSavedBillNumber(bills[0].bill_number);
+          }
           if (bills.length > 0 && bills[0].items_json) {
             try {
               const parsed = typeof bills[0].items_json === 'string' ? JSON.parse(bills[0].items_json) : bills[0].items_json;
@@ -1409,7 +1418,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
 
 
   // Invoice Number & Meta
-  const invoiceNumber = `NB-${selectedMonth.replace('-', '')}-${selectedCustomer ? selectedCustomer.id.toString().padStart(4, '0') : '0001'}`;
+  const invoiceNumber = savedBillNumber || `NB-${selectedMonth.replace('-', '')}-${selectedCustomer ? selectedCustomer.id.toString().padStart(4, '0') : '0001'}`;
   const currentDateStr = getLocalDateString();
   const currentTimeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
@@ -1443,7 +1452,10 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
         notes: `Monthly Advance Bill (${selectedMonth}, ${scheduledMilkDaysCount} active milk days scheduled${noMilkDaysCount > 0 ? `, ${noMilkDaysCount} days off` : ''})`
       };
 
-      await api.post('/bills/save-advance-schedule', payload);
+      const saveRes = await api.post('/bills/save-advance-schedule', payload);
+      if (saveRes?.bill?.bill_number) {
+        setSavedBillNumber(saveRes.bill.bill_number);
+      }
       if (!silent) {
         setToastMsg(`✅ Saved! ${scheduledMilkDaysCount} milk days scheduled (₹${grossTotalBill.toFixed(2)}). Delivery schedule updated.`);
         setTimeout(() => setToastMsg(''), 5000);

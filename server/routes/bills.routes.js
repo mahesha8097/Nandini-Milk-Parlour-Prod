@@ -286,7 +286,8 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
         `).run(newAdv, customer.id);
       }
     } else {
-      const billNumber = `NB-${billing_month.replace('-', '')}-${customer.id.toString().padStart(4, '0')}`;
+      const { generateBillNumber, insertBillWithConflictHandling } = require('../services/billingService');
+      const billNumber = await generateBillNumber(billing_month, customer.id);
 
       // Conflict safeguard: check if a bill already exists for (customer_id, billing_month, customerBillingType)
       const existingMatch = await db.prepare(`
@@ -329,8 +330,10 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
         );
         savedBillId = existingMatch.id;
       } else {
-        try {
-          const insertRes = await db.prepare(`
+        const insertRes = await insertBillWithConflictHandling({
+          initialBillNumber: billNumber,
+          nextBillNumberFn: () => generateBillNumber(billing_month),
+          runInsert: (bn) => db.prepare(`
             INSERT INTO bills (
               bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
               total_deliveries_count, product_subtotal, delivery_charges_total, gross_amount,
@@ -343,7 +346,7 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
               ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
             )
           `).run(
-            billNumber,
+            bn,
             customer.id,
             billing_month,
             customerBillingType,
@@ -362,56 +365,46 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
             billStartDate,
             billEndDate,
             customer.agent_id || req.agentId || 1
-          );
-          savedBillId = insertRes.lastInsertRowid;
-        } catch (insertErr) {
-          if (insertErr.message && (insertErr.message.includes('bills.customer_id, bills.billing_month, bills.billing_type') || insertErr.message.includes('unique constraint') || insertErr.message.includes('duplicate key'))) {
-            const fallbackBill = await db.prepare(`
-              SELECT id FROM bills
-              WHERE customer_id = ? AND billing_month = ? AND billing_type = ?
-              ORDER BY id DESC LIMIT 1
-            `).get(customer.id, billing_month, customerBillingType);
-            if (fallbackBill) {
-              await db.prepare(`
-                UPDATE bills
-                SET total_deliveries_count = ?,
-                    product_subtotal = ?,
-                    delivery_charges_total = ?,
-                    gross_amount = ?,
-                    previous_due = ?,
-                    advance_adjusted = ?,
-                    net_payable = ?,
-                    status = ?,
-                    items_json = ?,
-                    notes = ?,
-                    start_date = ?,
-                    end_date = ?,
-                    lifecycle_stage = 'FINALIZED',
-                    updated_at = datetime('now', 'localtime')
-                WHERE id = ?
-              `).run(
-                scheduledCount,
-                finalProdSubtotal,
-                finalDelCharges,
-                finalGross,
-                finalPrevDue,
-                finalAdvAdj,
-                finalNet,
-                billStatus,
-                itemsJsonPayload,
-                billNotes,
-                billStartDate,
-                billEndDate,
-                fallbackBill.id
-              );
-              savedBillId = fallbackBill.id;
-            } else {
-              throw insertErr;
-            }
-          } else {
-            throw insertErr;
-          }
-        }
+          ),
+          findConflictBill: () => db.prepare(`
+            SELECT id, bill_number FROM bills
+            WHERE customer_id = ? AND billing_month = ? AND billing_type = ?
+            ORDER BY id DESC LIMIT 1
+          `).get(customer.id, billing_month, customerBillingType),
+          updateConflictBill: (fallbackId) => db.prepare(`
+            UPDATE bills
+            SET total_deliveries_count = ?,
+                product_subtotal = ?,
+                delivery_charges_total = ?,
+                gross_amount = ?,
+                previous_due = ?,
+                advance_adjusted = ?,
+                net_payable = ?,
+                status = ?,
+                items_json = ?,
+                notes = ?,
+                start_date = ?,
+                end_date = ?,
+                lifecycle_stage = 'FINALIZED',
+                updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+          `).run(
+            scheduledCount,
+            finalProdSubtotal,
+            finalDelCharges,
+            finalGross,
+            finalPrevDue,
+            finalAdvAdj,
+            finalNet,
+            billStatus,
+            itemsJsonPayload,
+            billNotes,
+            billStartDate,
+            billEndDate,
+            fallbackId
+          )
+        });
+        savedBillId = insertRes.billId;
       }
 
       const newCustPending = Math.max(0, parseFloat((finalPrevDue + finalNet).toFixed(2)));
