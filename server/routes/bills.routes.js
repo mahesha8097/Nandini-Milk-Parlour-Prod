@@ -161,10 +161,13 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
           ? parseFloat(Number(existingBill.previous_due).toFixed(2))
           : Math.max(0, parseFloat((Number(customer.pending_balance || 0) - (existingBill ? Number(existingBill.net_payable || 0) : 0)).toFixed(2))));
 
+    const existingPaid = existingBill ? Number(existingBill.paid_amount || 0) : 0;
+    const remainingBillUnpaid = Math.max(0, parseFloat((finalNet - existingPaid).toFixed(2)));
+
     let billStatus = 'PENDING';
-    if (finalNet === 0) {
-      billStatus = finalAdvAdj > 0 ? 'ADVANCE_PAID' : 'PAID';
-    } else if (finalAdvAdj > 0) {
+    if (remainingBillUnpaid === 0) {
+      billStatus = existingPaid > 0 ? 'PAID' : (finalAdvAdj > 0 ? 'ADVANCE_PAID' : 'PAID');
+    } else if (finalAdvAdj > 0 || existingPaid > 0) {
       billStatus = 'PARTIALLY_PAID';
     } else {
       billStatus = 'PENDING';
@@ -262,7 +265,7 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
       );
       savedBillId = existingBill.id;
 
-      const newBal = Math.max(0, parseFloat((finalPrevDue + finalNet).toFixed(2)));
+      const newBal = Math.max(0, parseFloat((finalPrevDue + remainingBillUnpaid).toFixed(2)));
       await db.prepare(`
         UPDATE customers
         SET pending_balance = ?, updated_at = datetime('now', 'localtime')

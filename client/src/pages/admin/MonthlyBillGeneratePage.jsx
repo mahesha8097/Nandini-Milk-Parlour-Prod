@@ -79,6 +79,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
   const [selectedMonth, setSelectedMonth] = useState(() => getLocalDateString().slice(0, 7)); // YYYY-MM
   const [defaultMonthDays, setDefaultMonthDays] = useState(31);
   const [items, setItems] = useState([]); // Array of { productId, productName, variantLabel, unitVolumeLitres, unitPrice, quantity, days, startDate, endDate, selectedDays }
+  const [existingPaidAmount, setExistingPaidAmount] = useState(0);
 
   // Delivery Charge Calculation Rule Key: 'COMBINED_DAILY' (1L of two different milks = ₹3/day) or 'PER_PACKET' (₹2 per packet)
   const [deliveryRuleMode, setDeliveryRuleMode] = useState('COMBINED_DAILY');
@@ -149,6 +150,29 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
       }
     }
   }, [initialCustomerId, customers]);
+
+  const refreshCustomerDuesForMonth = (custId, month) => {
+    setExistingPaidAmount(0);
+    api.get(`/customers/${custId}/dues?month=${month}`)
+      .then(res => {
+        if (res) {
+          const freshAdv = Number(res.advance_for_month ?? res.advance_balance ?? res.surplus_advance ?? 0);
+          const freshPending = Number(res.previous_due_for_month ?? res.total_unpaid_bills ?? 0);
+          setExistingPaidAmount(Number(res.existing_paid_for_month || 0));
+          setCustomers(prevCusts => prevCusts.map(c => {
+            if (String(c.id) === String(custId)) {
+              return {
+                ...c,
+                advance_balance: freshAdv,
+                pending_balance: freshPending
+              };
+            }
+            return c;
+          }));
+        }
+      })
+      .catch(() => {});
+  };
 
   const getDaysArray = (count, start = 1) => {
     const arr = [];
@@ -364,24 +388,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     }
 
     // Fetch latest reconciled dues and surplus advance for customer & target month
-    api.get(`/customers/${custId}/dues?month=${targetMonth}`)
-      .then(res => {
-        if (res) {
-          const freshAdv = Number(res.advance_balance ?? res.surplus_advance ?? 0);
-          const freshPending = Number(res.pending_balance ?? 0);
-          setCustomers(prevCusts => prevCusts.map(c => {
-            if (String(c.id) === String(custId)) {
-              return {
-                ...c,
-                advance_balance: freshAdv,
-                pending_balance: freshPending
-              };
-            }
-            return c;
-          }));
-        }
-      })
-      .catch(() => {});
+    refreshCustomerDuesForMonth(custId, targetMonth);
 
     // Auto-load saved custom calendar schedule if a bill was already generated/saved for this customer and month
     api.get(`/bills?customer_id=${custId}&month=${targetMonth}`)
@@ -534,24 +541,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
         .catch(() => {});
 
       // Also refresh customer's reconciled dues and surplus advance for the new month
-      api.get(`/customers/${selectedCustomerId}/dues?month=${newMonth}`)
-        .then(res => {
-          if (res) {
-            const freshAdv = Number(res.advance_balance ?? res.surplus_advance ?? 0);
-            const freshPending = Number(res.pending_balance ?? 0);
-            setCustomers(prevCusts => prevCusts.map(c => {
-              if (String(c.id) === String(selectedCustomerId)) {
-                return {
-                  ...c,
-                  advance_balance: freshAdv,
-                  pending_balance: freshPending
-                };
-              }
-              return c;
-            }));
-          }
-        })
-        .catch(() => {});
+      refreshCustomerDuesForMonth(selectedCustomerId, newMonth);
     }
   };
 
@@ -1410,11 +1400,11 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     : 0;
   const netPayable = parseFloat(Math.max(0, grossTotalBill - advanceAdjusted).toFixed(2));
   const remainingAdvance = parseFloat(Math.max(0, customerAdvance - advanceAdjusted).toFixed(2));
-  const totalAmountToPay = parseFloat((netPayable + (customerPending || 0)).toFixed(2));
+  const totalAmountToPay = Math.max(0, parseFloat((netPayable + (customerPending || 0) - existingPaidAmount).toFixed(2)));
   const isFullySettled = totalAmountToPay === 0 && grossTotalBill > 0;
-  const isPartiallySettled = advanceAdjusted > 0 && totalAmountToPay > 0;
+  const isPartiallySettled = (advanceAdjusted > 0 || existingPaidAmount > 0) && totalAmountToPay > 0;
   const invoiceStatus = isFullySettled
-    ? (advanceAdjusted > 0 ? 'ADVANCE_PAID' : 'PAID')
+    ? (existingPaidAmount > 0 ? 'PAID' : (advanceAdjusted > 0 ? 'ADVANCE_PAID' : 'PAID'))
     : (isPartiallySettled ? 'PARTIALLY_PAID' : 'PENDING');
 
 
@@ -1720,7 +1710,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
       : 'https://nandini-milk-parlour-prod.vercel.app';
     const statementUrl = `${hostOrigin}/#orders?c=${selectedCustomer.id}&m=${selectedMonth}`;
 
-    const totalToPay = netPayable + (customerPending || 0);
+    const totalToPay = totalAmountToPay;
 
     const fullMsg = buildWhatsAppBillingMessage({
       billingScheme: selectedCustomer.billing_type || 'PREPAID',
@@ -1729,7 +1719,8 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
         name: selectedCustomer.name,
         flat_no: selectedCustomer.flat_no,
         address: selectedCustomer.address,
-        advance_balance: selectedCustomer.advance_balance !== undefined ? selectedCustomer.advance_balance : (remainingAdvance + advanceAdjusted),
+        advance_balance: remainingAdvance,
+        remaining_advance: remainingAdvance,
         coupon_balance: selectedCustomer.coupon_balance || 0
       },
       bill: {
@@ -1737,7 +1728,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
         billing_month: selectedMonth,
         gross_amount: grossTotalBill,
         advance_adjusted: advanceAdjusted,
-        paid_amount: advanceAdjusted,
+        paid_amount: existingPaidAmount > 0 ? existingPaidAmount : advanceAdjusted,
         previous_due: customerPending,
         net_payable: totalToPay
       },
@@ -3724,9 +3715,16 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
                 </div>
               )}
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', color: (netPayable + customerPending) > 0 ? '#0054a6' : '#15803d', borderTop: '1px solid #cbd5e1', paddingTop: '4px', marginTop: '3px', fontWeight: '900' }}>
+              {existingPaidAmount > 0 && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: '#16a34a', marginBottom: '3px', fontWeight: '600' }}>
+                  <span>Amount Already Paid:</span>
+                  <span style={{ fontWeight: '700' }}>- ₹{existingPaidAmount.toFixed(2)}</span>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', color: totalAmountToPay > 0 ? '#0054a6' : '#15803d', borderTop: '1px solid #cbd5e1', paddingTop: '4px', marginTop: '3px', fontWeight: '900' }}>
                 <span>Total Amount to Pay:</span>
-                <span>₹{(netPayable + customerPending).toFixed(2)}</span>
+                <span>₹{totalAmountToPay.toFixed(2)}</span>
               </div>
 
               {remainingAdvance > 0 && (

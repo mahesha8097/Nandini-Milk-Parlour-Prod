@@ -275,7 +275,6 @@ router.get('/:id/dues', verifyToken, async (req, res) => {
     });
 
     const freshCustomer = await db.prepare('SELECT advance_balance, pending_balance FROM customers WHERE id = ?').get(customerId);
-    const activeAdvance = Math.max(Number(freshCustomer?.advance_balance || 0), Number(duesInfo.surplusAdvance || 0));
 
     // Also get all non-cancelled bills to provide complete context
     const bills = await db.prepare(`
@@ -287,10 +286,19 @@ router.get('/:id/dues', verifyToken, async (req, res) => {
       ORDER BY bill_date DESC, id DESC
     `).all(customerId);
 
+    const currentWalletAdvance = Number(freshCustomer?.advance_balance || 0);
+    const existingMonthBill = req.query.month ? bills.find(b => b.billing_month === targetMonth) : null;
+    const advanceForMonth = existingMonthBill
+      ? parseFloat((currentWalletAdvance + Number(existingMonthBill.advance_adjusted || 0)).toFixed(2))
+      : currentWalletAdvance;
+
     res.json({
       customer,
       pending_balance: freshCustomer?.pending_balance ?? customer.pending_balance,
-      advance_balance: activeAdvance,
+      advance_balance: currentWalletAdvance,
+      advance_for_month: advanceForMonth,
+      previous_due_for_month: duesInfo.totalUnpaid,
+      existing_paid_for_month: Number(existingMonthBill?.paid_amount || 0),
       surplus_advance: duesInfo.surplusAdvance || 0,
       total_unpaid_bills: duesInfo.totalUnpaid,
       unpaid_bills: duesInfo.unpaidBillsList.map(b => ({

@@ -103,13 +103,78 @@ async function upsertBillLedgerEntry({
 }
 
 /**
+ * Computes net customer balance (surplusAdvance or remainingUnpaidDues) across a list of bills
+ * and payments without double-counting advance adjustments or unlinked settlement/advance payments.
+ */
+function computePeriodBalance(billsList, paymentsList, initAdvance = 0) {
+  const billIds = new Set(billsList.map(b => b.id));
+  const recordedBillIds = new Set();
+  let totalPayments = 0;
+  let unlinkedPayments = 0;
+
+  for (const p of paymentsList) {
+    const amt = Number(p.amount || 0);
+    totalPayments += amt;
+    let matched = false;
+    if (p.bill_id && billIds.has(p.bill_id)) {
+      recordedBillIds.add(p.bill_id);
+      matched = true;
+    }
+    if (p.notes) {
+      for (const b of billsList) {
+        if (b.bill_number && p.notes.includes(b.bill_number)) {
+          recordedBillIds.add(b.id);
+          matched = true;
+        }
+      }
+    }
+    if (!matched) {
+      unlinkedPayments += amt;
+    }
+  }
+
+  let unrecordedCashClaimed = 0;
+  let totalGrossBilled = 0;
+  for (const b of billsList) {
+    totalGrossBilled += Number(b.gross_amount || 0);
+    if (!recordedBillIds.has(b.id)) {
+      if (b.status === 'PAID') {
+        unrecordedCashClaimed += Math.max(0, Number(b.gross_amount || 0) - Number(b.advance_adjusted || 0));
+      } else if (Number(b.paid_amount || 0) > 0) {
+        unrecordedCashClaimed += Number(b.paid_amount || 0);
+      }
+    }
+  }
+
+  const extraOfflinePaid = Math.max(0, parseFloat((unrecordedCashClaimed - unlinkedPayments).toFixed(2)));
+  const totalFunds = parseFloat((totalPayments + Number(initAdvance || 0) + extraOfflinePaid).toFixed(2));
+  const netBalance = parseFloat((totalFunds - totalGrossBilled).toFixed(2));
+
+  return {
+    surplusAdvance: netBalance > 0 ? netBalance : 0,
+    remainingUnpaidDues: netBalance < 0 ? Math.abs(netBalance) : 0
+  };
+}
+
+/**
+ * Resolves available advance balance for a bill without double-counting pre-month surplus
+ * on top of an already-applied advance_adjusted during forceRegenerate.
+ */
+async function resolveAvailableAdvanceForBill(customerId, duesInfo, existing, forceRegenerate) {
+  const freshCustomer = await db.prepare('SELECT advance_balance FROM customers WHERE id = ?').get(customerId);
+  const walletAdvance = Number(freshCustomer?.advance_balance || 0);
+  const restoredFromExisting = (existing && forceRegenerate) ? Number(existing.advance_adjusted || 0) : 0;
+  const walletPlusExisting = parseFloat((walletAdvance + restoredFromExisting).toFixed(2));
+  return Math.max(Number(duesInfo?.surplusAdvance || 0), walletPlusExisting);
+}
+
+/**
  * Automatically reconciles all past concluded months for a customer.
  * - Reconciles any past advance bills to the actual delivered milk of that past month.
  * - Calculates total historical payments vs total delivered cost across all concluded months.
  * - If payments > delivered cost: credits the exact surplus to customer.advance_balance (carried forward & minused in the next bill)!
  * - If payments < delivered cost: sets remaining unpaid past dues.
  * - Sets previous bills' net_payable and status cleanly.
- * This applies universally to all customer billing formats (PREPAID, POSTPAID, WEEKLY, DAILY).
  */
 async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}) {
   if (!customerId || !targetMonth) return { surplusAdvance: 0, remainingUnpaidPastDues: 0 };
@@ -135,7 +200,7 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
     return { surplusAdvance: 0, remainingUnpaidPastDues: 0 };
   }
 
-  const customer = await db.prepare('SELECT id, customer_category, billing_type FROM customers WHERE id = ?').get(customerId);
+  const customer = await db.prepare('SELECT id, customer_category, billing_type, advance_balance, pending_balance FROM customers WHERE id = ?').get(customerId);
   const isHouse = !customer || customer.customer_category === 'HOUSE';
 
   for (const b of pastBills) {
@@ -160,7 +225,11 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
             : (Number(d.unit_price_snapshot || 0) * Number(d.quantity || 0)));
           let itemDelCharge = Number(d.delivery_charge_snapshot || 0);
 
-          if (isHouse && itemDelCharge === 0 && Number(d.quantity || 0) > 0) {
+          const isMilk = Boolean(
+            (d.category_snapshot && d.category_snapshot.toLowerCase() === 'milk') ||
+            (d.product_name_snapshot && d.product_name_snapshot.toLowerCase().includes('milk'))
+          );
+          if (isHouse && isMilk && itemDelCharge === 0 && Number(d.quantity || 0) > 0) {
             const vol = Number(d.unit_volume_litres_snapshot || 0.5);
             const totalLitres = vol * Number(d.quantity);
             itemDelCharge = totalLitres <= 0.5 ? 2.0 : parseFloat((totalLitres * 3.0).toFixed(2));
@@ -180,13 +249,14 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
             SELECT COALESCE(SUM(amount), 0) as total
             FROM payments
             WHERE customer_id = ? AND is_deleted = 0
+              AND (notes IS NULL OR LOWER(notes) NOT LIKE '%coupon book%')
               AND (bill_id = ? OR payment_date <= ?)
           `).get(customerId, b.id, `${billMonth}-31`);
 
           const availablePaid = Number(pastPayments?.total || 0) + Number(b.advance_adjusted || 0);
           const newAdvAdj = Math.min(actualGross, availablePaid);
           const newNet = Math.max(0, parseFloat((actualGross - newAdvAdj).toFixed(2)));
-          const newStatus = newNet === 0 ? 'PAID' : 'PARTIALLY_PAID';
+          const newStatus = newNet === 0 ? 'PAID' : (newAdvAdj > 0 ? 'PARTIALLY_PAID' : 'PENDING');
 
           await db.prepare(`
             UPDATE bills
@@ -202,19 +272,34 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
             b.id
           );
           b.gross_amount = actualGross;
+          b.advance_adjusted = newAdvAdj;
           b.net_payable = newNet;
           b.paid_amount = 0;
+          b.status = newStatus;
         }
       }
     }
   }
 
+  // For COUPON, WEEKLY, and DAILY customers: keep active bill unpaid balances intact
+  // and never invent surplus advance from historical offline settlement or coupon book payments.
+  if (customer && (customer.billing_type === 'COUPON' || customer.billing_type === 'WEEKLY' || customer.billing_type === 'DAILY')) {
+    const unpaidPast = pastBills.reduce((sum, b) => {
+      return sum + Math.max(0, parseFloat((Number(b.net_payable || 0) - Number(b.paid_amount || 0)).toFixed(2)));
+    }, 0);
+    return {
+      surplusAdvance: customer.billing_type === 'COUPON' ? 0 : Number(customer.advance_balance || 0),
+      remainingUnpaidPastDues: parseFloat(unpaidPast.toFixed(2))
+    };
+  }
+
   // 2. Compute historical payments strictly for these concluded past periods vs total gross billed
-  const allPayments = await db.prepare(`
-    SELECT id, bill_id, amount, payment_date, notes
+  const allPaymentsRaw = await db.prepare(`
+    SELECT id, bill_id, amount, payment_date, payment_type, notes
     FROM payments
-    WHERE customer_id = ? AND is_deleted = 0
+    WHERE customer_id = ? AND (is_deleted = 0 OR is_deleted IS NULL)
   `).all(customerId);
+  const allPayments = allPaymentsRaw.filter(p => !(p.notes || '').toLowerCase().includes('coupon book'));
 
   const pastBillIds = new Set(pastBills.map(b => b.id));
   const pastBillNumbers = new Set(pastBills.map(b => b.bill_number).filter(Boolean));
@@ -225,52 +310,33 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
     return false;
   });
 
-  // Account for bills already marked PAID or settled offline with paid_amount where no separate payment record exists
-  const recordedBillIds = new Set(pastPayments.filter(p => p.bill_id).map(p => p.bill_id));
-  for (const p of pastPayments) {
-    for (const b of pastBills) {
-      if (b.bill_number && p.notes && p.notes.includes(b.bill_number)) {
-        recordedBillIds.add(b.id);
-      }
-    }
-  }
+  const initLedger = await db.prepare(`
+    SELECT COALESCE(SUM(credit), 0) as init_adv
+    FROM customer_ledger
+    WHERE customer_id = ? AND reference_id = 'INIT'
+  `).get(customerId);
+  const initAdvance = Number(initLedger?.init_adv || 0);
 
-  let extraPaidFromBills = 0;
-  for (const b of pastBills) {
-    if (!recordedBillIds.has(b.id)) {
-      if (b.status === 'PAID') {
-        extraPaidFromBills += Number(b.gross_amount || 0);
-      } else if (Number(b.paid_amount || 0) > 0) {
-        extraPaidFromBills += Number(b.paid_amount);
-      }
-    }
-  }
-
-  const totalPaymentsAmount = parseFloat((pastPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0) + extraPaidFromBills).toFixed(2));
-  const totalPastGrossBilled = pastBills.reduce((sum, b) => sum + Number(b.gross_amount || 0), 0);
-
-  const netBalance = parseFloat((totalPaymentsAmount - totalPastGrossBilled).toFixed(2));
-
-  let surplusAdvance = 0;
-  let remainingUnpaidPastDues = 0;
-
-  if (netBalance > 0) {
-    // Customer overpaid across past months -> Available surplus advance for upcoming bills!
-    surplusAdvance = netBalance;
-    remainingUnpaidPastDues = 0;
-  } else if (netBalance < 0) {
-    // Customer underpaid across past months -> Unpaid past dues to carry forward!
-    surplusAdvance = 0;
-    remainingUnpaidPastDues = Math.abs(netBalance);
-  }
+  const { surplusAdvance, remainingUnpaidDues: remainingUnpaidPastDues } = computePeriodBalance(pastBills, pastPayments, initAdvance);
 
   // Update customer's advance_balance and pending_balance unless explicitly disabled
   if (options.updateCustomerRow !== false) {
+    const hasLaterActivity = allBills.some(b => !pastBillIds.has(b.id)) || allPayments.some(p => !pastPayments.includes(p));
+    let dbAdv = surplusAdvance;
+    let dbPend = remainingUnpaidPastDues;
+
+    // Never clobber current-month bills or payments with a stale pre-cutoff snapshot
+    if (hasLaterActivity) {
+      const fullTimeline = computePeriodBalance(allBills, allPayments, initAdvance);
+      dbAdv = fullTimeline.surplusAdvance;
+      dbPend = fullTimeline.remainingUnpaidDues;
+    }
+
     await db.prepare(`
       UPDATE customers
       SET advance_balance = ?, pending_balance = ?, updated_at = datetime('now', 'localtime')
       WHERE id = ?
-    `).run(surplusAdvance, remainingUnpaidPastDues, customerId);
+    `).run(dbAdv, dbPend, customerId);
   }
 
   return {
@@ -915,19 +981,8 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
     upToBillDate: billDate
   });
   const previousDue = duesInfo.totalUnpaid;
-  let currentAdvance = Number(duesInfo.surplusAdvance || 0);
-
   const freshCustomer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customer.id);
-  if (freshCustomer && Number(freshCustomer.advance_balance || 0) > currentAdvance) {
-    currentAdvance = Number(freshCustomer.advance_balance);
-  }
-
-  // If regenerating existing bill, restore previous advance_adjusted before reapplying
-  if (existing && forceRegenerate) {
-    const prevAdvanceAdjusted = Number(existing.advance_adjusted || 0);
-    // Only restore advance_adjusted (wallet balance). Never add cash payments to advance balance, as that doubles payments!
-    currentAdvance = parseFloat((currentAdvance + prevAdvanceAdjusted).toFixed(2));
-  }
+  const currentAdvance = await resolveAvailableAdvanceForBill(customer.id, duesInfo, existing, forceRegenerate);
 
   const paidAmount = (existing && forceRegenerate) ? Number(existing.paid_amount || 0) : 0;
   const remainingGrossToCover = Math.max(0, parseFloat((grossAmount - paidAmount).toFixed(2)));
@@ -1264,19 +1319,8 @@ async function generateDeliveredMilkBill(customer, billingMonth, forceRegenerate
     upToBillDate: `${billingMonth}-01`
   });
   const previousDue = duesInfo.totalUnpaid;
-  let currentAdvance = Number(duesInfo.surplusAdvance || 0);
-
   const freshCustomer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customer.id);
-  if (freshCustomer && Number(freshCustomer.advance_balance || 0) > currentAdvance) {
-    currentAdvance = Number(freshCustomer.advance_balance);
-  }
-
-  // If regenerating existing bill, restore previous advance_adjusted before reapplying
-  if (existing && forceRegenerate) {
-    const prevAdvanceAdjusted = Number(existing.advance_adjusted || 0);
-    // Only restore advance_adjusted (wallet balance). Never add cash payments to advance balance, as that doubles payments!
-    currentAdvance = parseFloat((currentAdvance + prevAdvanceAdjusted).toFixed(2));
-  }
+  const currentAdvance = await resolveAvailableAdvanceForBill(customer.id, duesInfo, existing, forceRegenerate);
 
   let advanceToAdjust = 0;
   if (currentAdvance >= grossAmount) {
@@ -1744,19 +1788,8 @@ async function generateWeeklyBillForCustomer(customer, startDate, endDate, optio
     upToBillDate: startDate
   });
   const previousDue = duesInfo.totalUnpaid;
-  let currentAdvance = Number(duesInfo.surplusAdvance || 0);
-
   const freshCustomer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customer.id);
-  if (freshCustomer && Number(freshCustomer.advance_balance || 0) > currentAdvance) {
-    currentAdvance = Number(freshCustomer.advance_balance);
-  }
-
-  // If regenerating existing bill, restore previous advance_adjusted before reapplying
-  if (existing && forceRegenerate) {
-    const prevAdvanceAdjusted = Number(existing.advance_adjusted || 0);
-    // Only restore advance_adjusted (wallet balance). Never add cash payments to advance balance, as that doubles payments!
-    currentAdvance = parseFloat((currentAdvance + prevAdvanceAdjusted).toFixed(2));
-  }
+  const currentAdvance = await resolveAvailableAdvanceForBill(customer.id, duesInfo, existing, forceRegenerate);
 
   let advanceToAdjust = 0;
   if (currentAdvance >= grossAmount) {
@@ -2978,35 +3011,20 @@ async function reconcileAllCustomerBalances() {
       }
       correctAdv = advanceDeposit;
     } else {
-      // PREPAID
-      const validPmts = cPmts.filter(p => !p.notes?.toLowerCase().includes('coupon book'));
-      const totalPaid = validPmts.reduce((sum, p) => sum + Number(p.amount), 0);
+      // PREPAID: compute net ground truth across all valid payments, opening advance, and non-cancelled bills
+      const validPmts = cPmts.filter(p => !(p.notes || '').toLowerCase().includes('coupon book'));
 
       let initAdv = 0;
       const initL = cLedger.find(l => l.reference_id === 'INIT');
       if (initL) {
         initAdv = Number(initL.credit || initL.advance_balance_after || 0);
-      } else if (c.id >= 419 && c.id <= 650 && totalPaid === 0 && Number(c.advance_balance) === 500) {
+      } else if (c.id >= 419 && c.id <= 650 && validPmts.length === 0 && Number(c.advance_balance) === 500) {
         initAdv = 500;
       }
 
-      if (totalPaid > 0) {
-        const pastBills = cBills.filter(b => b.status === 'ADVANCE_PAID' && Number(b.advance_adjusted) > 0 && b.billing_month < '2026-11');
-        const pastAdvConsumed = pastBills.reduce((sum, b) => sum + Number(b.advance_adjusted), 0);
-        
-        if (pastAdvConsumed > 0) {
-          correctAdv = Math.max(0, parseFloat((totalPaid + initAdv - pastAdvConsumed).toFixed(2)));
-        } else {
-          const novPmts = validPmts.filter(p => p.payment_date >= '2026-11-01');
-          if (novPmts.length > 0) {
-            correctAdv = novPmts.reduce((sum, p) => sum + Number(p.amount), 0);
-          } else {
-            correctAdv = totalPaid + initAdv;
-          }
-        }
-      } else {
-        correctAdv = initAdv;
-      }
+      const timeline = computePeriodBalance(cBills, validPmts, initAdv);
+      correctAdv = timeline.surplusAdvance;
+      correctPend = timeline.remainingUnpaidDues;
     }
 
     correctAdv = parseFloat(correctAdv.toFixed(2));

@@ -301,8 +301,80 @@ async function runTests() {
       }
     }
 
+    // TEST 12: Unlinked Advance Payment (bill_id = NULL) + Past Advance-Settled Bill (status = PAID) -> No Double Counting & Regenerate Idempotency
+    let unlinkedCustId = null;
+    try {
+      const uRes = await db.prepare(`
+        INSERT INTO customers (
+          name, phone, address, flat_no, customer_category, billing_type,
+          status, pending_balance, advance_balance, agent_id, created_at, updated_at
+        ) VALUES (
+          'Unlinked Advance Test', '9999900003', 'Test Apt', 'B303', 'HOUSE', 'PREPAID',
+          'ACTIVE', 0, 0, 1, datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `).run();
+      unlinkedCustId = uRes.lastInsertRowid;
+
+      await db.prepare(`
+        INSERT INTO subscriptions (
+          customer_id, product_id, quantity, start_date, is_active, created_at, updated_at
+        ) VALUES (
+          ?, ?, 1, '2026-11-01', 1, datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `).run(unlinkedCustId, prodId);
+
+      // Unlinked advance payment of ₹1,078 (bill_id = NULL)
+      await db.prepare(`
+        INSERT INTO payments (
+          receipt_number, customer_id, bill_id, payment_date, amount, payment_type, payment_method, notes, agent_id, created_at
+        ) VALUES (
+          'RCT-TEST-UNLINKED', ?, NULL, '2026-11-02', 1078, 'ADVANCE_PAYMENT', 'UPI', '', 1, datetime('now', 'localtime')
+        )
+      `).run(unlinkedCustId);
+
+      // Past November bill paid via advance_adjusted (status = PAID, paid_amount = 0)
+      await db.prepare(`
+        INSERT INTO bills (
+          customer_id, billing_month, bill_number, gross_amount, net_payable,
+          advance_adjusted, paid_amount, status, billing_type, bill_date, due_date, agent_id,
+          created_at, updated_at
+        ) VALUES (
+          ?, '2026-11', 'BILL-TEST-NOV-UNLINKED', 726, 0,
+          726, 0, 'PAID', 'PREPAID', '2026-11-01', '2026-11-05', 1,
+          datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `).run(unlinkedCustId);
+
+      // Reconcile for 2026-12 -> remaining advance MUST be 1078 - 726 = 352 (NOT 1078!)
+      const uDues = await calculateCustomerPendingDues(unlinkedCustId, { upToBillDate: '2026-12-01' });
+      assert.strictEqual(uDues.surplusAdvance, 352, 'Surplus advance must be 1078 - 726 = ₹352 (no double counting)');
+      assert.strictEqual(uDues.totalUnpaid, 0, 'Prior unpaid dues must be ₹0');
+
+      let uCust = await db.prepare('SELECT * FROM customers WHERE id = ?').get(unlinkedCustId);
+      assert.strictEqual(uCust.advance_balance, 352, 'Customer advance_balance must be ₹352');
+
+      // Generate Dec bill and regenerate it -> advance_adjusted MUST stay ₹352 (NOT ₹704!)
+      const decBill1 = await generateAdvanceBillForPrepaidCustomer(uCust, '2026-12', true);
+      assert.strictEqual(decBill1.advance_adjusted, 352, 'Dec bill must deduct ₹352 advance');
+      assert.strictEqual(decBill1.status, 'PARTIALLY_PAID', 'Dec bill with remaining payable must be PARTIALLY_PAID, not ADVANCE_PAID');
+
+      const decBill2 = await generateAdvanceBillForPrepaidCustomer(uCust, '2026-12', true);
+      assert.strictEqual(decBill2.advance_adjusted, 352, 'Regenerating Dec bill must keep advance_adjusted at ₹352 (no doubling)');
+
+      console.log(`[TEST 12] Unlinked advance + past advance-settled bill reconciled cleanly (Surplus: ₹352, Dec Status: ${decBill2.status}) ✓`);
+    } finally {
+      if (unlinkedCustId) {
+        await db.prepare('DELETE FROM payments WHERE customer_id = ?').run(unlinkedCustId);
+        await db.prepare('DELETE FROM bills WHERE customer_id = ?').run(unlinkedCustId);
+        await db.prepare('DELETE FROM deliveries WHERE customer_id = ?').run(unlinkedCustId);
+        await db.prepare('DELETE FROM subscriptions WHERE customer_id = ?').run(unlinkedCustId);
+        await db.prepare('DELETE FROM customer_ledger WHERE customer_id = ?').run(unlinkedCustId);
+        await db.prepare('DELETE FROM customers WHERE id = ?').run(unlinkedCustId);
+      }
+    }
+
     console.log('\n================================================================');
-    console.log(' ALL 11 BILLING DUES & PAYMENT FLOW TESTS PASSED SUCCESSFULLY! ✓');
+    console.log(' ALL 12 BILLING DUES & PAYMENT FLOW TESTS PASSED SUCCESSFULLY! ✓');
     console.log('================================================================\n');
   } finally {
     // Cleanup test data
