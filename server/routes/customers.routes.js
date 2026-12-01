@@ -131,8 +131,6 @@ router.get('/', verifyToken, async (req, res) => {
 
     query += ` ORDER BY CASE WHEN c.serial_no IS NULL OR c.serial_no = 0 THEN 1 ELSE 0 END, c.serial_no ASC, c.name ASC`;
 
-    const customers = await db.prepare(query).all(...params);
-
     // Calculate current billing month range (e.g. 2026-11-01 to 2026-11-30)
     const now = new Date();
     const currentMonthStr = (req.query.month && req.query.month.length === 7) ? req.query.month : now.toISOString().slice(0, 7);
@@ -141,17 +139,27 @@ router.get('/', verifyToken, async (req, res) => {
     const daysInCurrentMonth = new Date(cYear, cMonth, 0).getDate();
     const monthEnd = `${currentMonthStr}-${String(daysInCurrentMonth).padStart(2, '0')}`;
 
-    // Live aggregation of delivered milk price and delivered days count for the month
-    const delStats = await db.prepare(`
-      SELECT 
-        customer_id,
-        COUNT(DISTINCT delivery_date) as delivered_days_count,
-        COUNT(id) as delivered_items_count,
-        COALESCE(SUM(total_amount), 0) as delivered_milk_price
-      FROM deliveries
-      WHERE delivery_date >= ? AND delivery_date <= ? AND status = 'DELIVERED'
-      GROUP BY customer_id
-    `).all(monthStart, monthEnd) || [];
+    // Execute customers, monthly delivery stats, and active subscriptions in 3 parallel batch queries (zero N+1 queries)
+    const [customers, delStats, allActiveSubs] = await Promise.all([
+      db.prepare(query).all(...params),
+      db.prepare(`
+        SELECT 
+          customer_id,
+          COUNT(DISTINCT delivery_date) as delivered_days_count,
+          COUNT(id) as delivered_items_count,
+          COALESCE(SUM(total_amount), 0) as delivered_milk_price
+        FROM deliveries
+        WHERE delivery_date >= ? AND delivery_date <= ? AND status = 'DELIVERED'
+        GROUP BY customer_id
+      `).all(monthStart, monthEnd),
+      db.prepare(`
+        SELECT s.*, p.name as product_name, p.variant_label, p.category, p.unit_volume_litres,
+               p.selling_price, p.delivery_charge_type, p.fixed_delivery_charge, p.image_url
+        FROM subscriptions s
+        JOIN products p ON s.product_id = p.id
+        WHERE s.is_active = 1
+      `).all()
+    ]);
 
     const delMap = new Map();
     for (const ds of (delStats || [])) {
@@ -160,6 +168,13 @@ router.get('/', verifyToken, async (req, res) => {
         delivered_items_count: Number(ds.delivered_items_count || 0),
         delivered_milk_price: parseFloat(Number(ds.delivered_milk_price || 0).toFixed(2))
       });
+    }
+
+    const subsMap = new Map();
+    for (const s of (allActiveSubs || [])) {
+      const cid = Number(s.customer_id);
+      if (!subsMap.has(cid)) subsMap.set(cid, []);
+      subsMap.get(cid).push(s);
     }
 
     // Fetch active coupon books for coupon customers
@@ -211,15 +226,9 @@ router.get('/', verifyToken, async (req, res) => {
       }
     }
 
-    // Attach active subscriptions summary and live delivered milk stats
-    const enrichedCustomers = await Promise.all((customers || []).map(async (c) => {
-      const subs = await db.prepare(`
-        SELECT s.*, p.name as product_name, p.variant_label, p.category, p.unit_volume_litres,
-               p.selling_price, p.delivery_charge_type, p.fixed_delivery_charge, p.image_url
-        FROM subscriptions s
-        JOIN products p ON s.product_id = p.id
-        WHERE s.customer_id = ? AND s.is_active = 1
-      `).all(c.id);
+    // Attach active subscriptions summary and live delivered milk stats in memory
+    const enrichedCustomers = (customers || []).map((c) => {
+      const subs = subsMap.get(Number(c.id)) || [];
 
       const dStat = delMap.get(Number(c.id)) || {
         delivered_days_count: 0,
@@ -240,10 +249,10 @@ router.get('/', verifyToken, async (req, res) => {
         delivered_items_count: dStat.delivered_items_count,
         delivered_milk_price: dStat.delivered_milk_price,
         billing_month: currentMonthStr,
-        subscriptions: subs || [],
+        subscriptions: subs,
         coupon_breakdown: cBreakdown
       };
-    }));
+    });
 
     res.json(enrichedCustomers);
   } catch (err) {

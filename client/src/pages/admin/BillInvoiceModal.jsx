@@ -56,7 +56,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
 
     try {
       const canvas = await html2canvas(invoiceElement, {
-        scale: 2,
+        scale: 1.5,
         width: 800,
         windowWidth: 1200,
         scrollX: 0,
@@ -111,7 +111,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
     return blob;
   };
 
-  // Pre-render invoice to clipboard blob quietly in background whenever invoice is loaded
+  // Pre-render invoice to clipboard blob during browser idle time so opening/scrolling remains instantaneous
   useEffect(() => {
     invoiceBlobRef.current = null;
     cachedInvoiceKeyRef.current = '';
@@ -121,21 +121,33 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
       return;
     }
     let isCancelled = false;
-    const timer = setTimeout(async () => {
-      try {
-        const blob = await getInvoiceBlob(true);
-        if (!isCancelled && blob) {
-          invoiceBlobRef.current = blob;
-          cachedInvoiceKeyRef.current = getInvoiceKey();
+    let idleHandle = null;
+    const timer = setTimeout(() => {
+      const runCapture = async () => {
+        if (isCancelled) return;
+        try {
+          const blob = await getInvoiceBlob(true);
+          if (!isCancelled && blob) {
+            invoiceBlobRef.current = blob;
+            cachedInvoiceKeyRef.current = getInvoiceKey();
+          }
+        } catch (e) {
+          console.warn('Pre-capture background note:', e);
         }
-      } catch (e) {
-        console.warn('Pre-capture background note:', e);
+      };
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        idleHandle = window.requestIdleCallback(runCapture, { timeout: 1200 });
+      } else {
+        runCapture();
       }
-    }, 300);
+    }, 350);
 
     return () => {
       isCancelled = true;
       clearTimeout(timer);
+      if (idleHandle !== null && typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleHandle);
+      }
     };
   }, [isOpen, loading, data?.bill?.id, data?.bill?.updated_at, data?.bill?.net_payable]);
 

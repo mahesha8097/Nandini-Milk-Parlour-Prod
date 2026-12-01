@@ -462,8 +462,6 @@ router.get('/', verifyToken, async (req, res) => {
 
     query += ` ORDER BY CASE WHEN c.serial_no IS NULL OR c.serial_no = 0 THEN 1 ELSE 0 END, c.serial_no ASC, c.route ASC, c.name ASC, d.id ASC`;
 
-    const deliveries = await db.prepare(query).all(...params);
-
     // Also include active BULK_HOTEL customers who have 0 deliveries for targetDate yet
     // so the Delivery Boy / Admin can always see their Bulk Order Card ready for manual entry
     let bulkCustQuery = `
@@ -512,7 +510,20 @@ router.get('/', verifyToken, async (req, res) => {
       bulkParams.push(`%${route}%`);
     }
 
-    const allBulkCusts = await db.prepare(bulkCustQuery).all(...bulkParams);
+    // Execute deliveries, bulk customers, and day payments queries in parallel
+    const [deliveries, allBulkCusts, dayPayments] = await Promise.all([
+      db.prepare(query).all(...params),
+      db.prepare(bulkCustQuery).all(...bulkParams),
+      db.prepare(`
+        SELECT p.id, p.receipt_number, p.customer_id, p.payment_type, p.amount,
+               p.payment_date, p.payment_method, p.reference_number, p.notes,
+               p.created_at, p.recorded_by_user_id, u.name as recorded_by_name
+        FROM payments p
+        LEFT JOIN users u ON p.recorded_by_user_id = u.id
+        WHERE p.payment_date = ? AND (p.agent_id = ? OR p.agent_id IS NULL) AND (p.is_deleted = 0 OR p.is_deleted IS NULL)
+        ORDER BY p.id DESC
+      `).all(targetDate, agentId)
+    ]);
     const existingDeliveryCustIds = new Set(deliveries.map(d => d.customer_id));
 
     // For bulk customers with no delivery rows today, append empty placeholder
@@ -567,20 +578,10 @@ router.get('/', verifyToken, async (req, res) => {
       return (a.customer_name || '').localeCompare(b.customer_name || '');
     });
 
-    // Fetch payments recorded for targetDate to display spot / daily payment status
+    // Attach payments recorded for targetDate (already fetched in parallel above)
     try {
-      const dayPayments = await db.prepare(`
-        SELECT p.id, p.receipt_number, p.customer_id, p.payment_type, p.amount,
-               p.payment_date, p.payment_method, p.reference_number, p.notes,
-               p.created_at, p.recorded_by_user_id, u.name as recorded_by_name
-        FROM payments p
-        LEFT JOIN users u ON p.recorded_by_user_id = u.id
-        WHERE p.payment_date = ? AND (p.agent_id = ? OR p.agent_id IS NULL)
-        ORDER BY p.id DESC
-      `).all(targetDate, agentId);
-
       const paymentsByCustomer = {};
-      for (const p of dayPayments) {
+      for (const p of (dayPayments || [])) {
         if (!paymentsByCustomer[p.customer_id]) {
           paymentsByCustomer[p.customer_id] = [];
         }
@@ -593,7 +594,7 @@ router.get('/', verifyToken, async (req, res) => {
         d.paid_today_amount = custPayments.reduce((sum, cp) => sum + (Number(cp.amount) || 0), 0);
       }
     } catch (payErr) {
-      console.warn('Fetch day payments for deliveries warning:', payErr.message);
+      console.warn('Attach day payments for deliveries warning:', payErr.message);
     }
 
     // Fetch coupon breakdown by category (Milk, Curd) and product for coupon customers
@@ -1001,15 +1002,16 @@ router.put('/:id/status', verifyToken, async (req, res) => {
     try {
       const { syncCustomerBillingAfterSubscriptionChange } = require('../services/billingService');
       const delMonth = delivery.delivery_date.slice(0, 7);
-      const hasActiveSub = await db.prepare(`
-        SELECT COUNT(*) as count FROM subscriptions
-        WHERE customer_id = ? AND is_active = 1
-          AND start_date <= ? AND (end_date IS NULL OR end_date = '' OR end_date >= ?)
-      `).get(delivery.customer_id, `${delMonth}-31`, `${delMonth}-01`);
-
-      const existingDelBill = await db.prepare(`
-        SELECT id FROM bills WHERE customer_id = ? AND billing_month = ? AND (notes LIKE '%Delivered Milk%' OR total_deliveries_count < 28)
-      `).get(delivery.customer_id, delMonth);
+      const [hasActiveSub, existingDelBill] = await Promise.all([
+        db.prepare(`
+          SELECT COUNT(*) as count FROM subscriptions
+          WHERE customer_id = ? AND is_active = 1
+            AND start_date <= ? AND (end_date IS NULL OR end_date = '' OR end_date >= ?)
+        `).get(delivery.customer_id, `${delMonth}-31`, `${delMonth}-01`),
+        db.prepare(`
+          SELECT id FROM bills WHERE customer_id = ? AND billing_month = ? AND (notes LIKE '%Delivered Milk%' OR total_deliveries_count < 28)
+        `).get(delivery.customer_id, delMonth)
+      ]);
 
       if (!hasActiveSub || Number(hasActiveSub.count) === 0 || existingDelBill) {
         await syncCustomerBillingAfterSubscriptionChange(delivery.customer_id, delMonth);
@@ -1018,37 +1020,35 @@ router.put('/:id/status', verifyToken, async (req, res) => {
       console.warn('Delivery status bill sync notice:', syncErr.message);
     }
 
-    const updated = await db.prepare(`
-      SELECT d.*, c.name as customer_name, c.phone as customer_phone, c.address as customer_address,
-             c.route as customer_route, c.customer_category, c.billing_type,
-             c.serial_no as customer_serial_no, c.serial_no,
-             p.image_url as product_image_url,
-             u.name as delivery_boy_name
-      FROM deliveries d
-      JOIN customers c ON d.customer_id = c.id
-      LEFT JOIN products p ON d.product_id = p.id
-      LEFT JOIN users u ON d.delivery_boy_id = u.id
-      WHERE d.id = ?
-    `).get(deliveryId);
+    const [updated, custPayments] = await Promise.all([
+      db.prepare(`
+        SELECT d.*, c.name as customer_name, c.phone as customer_phone, c.address as customer_address,
+               c.route as customer_route, c.customer_category, c.billing_type,
+               c.serial_no as customer_serial_no, c.serial_no,
+               p.image_url as product_image_url,
+               u.name as delivery_boy_name
+        FROM deliveries d
+        JOIN customers c ON d.customer_id = c.id
+        LEFT JOIN products p ON d.product_id = p.id
+        LEFT JOIN users u ON d.delivery_boy_id = u.id
+        WHERE d.id = ?
+      `).get(deliveryId),
+      db.prepare(`
+        SELECT p.id, p.receipt_number, p.customer_id, p.payment_type, p.amount,
+               p.payment_date, p.payment_method, p.reference_number, p.notes,
+               p.created_at, p.recorded_by_user_id, u.name as recorded_by_name
+        FROM payments p
+        LEFT JOIN users u ON p.recorded_by_user_id = u.id
+        WHERE p.customer_id = ? AND p.payment_date = ? AND (p.is_deleted = 0 OR p.is_deleted IS NULL)
+        ORDER BY p.id DESC
+      `).all(delivery.customer_id, delivery.delivery_date).catch(() => [])
+    ]);
 
     if (updated) {
-      try {
-        const custPayments = await db.prepare(`
-          SELECT p.id, p.receipt_number, p.customer_id, p.payment_type, p.amount,
-                 p.payment_date, p.payment_method, p.reference_number, p.notes,
-                 p.created_at, p.recorded_by_user_id, u.name as recorded_by_name
-          FROM payments p
-          LEFT JOIN users u ON p.recorded_by_user_id = u.id
-          WHERE p.customer_id = ? AND p.payment_date = ?
-          ORDER BY p.id DESC
-        `).all(updated.customer_id, updated.delivery_date);
-        updated.today_payments = custPayments;
-        updated.paid_today_amount = custPayments.reduce((sum, cp) => sum + (Number(cp.amount) || 0), 0);
-        if (recordedPayment) {
-          updated.recorded_payment = recordedPayment;
-        }
-      } catch (e) {
-        console.warn('Updated delivery payment lookup warning:', e.message);
+      updated.today_payments = custPayments || [];
+      updated.paid_today_amount = (custPayments || []).reduce((sum, cp) => sum + (Number(cp.amount) || 0), 0);
+      if (recordedPayment) {
+        updated.recorded_payment = recordedPayment;
       }
     }
 

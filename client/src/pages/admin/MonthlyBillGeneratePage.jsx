@@ -1571,7 +1571,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
 
     try {
       const canvas = await html2canvas(invoiceElement, {
-        scale: 2,
+        scale: 1.5,
         width: 800,
         windowWidth: 1200,
         scrollX: 0,
@@ -1628,7 +1628,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     return blob;
   };
 
-  // Pre-render invoice preview to clipboard blob quietly in background whenever invoice state updates
+  // Pre-render invoice preview to clipboard blob only during browser idle time so clicks & scrolling never freeze
   useEffect(() => {
     invoiceBlobRef.current = null;
     cachedInvoiceKeyRef.current = '';
@@ -1638,21 +1638,33 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
       return;
     }
     let isCancelled = false;
-    const timer = setTimeout(async () => {
-      try {
-        const blob = await getInvoiceBlob(true);
-        if (!isCancelled && blob) {
-          invoiceBlobRef.current = blob;
-          cachedInvoiceKeyRef.current = getInvoiceKey();
+    let idleHandle = null;
+    const timer = setTimeout(() => {
+      const runCapture = async () => {
+        if (isCancelled) return;
+        try {
+          const blob = await getInvoiceBlob(true);
+          if (!isCancelled && blob) {
+            invoiceBlobRef.current = blob;
+            cachedInvoiceKeyRef.current = getInvoiceKey();
+          }
+        } catch (e) {
+          console.warn('Pre-capture background note:', e);
         }
-      } catch (e) {
-        console.warn('Pre-capture background note:', e);
+      };
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        idleHandle = window.requestIdleCallback(runCapture, { timeout: 2000 });
+      } else {
+        runCapture();
       }
-    }, 400);
+    }, 1100);
 
     return () => {
       isCancelled = true;
       clearTimeout(timer);
+      if (idleHandle !== null && typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleHandle);
+      }
     };
   }, [selectedCustomerId, items, selectedMonth, grossTotalBill, advanceAdjusted, customerPending, invoiceNumber]);
 

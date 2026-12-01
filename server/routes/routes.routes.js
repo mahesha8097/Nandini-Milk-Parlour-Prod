@@ -36,24 +36,32 @@ router.get('/', verifyToken, async (req, res) => {
 
     query += ` ORDER BY r.name ASC, r.id ASC`;
 
-    const routes = await db.prepare(query).all(...params);
-
-    // Attach zones summary to each route
-    const enriched = await Promise.all((routes || []).map(async (r) => {
-      const zones = await db.prepare(`
-        SELECT z.id, z.name, z.address, z.route_order,
+    const [routes, allZones] = await Promise.all([
+      db.prepare(query).all(...params),
+      db.prepare(`
+        SELECT z.id, z.route_id, z.name, z.address, z.route_order,
                (SELECT COUNT(*) FROM customers c WHERE c.zone_id = z.id AND c.status = 'ACTIVE' AND COALESCE(c.agent_id, 1) = ?) as customer_count
         FROM zones z
-        WHERE z.route_id = ? AND COALESCE(z.agent_id, 1) = ?
+        WHERE COALESCE(z.agent_id, 1) = ?
         ORDER BY z.route_order ASC, z.name ASC
-      `).all(agentId, r.id, agentId);
+      `).all(agentId, agentId)
+    ]);
 
+    const zonesByRoute = new Map();
+    for (const z of (allZones || [])) {
+      const rId = z.route_id;
+      if (!zonesByRoute.has(rId)) zonesByRoute.set(rId, []);
+      zonesByRoute.get(rId).push(z);
+    }
+
+    const enriched = (routes || []).map((r) => {
+      const zones = zonesByRoute.get(r.id) || [];
       return {
         ...r,
         zone_count: zones.length,
-        zones: zones || []
+        zones
       };
-    }));
+    });
 
     res.json(enriched);
   } catch (err) {

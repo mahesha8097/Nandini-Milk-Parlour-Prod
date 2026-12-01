@@ -900,9 +900,18 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     );
 
     try {
-      await api.put(`/deliveries/${deliveryId}/status`, { status: 'DELIVERED' });
+      const updated = await api.put(`/deliveries/${deliveryId}/status`, { status: 'DELIVERED' });
       showToast('Delivery marked as DELIVERED!');
-      refreshDeliveriesOnly();
+      if (updated && updated.id) {
+        setDeliveries((prev) =>
+          prev.map((d) => (d.id === deliveryId ? { ...d, ...updated } : d))
+        );
+        if (updated.billing_type === 'COUPON') {
+          refreshDeliveriesOnly();
+        }
+      } else {
+        refreshDeliveriesOnly();
+      }
     } catch (err) {
       // Revert on error
       setDeliveries((prev) =>
@@ -924,9 +933,18 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     );
 
     try {
-      await api.put(`/deliveries/${deliveryId}/status`, { status: 'PENDING' });
+      const updated = await api.put(`/deliveries/${deliveryId}/status`, { status: 'PENDING' });
       showToast('Delivery reverted to Pending.');
-      refreshDeliveriesOnly();
+      if (updated && updated.id) {
+        setDeliveries((prev) =>
+          prev.map((d) => (d.id === deliveryId ? { ...d, ...updated } : d))
+        );
+        if (updated.billing_type === 'COUPON') {
+          refreshDeliveriesOnly();
+        }
+      } else {
+        refreshDeliveriesOnly();
+      }
     } catch (err) {
       setDeliveries((prev) =>
         prev.map((d) =>

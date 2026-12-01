@@ -21,8 +21,8 @@ if (isProduction && process.env.DATABASE_URL) {
   const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
     ssl: process.env.DATABASE_SSL === 'false' ? false : { rejectUnauthorized: false },
-    max: parseInt(process.env.DB_POOL_MAX || '15', 10),
-    idleTimeoutMillis: 30000,
+    max: parseInt(process.env.DB_POOL_MAX || '20', 10),
+    idleTimeoutMillis: 60000,
     connectionTimeoutMillis: 5000,
     keepAlive: true,
     keepAliveInitialDelayMillis: 10000,
@@ -37,6 +37,25 @@ if (isProduction && process.env.DATABASE_URL) {
   function ensurePgInit() {
     if (!pgInitPromise) {
       pgInitPromise = (async () => {
+        // Fast-path: on warm/already-initialized databases, skip 40+ DDL/UPDATE statements on cold start
+        try {
+          if (process.env.FORCE_SCHEMA_INIT !== 'true') {
+            const schemaCheck = await pool.query(`
+              SELECT (
+                to_regclass('public.daily_indents') IS NOT NULL
+                AND to_regclass('public.idx_deliveries_date_status') IS NOT NULL
+                AND to_regclass('public.idx_bills_cust_month') IS NOT NULL
+                AND to_regclass('public.idx_subscriptions_active_cust') IS NOT NULL
+              ) AS ready
+            `);
+            if (schemaCheck.rows?.[0]?.ready) {
+              return;
+            }
+          }
+        } catch (checkErr) {
+          // Proceed to full schema check if probe fails
+        }
+
         try {
           await pool.query(`
             CREATE OR REPLACE FUNCTION datetime(format_type text DEFAULT 'now', tz_offset text DEFAULT 'localtime')
@@ -408,7 +427,9 @@ if (isProduction && process.env.DATABASE_URL) {
             CREATE INDEX IF NOT EXISTS idx_deliveries_date_agent ON deliveries(delivery_date, agent_id);
             CREATE INDEX IF NOT EXISTS idx_deliveries_dboy ON deliveries(delivery_boy_id);
             CREATE INDEX IF NOT EXISTS idx_deliveries_status ON deliveries(status);
+            CREATE INDEX IF NOT EXISTS idx_deliveries_date_status ON deliveries(delivery_date, status);
             CREATE INDEX IF NOT EXISTS idx_subscriptions_cust_active ON subscriptions(customer_id, is_active, start_date);
+            CREATE INDEX IF NOT EXISTS idx_subscriptions_active_cust ON subscriptions(is_active, customer_id);
             CREATE INDEX IF NOT EXISTS idx_req_date_cust ON daily_delivery_requirements(delivery_date, customer_id);
             CREATE INDEX IF NOT EXISTS idx_req_date_status ON daily_delivery_requirements(delivery_date, status);
             CREATE INDEX IF NOT EXISTS idx_customers_zone ON customers(zone_id);
@@ -418,7 +439,10 @@ if (isProduction && process.env.DATABASE_URL) {
             CREATE INDEX IF NOT EXISTS idx_zones_agent ON zones(agent_id);
             CREATE INDEX IF NOT EXISTS idx_bills_month ON bills(billing_month);
             CREATE INDEX IF NOT EXISTS idx_bills_cust ON bills(customer_id);
+            CREATE INDEX IF NOT EXISTS idx_bills_cust_month ON bills(customer_id, billing_month);
             CREATE INDEX IF NOT EXISTS idx_payments_cust ON payments(customer_id);
+            CREATE INDEX IF NOT EXISTS idx_payments_date_agent ON payments(payment_date, agent_id);
+            CREATE INDEX IF NOT EXISTS idx_coupon_books_cust_status ON coupon_books(customer_id, status);
             CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(expense_date);
           `);
         } catch (idxErr) {

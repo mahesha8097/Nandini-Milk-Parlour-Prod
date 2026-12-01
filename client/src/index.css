@@ -233,7 +233,8 @@ h1, h2, h3, h4, h5, h6 {
   font-weight: 600;
   font-size: 0.875rem;
   cursor: pointer;
-  transition: all 0.15s ease-in-out;
+  transition: background-color 0.1s ease, border-color 0.1s ease, opacity 0.1s ease;
+  touch-action: manipulation;
   border: 1px solid transparent;
   outline: none;
   white-space: nowrap;
@@ -873,14 +874,13 @@ h1, h2, h3, h4, h5, h6 {
   left: 0;
   right: 0;
   bottom: 0;
-  background: rgba(15, 23, 42, 0.7);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 23, 42, 0.72);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
   z-index: 1000;
-  animation: fadeIn 0.15s ease-out;
+  animation: fadeIn 0.12s ease-out;
 }
 
 .modal-content {
@@ -951,9 +951,7 @@ h1, h2, h3, h4, h5, h6 {
 .coupon-modal-backdrop {
   position: fixed;
   inset: 0;
-  background-color: rgba(15, 23, 42, 0.8) !important;
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background-color: rgba(15, 23, 42, 0.82) !important;
   z-index: 9999;
   display: flex;
   align-items: center;
@@ -1004,13 +1002,12 @@ h1, h2, h3, h4, h5, h6 {
   left: 0;
   right: 0;
   height: 64px;
-  background: rgba(255, 255, 255, 0.95);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  background: rgba(255, 255, 255, 0.98);
   border-top: 1px solid var(--border-color);
   padding: 6px 12px calc(6px + env(safe-area-inset-bottom, 4px)) 12px;
   z-index: 900;
   box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.06);
+  transform: translateZ(0);
 }
 
 @media (max-width: 768px) {
@@ -2003,13 +2000,12 @@ input.extra-product-qty-input[type=number] {
 .indent-sheet-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.65);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 23, 42, 0.72);
   z-index: 1000;
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  animation: fadeIn 0.2s ease;
+  animation: fadeIn 0.15s ease;
 }
 
 .indent-sheet-dialog {
@@ -2095,10 +2091,20 @@ input.extra-product-qty-input[type=number] {
   .indent-stat-grid-5 {
     grid-template-columns: repeat(3, 1fr);
   }
+}/* Performance: fast tap & 60fps scroll paint containment for large tables/cards */
+button, a, select, input, [role="button"] {
+  touch-action: manipulation;
 }
 
+.data-table tbody tr,
+.mobile-data-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
+}
 
-
-
+.table-container,
+.modal-content {
+  -webkit-overflow-scrolling: touch;
+}
 
 

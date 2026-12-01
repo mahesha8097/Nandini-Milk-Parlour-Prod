@@ -1,12 +1,22 @@
 const rawApiUrl = import.meta.env.VITE_API_URL;
 const API_BASE = rawApiUrl ? `${rawApiUrl.replace(/\/$/, '')}/api` : '/api';
 
-// Short-lived in-memory GET cache (5s TTL) for fast tab switching & preventing duplicate parallel requests
+// Short-lived in-memory GET cache + in-flight deduplication for instant tab switching & zero duplicate requests
 const getCache = new Map();
-const CACHE_TTL_MS = 5000;
+const inFlightGets = new Map();
+let cacheEpoch = 0;
+
+function getCacheTtlMs(endpoint) {
+  if (/^\/(products|routes|zones|profile|delivery-boys|customers)(\?|$)/.test(endpoint)) {
+    return 20000; // 20s for catalog/master data (still invalidated immediately on any mutation)
+  }
+  return 8000;
+}
 
 export function clearApiCache() {
+  cacheEpoch += 1;
   getCache.clear();
+  inFlightGets.clear();
 }
 
 export async function apiRequest(endpoint, options = {}) {
@@ -17,12 +27,16 @@ export async function apiRequest(endpoint, options = {}) {
     clearApiCache();
   }
 
-  // Check cache for idempotent GET requests unless explicitly bypassed
+  // Check cache + in-flight deduplication for idempotent GET requests unless explicitly bypassed
   const cacheKey = `${API_BASE}${endpoint}`;
+  const requestEpoch = cacheEpoch;
   if (method === 'GET' && !options.skipCache) {
     const cached = getCache.get(cacheKey);
-    if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
+    if (cached && Date.now() - cached.timestamp < getCacheTtlMs(endpoint)) {
       return cached.data;
+    }
+    if (inFlightGets.has(cacheKey)) {
+      return inFlightGets.get(cacheKey);
     }
   }
 
@@ -40,65 +54,77 @@ export async function apiRequest(endpoint, options = {}) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  try {
-    const res = await fetch(`${API_BASE}${endpoint}`, {
-      ...options,
-      headers
-    });
-
-    // Handle excel or blob responses
-    const contentType = res.headers.get('content-type');
-    if (contentType && contentType.includes('spreadsheetml')) {
-      if (!res.ok) throw new Error('Failed to generate excel file');
-      return await res.blob();
-    }
-
-    let data = null;
+  const execFetch = async () => {
     try {
-      const text = await res.text();
+      const res = await fetch(`${API_BASE}${endpoint}`, {
+        ...options,
+        headers
+      });
+
+      // Handle excel or blob responses
+      const contentType = res.headers.get('content-type');
+      if (contentType && contentType.includes('spreadsheetml')) {
+        if (!res.ok) throw new Error('Failed to generate excel file');
+        return await res.blob();
+      }
+
+      let data = null;
       try {
-        data = JSON.parse(text);
-      } catch {
-        // text is not json
-      }
-    } catch {
-      // response body could not be read
-    }
-
-    if (!res.ok) {
-      let errorMsg = data?.error || data?.message || data?.details;
-      if (!errorMsg) {
-        if (res.status === 401) {
-          errorMsg = 'Invalid username or password or session expired.';
-        } else if (res.status === 403) {
-          errorMsg = 'Access denied. You do not have permission.';
-        } else if (res.status === 404) {
-          errorMsg = 'Requested resource was not found.';
-        } else if (res.status >= 500) {
-          errorMsg = 'Server is currently starting up or experiencing high traffic. Please try again.';
-        } else {
-          errorMsg = 'Unable to complete request. Please try again.';
+        const text = await res.text();
+        try {
+          data = JSON.parse(text);
+        } catch {
+          // text is not json
         }
+      } catch {
+        // response body could not be read
       }
-      const errorObj = new Error(errorMsg);
-      if (data && typeof data === 'object') {
-        Object.assign(errorObj, data);
+
+      if (!res.ok) {
+        let errorMsg = data?.error || data?.message || data?.details;
+        if (!errorMsg) {
+          if (res.status === 401) {
+            errorMsg = 'Invalid username or password or session expired.';
+          } else if (res.status === 403) {
+            errorMsg = 'Access denied. You do not have permission.';
+          } else if (res.status === 404) {
+            errorMsg = 'Requested resource was not found.';
+          } else if (res.status >= 500) {
+            errorMsg = 'Server is currently starting up or experiencing high traffic. Please try again.';
+          } else {
+            errorMsg = 'Unable to complete request. Please try again.';
+          }
+        }
+        const errorObj = new Error(errorMsg);
+        if (data && typeof data === 'object') {
+          Object.assign(errorObj, data);
+        }
+        throw errorObj;
       }
-      throw errorObj;
-    }
 
-    // Save successful GET result to short-lived cache
-    if (method === 'GET' && !options.skipCache) {
-      getCache.set(cacheKey, { timestamp: Date.now(), data });
-    }
+      // Save successful GET result only if no write invalidated cache while in flight
+      if (method === 'GET' && !options.skipCache && requestEpoch === cacheEpoch) {
+        getCache.set(cacheKey, { timestamp: Date.now(), data });
+      }
 
-    return data;
-  } catch (err) {
-    if (err.name === 'TypeError' && err.message.includes('fetch')) {
-      throw new Error('Unable to load data. Please check your connection and try again.');
+      return data;
+    } catch (err) {
+      if (err.name === 'TypeError' && err.message.includes('fetch')) {
+        throw new Error('Unable to load data. Please check your connection and try again.');
+      }
+      throw err;
+    } finally {
+      if (method === 'GET') {
+        inFlightGets.delete(cacheKey);
+      }
     }
-    throw err;
+  };
+
+  const promise = execFetch();
+  if (method === 'GET' && !options.skipCache) {
+    inFlightGets.set(cacheKey, promise);
   }
+  return promise;
 }
 
 export const api = {
