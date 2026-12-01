@@ -32,7 +32,8 @@ import {
   Sliders,
   Ticket,
   Info,
-  Zap
+  Zap,
+  Power
 } from 'lucide-react';
 import { getLocalDateString } from '../../utils/dateUtils';
 
@@ -247,6 +248,29 @@ export default function CustomerProfileModal({
   }, [profile?.deliveries, weeklyDates.startDate, weeklyDates.endDate]);
 
   const [mergingBills, setMergingBills] = useState(false);
+  const [togglingStatus, setTogglingStatus] = useState(false);
+
+  const handleToggleCustomerStatus = async () => {
+    if (!profile?.customer) return;
+    const cust = profile.customer;
+    const isInactive = (cust.status || 'ACTIVE') === 'INACTIVE';
+    const nextStatus = isInactive ? 'ACTIVE' : 'INACTIVE';
+    const confirmMsg = isInactive
+      ? `Activate "${cust.name}"?\n\nThey will return to ACTIVE status and resume daily deliveries.`
+      : `Mark "${cust.name}" as INACTIVE?\n\nDaily deliveries and automatic monthly billing will stop, while keeping all past bills, payments, and history intact.`;
+    if (!window.confirm(confirmMsg)) return;
+
+    try {
+      setTogglingStatus(true);
+      await api.put(`/customers/${cust.id}`, { status: nextStatus });
+      await fetchCustomerProfile();
+      onRefreshList?.();
+    } catch (err) {
+      alert(err.message || 'Failed to update customer status');
+    } finally {
+      setTogglingStatus(false);
+    }
+  };
 
   const handleMergePendingBills = async () => {
     const pendingBills = (profile?.bills || []).filter(b => b.status === 'PENDING' || b.status === 'PARTIALLY_PAID');
@@ -563,8 +587,18 @@ export default function CustomerProfileModal({
             gap: '12px'
           }}>
             <div>
-              <div style={{ fontSize: '0.75rem', fontWeight: '700', color: 'var(--text-muted)' }}>CATEGORY & BILLING</div>
-              <div style={{ display: 'flex', gap: '6px', marginTop: '4px' }}>
+              <div style={{ fontSize: '0.75rem', fontWeight: '700', color: 'var(--text-muted)' }}>CATEGORY, BILLING & STATUS</div>
+              <div style={{ display: 'flex', gap: '6px', marginTop: '4px', flexWrap: 'wrap' }}>
+                <span
+                  className="badge"
+                  style={
+                    (customer.status || 'ACTIVE') === 'INACTIVE'
+                      ? { background: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca', fontWeight: '800' }
+                      : { background: '#dcfce7', color: '#15803d', border: '1px solid #86efac', fontWeight: '800' }
+                  }
+                >
+                  {(customer.status || 'ACTIVE') === 'INACTIVE' ? 'INACTIVE' : 'ACTIVE'}
+                </span>
                 <span className={`badge ${customer.customer_category === 'HOUSE' ? 'badge-info' : 'badge-indigo'}`}>
                   {customer.customer_category === 'HOUSE' ? 'House' : 'Bulk / Hotel'}
                 </span>
@@ -774,6 +808,23 @@ export default function CustomerProfileModal({
               <Ticket size={14} /> Issue Coupon Book
             </button>
 
+            <button
+              type="button"
+              onClick={handleToggleCustomerStatus}
+              disabled={togglingStatus}
+              className="btn btn-outline btn-sm"
+              style={{
+                fontSize: '0.8rem',
+                fontWeight: '700',
+                marginLeft: onEditCustomer ? 'auto' : undefined,
+                color: (customer.status || 'ACTIVE') === 'INACTIVE' ? '#15803d' : '#b45309',
+                borderColor: (customer.status || 'ACTIVE') === 'INACTIVE' ? '#86efac' : '#fde68a',
+                background: (customer.status || 'ACTIVE') === 'INACTIVE' ? '#f0fdf4' : '#fffbeb'
+              }}
+            >
+              <Power size={14} /> {(customer.status || 'ACTIVE') === 'INACTIVE' ? 'Activate Customer' : 'Mark Inactive'}
+            </button>
+
             {onEditCustomer && (
               <button
                 type="button"
@@ -782,7 +833,7 @@ export default function CustomerProfileModal({
                   onEditCustomer(customer);
                 }}
                 className="btn btn-outline btn-sm"
-                style={{ fontSize: '0.8rem', fontWeight: '700', marginLeft: 'auto' }}
+                style={{ fontSize: '0.8rem', fontWeight: '700' }}
               >
                 <Edit2 size={14} /> Edit Customer Details
               </button>

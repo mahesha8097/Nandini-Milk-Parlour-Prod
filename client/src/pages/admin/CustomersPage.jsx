@@ -27,7 +27,8 @@ import {
   Download,
   Upload,
   Ticket,
-  Calendar
+  Calendar,
+  Power
 } from 'lucide-react';
 
 function renderBillingBadge(c) {
@@ -67,6 +68,27 @@ function renderBillingBadge(c) {
     return <span className="badge badge-success">Prepaid (Advance)</span>;
   }
   return <span className="badge badge-warning">Postpaid</span>;
+}
+
+function renderStatusBadge(c) {
+  if ((c.status || 'ACTIVE') !== 'INACTIVE') return null;
+  return (
+    <span
+      style={{
+        background: '#fee2e2',
+        color: '#b91c1c',
+        border: '1px solid #fecaca',
+        borderRadius: '4px',
+        padding: '1px 6px',
+        fontSize: '0.68rem',
+        fontWeight: '800',
+        letterSpacing: '0.03em'
+      }}
+      title="Inactive customer — daily deliveries & auto-billing stopped"
+    >
+      INACTIVE
+    </span>
+  );
 }
 
 function renderDeliveredPriceCell(c) {
@@ -243,6 +265,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
   const [customerSearch, setCustomerSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState(''); // '' | 'HOUSE' | 'BULK_HOTEL'
   const [billingFilter, setBillingFilter] = useState(''); // '' | 'PREPAID' | 'POSTPAID'
+  const [statusFilter, setStatusFilter] = useState(''); // '' | 'ACTIVE' | 'INACTIVE'
   const [deliveryBoyFilter, setDeliveryBoyFilter] = useState(''); // '' | dboyId
   const [zoneFilter, setZoneFilter] = useState(''); // '' | 'UNASSIGNED' | zoneId (used for flat list)
 
@@ -329,6 +352,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
     billing_type: 'PREPAID',
     delivery_boy_id: '',
     route: '',
+    status: 'ACTIVE',
     notes: '',
     initial_advance: 0,
     serial_no: ''
@@ -583,11 +607,12 @@ export default function CustomersPage({ initialOpenAdd = false }) {
 
       const matchesCategory = !categoryFilter || c.customer_category === categoryFilter;
       const matchesBilling = !billingFilter || c.billing_type === billingFilter;
+      const matchesStatus = !statusFilter || (c.status || 'ACTIVE') === statusFilter;
       const matchesDboy = !deliveryBoyFilter || String(c.delivery_boy_id) === String(deliveryBoyFilter);
 
-      return matchesSearch && matchesCategory && matchesBilling && matchesDboy;
+      return matchesSearch && matchesCategory && matchesBilling && matchesStatus && matchesDboy;
     });
-  }, [activeZone, customerSearch, categoryFilter, billingFilter, deliveryBoyFilter]);
+  }, [activeZone, customerSearch, categoryFilter, billingFilter, statusFilter, deliveryBoyFilter]);
 
   // Filtered customers for Flat List mode
   const filteredFlatCustomers = useMemo(() => {
@@ -602,14 +627,15 @@ export default function CustomersPage({ initialOpenAdd = false }) {
 
       const matchesCategory = !categoryFilter || c.customer_category === categoryFilter;
       const matchesBilling = !billingFilter || c.billing_type === billingFilter;
+      const matchesStatus = !statusFilter || (c.status || 'ACTIVE') === statusFilter;
       const matchesDboy = !deliveryBoyFilter || String(c.delivery_boy_id) === String(deliveryBoyFilter);
       const matchesZone =
         !zoneFilter ||
         (zoneFilter === 'UNASSIGNED' ? !c.zone_id : String(c.zone_id) === String(zoneFilter));
 
-      return matchesSearch && matchesCategory && matchesBilling && matchesDboy && matchesZone;
+      return matchesSearch && matchesCategory && matchesBilling && matchesStatus && matchesDboy && matchesZone;
     });
-  }, [customers, customerSearch, categoryFilter, billingFilter, deliveryBoyFilter, zoneFilter]);
+  }, [customers, customerSearch, categoryFilter, billingFilter, statusFilter, deliveryBoyFilter, zoneFilter]);
 
   const handleOpenAdd = (presetZoneId = null) => {
     setEditingCustomer(null);
@@ -637,6 +663,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
       billing_type: 'PREPAID',
       delivery_boy_id: initialDboyId,
       route: matchedZone?.route_name || '',
+      status: 'ACTIVE',
       notes: '',
       advance_balance: 0,
       initial_advance: 0,
@@ -688,6 +715,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
       billing_type: customer.billing_type,
       delivery_boy_id: currentDboy,
       route: customer.route || '',
+      status: customer.status || 'ACTIVE',
       notes: customer.notes || '',
       advance_balance: adv,
       initial_advance: adv,
@@ -821,6 +849,61 @@ export default function CustomersPage({ initialOpenAdd = false }) {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleToggleCustomerStatus = async (customer) => {
+    const isCurrentlyInactive = (customer.status || 'ACTIVE') === 'INACTIVE';
+    const nextStatus = isCurrentlyInactive ? 'ACTIVE' : 'INACTIVE';
+    const confirmMsg = isCurrentlyInactive
+      ? `Activate "${customer.name}"?\n\nThey will return to ACTIVE status and resume daily deliveries.`
+      : `Mark "${customer.name}" as INACTIVE?\n\nDaily deliveries and automatic monthly billing will stop, while keeping all past bills, payments, and history intact. You can reactivate them anytime.`;
+
+    if (!window.confirm(confirmMsg)) {
+      return;
+    }
+
+    try {
+      await api.put(`/customers/${customer.id}`, { status: nextStatus });
+      setCustomers((prev) =>
+        prev.map((c) => (c.id === customer.id ? { ...c, status: nextStatus } : c))
+      );
+      await fetchCustomers(false);
+    } catch (err) {
+      alert(err.message || 'Failed to update customer status');
+    }
+  };
+
+  const renderStatusToggleButton = (customer, isMobile = false) => {
+    const isInactive = (customer.status || 'ACTIVE') === 'INACTIVE';
+    return (
+      <button
+        type="button"
+        onClick={() => handleToggleCustomerStatus(customer)}
+        className="btn btn-outline btn-sm"
+        style={
+          isMobile
+            ? {
+                minHeight: '38px',
+                padding: '6px 10px',
+                color: isInactive ? '#15803d' : '#b45309',
+                borderColor: isInactive ? '#86efac' : '#fde68a',
+                background: isInactive ? '#f0fdf4' : '#fffbeb',
+                fontWeight: '700',
+                fontSize: '0.78rem'
+              }
+            : {
+                padding: '6px 10px',
+                color: isInactive ? '#15803d' : '#b45309',
+                borderColor: isInactive ? '#86efac' : '#fde68a',
+                background: isInactive ? '#f0fdf4' : '#fffbeb'
+              }
+        }
+        title={isInactive ? `Activate Customer: ${customer.name}` : `Mark Inactive: ${customer.name}`}
+      >
+        <Power size={isMobile ? 14 : 15} />
+        {isMobile && <span>{isInactive ? 'Activate' : 'Inactive'}</span>}
+      </button>
+    );
   };
 
   const handleDeleteCustomer = async (customer) => {
@@ -1392,6 +1475,20 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                 </select>
               </div>
 
+              {/* Status Filter */}
+              <div>
+                <select
+                  className="form-input"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  style={{ fontWeight: '700' }}
+                >
+                  <option value="">All Statuses</option>
+                  <option value="ACTIVE">Active Only</option>
+                  <option value="INACTIVE">Inactive Only</option>
+                </select>
+              </div>
+
               {/* Delivery Boy Filter */}
               {deliveryBoys.length > 0 && (
                 <div>
@@ -1474,7 +1571,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                   </thead>
                   <tbody>
                     {filteredActiveZoneCustomers.map((c) => (
-                      <tr key={c.id} id={`customer-row-${c.id}`}>
+                      <tr key={c.id} id={`customer-row-${c.id}`} style={{ opacity: c.status === 'INACTIVE' ? 0.72 : 1 }}>
                         <td style={{ textAlign: 'center' }}>
                           <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
                             <input
@@ -1524,6 +1621,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                               </span>
                             )}
                             <div style={{ fontWeight: '700', color: 'var(--text-primary)' }}>{c.name}</div>
+                            {renderStatusBadge(c)}
                             {c.flat_no && (
                               <span style={{
                                 background: '#eff6ff',
@@ -1620,6 +1718,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                             >
                               <Edit2 size={15} />
                             </button>
+                            {renderStatusToggleButton(c, false)}
                             <button
                               onClick={() => handleDeleteCustomer(c)}
                               className="btn btn-outline btn-sm"
@@ -1644,7 +1743,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                     id={`customer-card-${c.id}`}
                     className="mobile-data-card"
                     onClick={() => handleOpenProfile(c.id, 'overview')}
-                    style={{ cursor: 'pointer' }}
+                    style={{ cursor: 'pointer', opacity: c.status === 'INACTIVE' ? 0.75 : 1 }}
                   >
                     <div className="mobile-card-header">
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -1661,6 +1760,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                           </span>
                         )}
                         <span className="mobile-card-title">{c.name}</span>
+                        {renderStatusBadge(c)}
                         {c.flat_no && (
                           <span style={{
                             background: '#eff6ff',
@@ -1795,6 +1895,8 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                         <Edit2 size={14} />
                       </button>
 
+                      {renderStatusToggleButton(c, true)}
+
                       <button
                         type="button"
                         onClick={() => handleDeleteCustomer(c)}
@@ -1872,6 +1974,17 @@ export default function CustomersPage({ initialOpenAdd = false }) {
 
                 <select
                   className="form-select"
+                  style={{ width: 'auto', fontSize: '0.813rem', fontWeight: '700' }}
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                >
+                  <option value="">All Statuses</option>
+                  <option value="ACTIVE">Active Only</option>
+                  <option value="INACTIVE">Inactive Only</option>
+                </select>
+
+                <select
+                  className="form-select"
                   style={{ width: 'auto', fontSize: '0.813rem' }}
                   value={deliveryBoyFilter}
                   onChange={(e) => setDeliveryBoyFilter(e.target.value)}
@@ -1938,7 +2051,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                   </thead>
                   <tbody>
                     {filteredFlatCustomers.map((c) => (
-                      <tr key={c.id} id={`customer-row-${c.id}`}>
+                      <tr key={c.id} id={`customer-row-${c.id}`} style={{ opacity: c.status === 'INACTIVE' ? 0.72 : 1 }}>
                         <td style={{ textAlign: 'center' }}>
                           <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
                             <input
@@ -1988,6 +2101,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                               </span>
                             )}
                             <div style={{ fontWeight: '700', color: 'var(--text-primary)' }}>{c.name}</div>
+                            {renderStatusBadge(c)}
                             {c.flat_no && (
                               <span style={{
                                 background: '#eff6ff',
@@ -2117,6 +2231,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                             >
                               <Edit2 size={15} />
                             </button>
+                            {renderStatusToggleButton(c, false)}
                             <button
                               onClick={() => handleDeleteCustomer(c)}
                               className="btn btn-outline btn-sm"
@@ -2141,7 +2256,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                     id={`customer-card-${c.id}`}
                     className="mobile-data-card"
                     onClick={() => handleOpenProfile(c.id, 'overview')}
-                    style={{ cursor: 'pointer' }}
+                    style={{ cursor: 'pointer', opacity: c.status === 'INACTIVE' ? 0.75 : 1 }}
                   >
                     <div className="mobile-card-header">
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -2158,6 +2273,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                           </span>
                         )}
                         <span className="mobile-card-title">{c.name}</span>
+                        {renderStatusBadge(c)}
                         {c.flat_no && (
                           <span style={{
                             background: '#eff6ff',
@@ -2309,6 +2425,8 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                       >
                         <Edit2 size={14} />
                       </button>
+
+                      {renderStatusToggleButton(c, true)}
 
                       <button
                         type="button"
@@ -2817,6 +2935,21 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                 value={formData.notes}
                 onChange={(e) => setFormData({ ...formData, notes: e.target.value })}
               />
+            </div>
+          </div>
+
+          <div className="form-group" style={{ marginTop: '4px' }}>
+            <label className="form-label">Customer Status</label>
+            <select
+              className="form-select"
+              value={formData.status || 'ACTIVE'}
+              onChange={(e) => setFormData({ ...formData, status: e.target.value })}
+            >
+              <option value="ACTIVE">Active (Daily Deliveries & Billing Enabled)</option>
+              <option value="INACTIVE">Inactive (Deliveries Stopped — History Kept)</option>
+            </select>
+            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+              Set to <strong>Inactive</strong> to stop daily deliveries and automatic billing without deleting past bills, payments, or ledger history.
             </div>
           </div>
 
