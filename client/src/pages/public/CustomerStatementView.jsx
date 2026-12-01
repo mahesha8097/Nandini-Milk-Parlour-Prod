@@ -145,7 +145,105 @@ export default function CustomerStatementView() {
   };
 
   const handlePrint = () => {
-    window.print();
+    const printElement = monthlyInvoiceRef.current || document.getElementById('official-full-monthly-invoice');
+    if (!printElement) {
+      window.print();
+      return;
+    }
+
+    const existingIframe = document.getElementById('customer-print-invoice-iframe');
+    if (existingIframe) {
+      existingIframe.remove();
+    }
+
+    const printIframe = document.createElement('iframe');
+    printIframe.id = 'customer-print-invoice-iframe';
+    printIframe.style.position = 'fixed';
+    printIframe.style.right = '0';
+    printIframe.style.bottom = '0';
+    printIframe.style.width = '0';
+    printIframe.style.height = '0';
+    printIframe.style.border = '0';
+    document.body.appendChild(printIframe);
+
+    const doc = printIframe.contentWindow.document;
+    doc.open();
+    doc.write(`
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <base href="${window.location.origin}/" />
+          <title>Invoice - ${invoiceNumberStr || customer?.name || 'Nandini Milk Parlour'}</title>
+          <style>
+            @page {
+              size: A4 portrait;
+              margin: 8mm 10mm;
+            }
+            * {
+              box-sizing: border-box;
+              -webkit-print-color-adjust: exact !important;
+              print-color-adjust: exact !important;
+            }
+            html, body {
+              background: #ffffff !important;
+              color: #0f172a !important;
+              margin: 0 !important;
+              padding: 0 !important;
+              font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            }
+            .print-sheet {
+              width: 100%;
+              max-width: 720px;
+              margin: 0 auto;
+              background: #ffffff !important;
+              color: #0f172a !important;
+              border: 1px solid #cbd5e1;
+              border-radius: 8px;
+              padding: 16px 18px;
+            }
+          </style>
+        </head>
+        <body>
+          <div class="print-sheet">
+            ${printElement.innerHTML}
+          </div>
+        </body>
+      </html>
+    `);
+    doc.close();
+
+    let printed = false;
+    const triggerPrint = () => {
+      if (printed) return;
+      printed = true;
+      try {
+        printIframe.contentWindow.focus();
+        printIframe.contentWindow.print();
+      } catch (err) {
+        window.print();
+      }
+    };
+
+    const imgs = Array.from(doc.images || []);
+    if (imgs.length === 0) {
+      setTimeout(triggerPrint, 150);
+    } else {
+      let pending = imgs.length;
+      const done = () => {
+        pending -= 1;
+        if (pending <= 0) setTimeout(triggerPrint, 100);
+      };
+      imgs.forEach((img) => {
+        if (img.complete) {
+          done();
+        } else {
+          img.addEventListener('load', done, { once: true });
+          img.addEventListener('error', done, { once: true });
+        }
+      });
+      setTimeout(triggerPrint, 1200);
+    }
   };
 
   if (loading) {
@@ -366,70 +464,54 @@ export default function CustomerStatementView() {
   })();
 
   return (
-    <div style={{
-      minHeight: '100vh',
-      backgroundColor: '#000000',
-      color: '#ffffff',
-      fontFamily: 'system-ui, -apple-system, sans-serif',
-      paddingBottom: '60px'
-    }}>
+    <div
+      className="customer-statement-root"
+      style={{
+        minHeight: '100vh',
+        backgroundColor: '#000000',
+        color: '#ffffff',
+        fontFamily: 'system-ui, -apple-system, sans-serif',
+        paddingBottom: '60px'
+      }}
+    >
       <style>{`
         @media print {
-          body, html {
+          html, body, #root, .customer-statement-root, .statement-web-preview, main {
+            background: #ffffff !important;
             background-color: #ffffff !important;
-            color: #000000 !important;
+            color: #0f172a !important;
             margin: 0 !important;
             padding: 0 !important;
+            min-height: auto !important;
+            max-width: 100% !important;
+            width: 100% !important;
           }
-          header, .no-print, .no-download, .statement-web-preview {
+          header, .no-print, .no-download {
             display: none !important;
           }
-          .printable-clean-invoice {
+          #official-full-monthly-invoice {
             display: block !important;
-            position: static !important;
-            left: auto !important;
-            top: auto !important;
-            opacity: 1 !important;
             width: 100% !important;
             max-width: 100% !important;
-            padding: 8px 12px !important;
             margin: 0 auto !important;
             box-shadow: none !important;
-            border: none !important;
+            border: 1px solid #cbd5e1 !important;
             background: #ffffff !important;
             color: #0f172a !important;
-          }
-          .printable-clean-invoice table {
-            page-break-inside: auto;
-          }
-          .printable-clean-invoice tr {
             page-break-inside: avoid;
-            page-break-after: auto;
+            break-inside: avoid;
           }
           @page {
-            size: portrait;
+            size: A4 portrait;
             margin: 8mm 10mm;
-          }
-        }
-        @media screen {
-          .printable-clean-invoice {
-            position: fixed;
-            left: -9999px;
-            top: 0;
-            width: 800px;
-            min-width: 800px;
-            background: #ffffff;
-            opacity: 0;
-            pointer-events: none;
-            z-index: -9999;
           }
         }
       `}</style>
 
-      {/* Online Web Preview for Customer (Retained exactly as before) */}
+      {/* Online Web Preview for Customer */}
       <div className="statement-web-preview">
       {/* Top Mobile Bar matching user's screenshot */}
-      <header style={{
+      <header className="no-print" style={{
         position: 'sticky',
         top: 0,
         zIndex: 50,
@@ -523,7 +605,7 @@ export default function CustomerStatementView() {
         
         {/* Available Invoices / Weeks Pill Bar (if multiple bills available) */}
         {availableBills && availableBills.length > 1 && (
-          <div style={{
+          <div className="no-print" style={{
             display: 'flex',
             gap: '8px',
             overflowX: 'auto',
@@ -572,6 +654,7 @@ export default function CustomerStatementView() {
         {/* Printable/Savable Statement Summary Card with Date-Wise Delivered Products */}
         <div 
           id="full-customer-invoice"
+          className="no-print"
           ref={invoiceRef}
           style={{
             backgroundColor: '#0a0a0a',
@@ -1192,7 +1275,7 @@ export default function CustomerStatementView() {
           marginBottom: '24px'
         }}>
           {/* Action Header */}
-          <div style={{
+          <div className="no-print" style={{
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
@@ -1250,7 +1333,7 @@ export default function CustomerStatementView() {
 
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={handlePrint}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -1649,7 +1732,7 @@ export default function CustomerStatementView() {
         </section>
 
         {/* Section Heading & View Selector */}
-        <div style={{
+        <div className="no-print" style={{
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
@@ -1728,7 +1811,7 @@ export default function CustomerStatementView() {
         </div>
 
         {/* Daily Deliveries List — Exact Visual Match to User Screenshot */}
-        <div style={{
+        <div className="no-print" style={{
           backgroundColor: '#000000',
           border: '1px solid #141414',
           borderRadius: '12px',
@@ -2052,7 +2135,7 @@ export default function CustomerStatementView() {
         </div>
 
         {/* Parlour Contact & Help Footer */}
-        <div style={{
+        <div className="no-print" style={{
           marginTop: '30px',
           padding: '16px',
           backgroundColor: '#0a0a0a',
