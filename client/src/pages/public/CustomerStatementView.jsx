@@ -224,14 +224,16 @@ export default function CustomerStatementView() {
   const isWeekly = Boolean(data.isWeekly || (bill && bill.billingType === 'WEEKLY') || customer?.billingType === 'WEEKLY');
   const monthBillValue = (bill ? Number(bill.grossAmount) : Number(summary.monthBillGross || summary.totalDeliveryAmount || 0));
   const advanceSettledValue = (bill ? Number(bill.advanceAdjusted) : Number(summary.advanceAdjusted || 0));
-  const thisMonthNet = Math.max(0, monthBillValue - advanceSettledValue);
+  const billPaidValue = (bill ? Number(bill.paidAmount || 0) : 0);
+  const thisMonthNet = Math.max(0, parseFloat((monthBillValue - advanceSettledValue - billPaidValue).toFixed(2)));
   const rawPrevDue = Number(bill?.previousDue !== undefined ? bill.previousDue : (summary?.previousDue || 0));
   const custPending = Number(customer?.pendingBalance || 0);
   const previousDueValue = rawPrevDue > 0
     ? rawPrevDue
     : Math.max(0, parseFloat((custPending - thisMonthNet).toFixed(2)));
-  const totalAmountToPay = (bill?.netPayable !== undefined && Number(bill.netPayable) > thisMonthNet)
-    ? Number(bill.netPayable)
+  const billUnpaidBase = bill?.netPayable !== undefined ? Math.max(0, parseFloat((Number(bill.netPayable) - billPaidValue).toFixed(2))) : thisMonthNet;
+  const totalAmountToPay = (billUnpaidBase > thisMonthNet)
+    ? billUnpaidBase
     : parseFloat((thisMonthNet + previousDueValue).toFixed(2));
   const netPayableValue = totalAmountToPay;
   const isPaid = (netPayableValue === 0 && Number(customer?.pendingBalance || 0) === 0) ||

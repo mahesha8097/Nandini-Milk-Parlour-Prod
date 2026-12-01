@@ -191,7 +191,8 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
   const totalAdvancePaid = parseFloat((remainingAdvance + advanceAdjusted).toFixed(2));
   const hasAdvance = totalAdvancePaid > 0 || advanceAdjusted > 0 || bill.billing_type === 'PREPAID';
   const currentPending = bill.customer_pending_balance !== undefined ? (Number(bill.customer_pending_balance) || 0) : (previousDue + netPayable);
-  const totalAmountToPay = parseFloat((netPayable + (previousDue || 0)).toFixed(2));
+  const unpaidBillPortion = Math.max(0, parseFloat((netPayable - paidAmount).toFixed(2)));
+  const totalAmountToPay = Math.max(0, parseFloat((unpaidBillPortion + (previousDue || 0)).toFixed(2)));
   const isFullyPaid = (bill.status === 'PAID' || bill.status === 'ADVANCE_PAID') && totalAmountToPay === 0;
   const isPartial = bill.status === 'PARTIALLY_PAID' || (advanceAdjusted > 0 && totalAmountToPay > 0);
   const displayStatus = isFullyPaid
@@ -383,7 +384,8 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
       flat_no: bill.customer_flat_no || bill.flat_no || '',
       address: bill.customer_address || '',
       phone: phoneFormatted,
-      advance_balance: bill.customer_advance_balance !== undefined ? Number(bill.customer_advance_balance) : (remainingAdvance + advanceAdjusted),
+      advance_balance: remainingAdvance,
+      remaining_advance: remainingAdvance,
       coupon_balance: bill.customer_coupon_balance !== undefined ? Number(bill.customer_coupon_balance) : 0,
       billing_type: bill.customer_billing_type || bill.billing_type
     };
@@ -796,9 +798,9 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                     <span style={{ fontWeight: '700' }}>+ ₹{previousDue.toFixed(2)}</span>
                   </div>
                 )}
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', color: (netPayable + previousDue) > 0 ? '#0054a6' : '#16a34a', borderTop: '1px solid #cbd5e1', paddingTop: '4px', marginTop: '3px', fontWeight: '900' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', color: totalAmountToPay > 0 ? '#0054a6' : '#16a34a', borderTop: '1px solid #cbd5e1', paddingTop: '4px', marginTop: '3px', fontWeight: '900' }}>
                   <span>Total Amount to Pay:</span>
-                  <span>₹{(netPayable + previousDue).toFixed(2)}</span>
+                  <span>₹{totalAmountToPay.toFixed(2)}</span>
                 </div>
                 {remainingAdvance > 0 && (
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', fontWeight: '800', borderTop: '1px solid #e2e8f0', paddingTop: '4px', marginTop: '3px', color: '#15803d' }}>

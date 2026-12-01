@@ -243,8 +243,8 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
         actualProdTotal = parseFloat(actualProdTotal.toFixed(2));
         actualDelCharge = parseFloat(actualDelCharge.toFixed(2));
 
-        // If actual deliveries are less than original gross, or customer skipped days
-        if (actualGross < Number(b.gross_amount) || b.notes?.includes('Monthly Advance Bill')) {
+        // Reconcile if actual deliveries differ from bill gross or bill is still un-reconciled Monthly Advance Bill
+        if (Math.abs(actualGross - Number(b.gross_amount)) > 0.01 || b.notes?.includes('Monthly Advance Bill')) {
           const pastPayments = await db.prepare(`
             SELECT COALESCE(SUM(amount), 0) as total
             FROM payments
