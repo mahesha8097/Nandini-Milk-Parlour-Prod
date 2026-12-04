@@ -1189,7 +1189,7 @@ h1, h2, h3, h4, h5, h6 {
   color: #ffffff !important;
 }
 
-[data-theme="dark"] header {
+[data-theme="dark"] header:not(.statement-header) {
   background-color: #000000 !important;
   border-bottom-color: #262626 !important;
 }
@@ -1209,17 +1209,17 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 /* Headings & Prominent Text in Dark Theme: Highlighted in crisp pure white */
-[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *) h1,
-[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *) h2,
-[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *) h3,
-[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *) h4,
-[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *) h5,
-[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *) h6,
+[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *):not(.customer-statement-root):not(.customer-statement-root *) h1,
+[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *):not(.customer-statement-root):not(.customer-statement-root *) h2,
+[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *):not(.customer-statement-root):not(.customer-statement-root *) h3,
+[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *):not(.customer-statement-root):not(.customer-statement-root *) h4,
+[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *):not(.customer-statement-root):not(.customer-statement-root *) h5,
+[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *):not(.customer-statement-root):not(.customer-statement-root *) h6,
 [data-theme="dark"] .page-title,
-[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *) strong,
-[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *) b,
-[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *) label,
-[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *) th {
+[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *):not(.customer-statement-root):not(.customer-statement-root *) strong,
+[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *):not(.customer-statement-root):not(.customer-statement-root *) b,
+[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *):not(.customer-statement-root):not(.customer-statement-root *) label,
+[data-theme="dark"] :not(.invoice-sheet):not(.invoice-sheet *):not(.customer-statement-root):not(.customer-statement-root *) th {
   color: #ffffff !important;
 }
 
@@ -1228,12 +1228,12 @@ h1, h2, h3, h4, h5, h6 {
 }
 
 /* Form controls & inputs in dark theme */
-[data-theme="dark"] input:not([type="checkbox"]):not([type="radio"]),
-[data-theme="dark"] select,
-[data-theme="dark"] textarea,
-[data-theme="dark"] .form-input,
-[data-theme="dark"] .form-select,
-[data-theme="dark"] .form-control {
+[data-theme="dark"] :not(.customer-statement-root):not(.customer-statement-root *) input:not([type="checkbox"]):not([type="radio"]),
+[data-theme="dark"] :not(.customer-statement-root):not(.customer-statement-root *) select,
+[data-theme="dark"] :not(.customer-statement-root):not(.customer-statement-root *) textarea,
+[data-theme="dark"] :not(.customer-statement-root):not(.customer-statement-root *) .form-input,
+[data-theme="dark"] :not(.customer-statement-root):not(.customer-statement-root *) .form-select,
+[data-theme="dark"] :not(.customer-statement-root):not(.customer-statement-root *) .form-control {
   background-color: #111111 !important;
   color: #ffffff !important;
   border-color: #333333 !important;

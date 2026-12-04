@@ -16,8 +16,144 @@ export default function CustomerStatementView() {
   const [activeTab, setActiveTab] = useState('history'); // 'history' | 'upcoming'
   const [copiedText, setCopiedText] = useState('');
   const [showQrModal, setShowQrModal] = useState(false);
+  const [prefersDark, setPrefersDark] = useState(() => {
+    try {
+      return typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    } catch {
+      return false;
+    }
+  });
   const invoiceRef = useRef(null);
   const monthlyInvoiceRef = useRef(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return undefined;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e) => setPrefersDark(e.matches);
+    setPrefersDark(mq.matches);
+    if (mq.addEventListener) {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+
+  const t = prefersDark
+    ? {
+        pageBg: '#000000',
+        cardBg: '#0a0a0a',
+        subCardBg: '#141414',
+        insetBg: '#000000',
+        headerBg: '#000000',
+        headerBorder: '#1e293b',
+        border: '#1e293b',
+        softBorder: '#262626',
+        divider: '#1f1f1f',
+        controlBg: '#0f172a',
+        controlBorder: '#334155',
+        textPrimary: '#ffffff',
+        textSecondary: '#94a3b8',
+        textMuted: '#64748b',
+        accent: '#38bdf8',
+        accentDark: '#0284c7',
+        accentSoftBg: 'rgba(56, 189, 248, 0.16)',
+        accentSoftBorder: 'rgba(56, 189, 248, 0.3)',
+        pillTextOnAccent: '#000000',
+        pillCountIdleBg: '#334155',
+        btnSecondaryBg: '#1e293b',
+        btnSecondaryBorder: '#334155',
+        btnSecondaryText: '#ffffff',
+        btnSecondaryIcon: '#94a3b8',
+        successText: '#4ade80',
+        successStrong: '#22c55e',
+        successBg: 'rgba(34, 197, 94, 0.12)',
+        successBorder: 'rgba(34, 197, 94, 0.25)',
+        warnText: '#facc15',
+        warnBg: 'rgba(234, 179, 8, 0.12)',
+        warnBorder: 'rgba(234, 179, 8, 0.25)',
+        dangerText: '#f87171',
+        priceMuted: '#cbd5e1',
+        skipBg: '#050505',
+        skipBadgeBg: '#27272a',
+        skipBadgeText: '#a1a1aa',
+        todayRowBg: 'rgba(56, 189, 248, 0.04)',
+        todaySkipBg: 'rgba(239, 68, 68, 0.06)',
+        itemProductPillBg: 'rgba(56, 189, 248, 0.08)',
+        itemProductPillBorder: 'rgba(56, 189, 248, 0.2)',
+        itemProductPillText: '#93c5fd',
+        iconBoxBg: '#1e293b',
+        helpCardBg: 'rgba(234, 88, 12, 0.14)',
+        helpCardBorder: 'rgba(249, 115, 22, 0.5)',
+        helpCardTitle: '#fb923c',
+        helpCardBody: '#f1f5f9',
+        helpBoxBg: 'rgba(15, 23, 42, 0.75)',
+        helpBoxBorder: 'rgba(255, 255, 255, 0.1)',
+        upiCardBg: '#0f172a',
+        upiCardBorder: '#1e293b',
+        upiCardText: '#f8fafc',
+        errorCircleBg: '#1f1315',
+        spinnerTrack: '#334155',
+        spinnerText: '#e2e8f0',
+        shadow: '0 4px 20px rgba(0,0,0,0.5)'
+      }
+    : {
+        pageBg: '#f8fafc',
+        cardBg: '#ffffff',
+        subCardBg: '#f1f5f9',
+        insetBg: '#f8fafc',
+        headerBg: '#ffffff',
+        headerBorder: '#e2e8f0',
+        border: '#cbd5e1',
+        softBorder: '#e2e8f0',
+        divider: '#e2e8f0',
+        controlBg: '#f1f5f9',
+        controlBorder: '#cbd5e1',
+        textPrimary: '#0f172a',
+        textSecondary: '#475569',
+        textMuted: '#64748b',
+        accent: '#0284c7',
+        accentDark: '#0369a1',
+        accentSoftBg: '#eff6ff',
+        accentSoftBorder: '#bfdbfe',
+        pillTextOnAccent: '#ffffff',
+        pillCountIdleBg: '#e2e8f0',
+        btnSecondaryBg: '#f1f5f9',
+        btnSecondaryBorder: '#cbd5e1',
+        btnSecondaryText: '#0f172a',
+        btnSecondaryIcon: '#475569',
+        successText: '#15803d',
+        successStrong: '#16a34a',
+        successBg: '#dcfce7',
+        successBorder: '#86efac',
+        warnText: '#b45309',
+        warnBg: '#fef3c7',
+        warnBorder: '#fde68a',
+        dangerText: '#dc2626',
+        priceMuted: '#334155',
+        skipBg: '#f8fafc',
+        skipBadgeBg: '#e2e8f0',
+        skipBadgeText: '#475569',
+        todayRowBg: '#f0f9ff',
+        todaySkipBg: '#fef2f2',
+        itemProductPillBg: '#eff6ff',
+        itemProductPillBorder: '#bfdbfe',
+        itemProductPillText: '#1d4ed8',
+        iconBoxBg: '#e0f2fe',
+        helpCardBg: '#fff7ed',
+        helpCardBorder: '#fdba74',
+        helpCardTitle: '#c2410c',
+        helpCardBody: '#334155',
+        helpBoxBg: '#ffffff',
+        helpBoxBorder: '#fed7aa',
+        upiCardBg: '#f8fafc',
+        upiCardBorder: '#cbd5e1',
+        upiCardText: '#0f172a',
+        errorCircleBg: '#fef2f2',
+        spinnerTrack: '#e2e8f0',
+        spinnerText: '#334155',
+        shadow: '0 2px 14px rgba(15, 23, 42, 0.08)'
+      };
 
   // Parse URL hash or query params
   // E.g. #statement?c=12&m=2026-10 or #orders?c=12&m=2026-10
@@ -237,27 +373,28 @@ export default function CustomerStatementView() {
 
   if (loading) {
     return (
-      <div style={{
+      <div className="customer-statement-root" style={{
         minHeight: '100vh',
-        backgroundColor: '#000000',
-        color: '#ffffff',
+        backgroundColor: t.pageBg,
+        color: t.textPrimary,
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
         gap: '16px',
         padding: '20px',
-        fontFamily: 'system-ui, -apple-system, sans-serif'
+        fontFamily: 'system-ui, -apple-system, sans-serif',
+        transition: 'background-color 0.25s ease, color 0.25s ease'
       }}>
         <div style={{
           width: '40px',
           height: '40px',
-          border: '3px solid #334155',
-          borderTopColor: '#38bdf8',
+          border: `3px solid ${t.spinnerTrack}`,
+          borderTopColor: t.accent,
           borderRadius: '50%',
           animation: 'spin 0.8s linear infinite'
         }} />
-        <div style={{ fontSize: '1rem', fontWeight: 600, color: '#e2e8f0' }}>
+        <div style={{ fontSize: '1rem', fontWeight: 600, color: t.spinnerText }}>
           Loading your milk delivery statement...
         </div>
         <style>{`
@@ -269,23 +406,24 @@ export default function CustomerStatementView() {
 
   if (error || !data) {
     return (
-      <div style={{
+      <div className="customer-statement-root" style={{
         minHeight: '100vh',
-        backgroundColor: '#000000',
-        color: '#ffffff',
+        backgroundColor: t.pageBg,
+        color: t.textPrimary,
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
         padding: '24px',
         textAlign: 'center',
-        fontFamily: 'system-ui, -apple-system, sans-serif'
+        fontFamily: 'system-ui, -apple-system, sans-serif',
+        transition: 'background-color 0.25s ease, color 0.25s ease'
       }}>
         <div style={{
           width: '64px',
           height: '64px',
           borderRadius: '50%',
-          backgroundColor: '#1f1315',
+          backgroundColor: t.errorCircleBg,
           border: '1px solid #ef4444',
           display: 'flex',
           alignItems: 'center',
@@ -294,10 +432,10 @@ export default function CustomerStatementView() {
         }}>
           <AlertCircle size={32} color="#ef4444" />
         </div>
-        <h2 style={{ fontSize: '1.25rem', fontWeight: 800, marginBottom: '8px', color: '#ffffff' }}>
+        <h2 style={{ fontSize: '1.25rem', fontWeight: 800, marginBottom: '8px', color: t.textPrimary }}>
           Delivery Statement Unavailable
         </h2>
-        <p style={{ color: '#94a3b8', maxWidth: '400px', fontSize: '0.9rem', lineHeight: 1.5, marginBottom: '24px' }}>
+        <p style={{ color: t.textSecondary, maxWidth: '400px', fontSize: '0.9rem', lineHeight: 1.5, marginBottom: '24px' }}>
           {error || 'Unable to find delivery records for this link.'}
         </p>
         <button
@@ -457,13 +595,18 @@ export default function CustomerStatementView() {
       className="customer-statement-root"
       style={{
         minHeight: '100vh',
-        backgroundColor: '#000000',
-        color: '#ffffff',
+        backgroundColor: t.pageBg,
+        color: t.textPrimary,
         fontFamily: 'system-ui, -apple-system, sans-serif',
-        paddingBottom: '60px'
+        paddingBottom: '60px',
+        transition: 'background-color 0.25s ease, color 0.25s ease'
       }}
     >
       <style>{`
+        .customer-statement-root,
+        .customer-statement-root .statement-smooth-card {
+          transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease;
+        }
         @media screen {
           .offscreen-invoice-section {
             position: fixed;
@@ -537,16 +680,17 @@ export default function CustomerStatementView() {
       {/* Online Web Preview for Customer */}
       <div className="statement-web-preview">
       {/* Top Mobile Bar matching user's screenshot */}
-      <header className="no-print" style={{
+      <header className="no-print statement-header" style={{
         position: 'sticky',
         top: 0,
         zIndex: 50,
-        backgroundColor: '#000000',
-        borderBottom: '1px solid #1e293b',
+        backgroundColor: t.headerBg,
+        borderBottom: `1px solid ${t.headerBorder}`,
         padding: '16px 20px',
         display: 'flex',
         alignItems: 'center',
-        justifyContent: 'space-between'
+        justifyContent: 'space-between',
+        transition: 'background-color 0.25s ease, border-color 0.25s ease'
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
           <button 
@@ -554,7 +698,7 @@ export default function CustomerStatementView() {
             style={{
               background: 'none',
               border: 'none',
-              color: '#ffffff',
+              color: t.textPrimary,
               padding: '4px',
               cursor: 'pointer',
               display: 'flex',
@@ -563,14 +707,14 @@ export default function CustomerStatementView() {
             }}
             title="Back"
           >
-            <ArrowLeft size={22} color="#ffffff" />
+            <ArrowLeft size={22} color={t.textPrimary} />
           </button>
           <h1 style={{
             margin: 0,
             fontSize: '1.25rem',
             fontWeight: 800,
             letterSpacing: '-0.02em',
-            color: '#ffffff'
+            color: t.textPrimary
           }}>
             My Orders
           </h1>
@@ -589,9 +733,9 @@ export default function CustomerStatementView() {
                 }
               }}
               style={{
-                backgroundColor: '#0f172a',
-                color: '#38bdf8',
-                border: '1px solid #334155',
+                backgroundColor: t.controlBg,
+                color: t.accent,
+                border: `1px solid ${t.controlBorder}`,
                 borderRadius: '6px',
                 padding: '6px 10px',
                 fontSize: '0.82rem',
@@ -612,9 +756,9 @@ export default function CustomerStatementView() {
               value={selectedMonth}
               onChange={handleMonthChange}
               style={{
-                backgroundColor: '#0f172a',
-                color: '#38bdf8',
-                border: '1px solid #334155',
+                backgroundColor: t.controlBg,
+                color: t.accent,
+                border: `1px solid ${t.controlBorder}`,
                 borderRadius: '6px',
                 padding: '6px 10px',
                 fontSize: '0.85rem',
@@ -652,9 +796,9 @@ export default function CustomerStatementView() {
                     fontSize: '0.78rem',
                     fontWeight: 700,
                     whiteSpace: 'nowrap',
-                    border: `1px solid ${isActive ? '#38bdf8' : '#334155'}`,
-                    backgroundColor: isActive ? 'rgba(56, 189, 248, 0.18)' : '#0f172a',
-                    color: isActive ? '#38bdf8' : '#94a3b8',
+                    border: `1px solid ${isActive ? t.accent : t.controlBorder}`,
+                    backgroundColor: isActive ? t.accentSoftBg : t.controlBg,
+                    color: isActive ? t.accent : t.textSecondary,
                     cursor: 'pointer',
                     display: 'flex',
                     alignItems: 'center',
@@ -666,8 +810,8 @@ export default function CustomerStatementView() {
                     fontSize: '0.68rem',
                     padding: '1px 5px',
                     borderRadius: '4px',
-                    backgroundColor: b.status === 'PAID' ? 'rgba(34, 197, 94, 0.2)' : 'rgba(234, 179, 8, 0.2)',
-                    color: b.status === 'PAID' ? '#4ade80' : '#facc15'
+                    backgroundColor: b.status === 'PAID' ? t.successBg : t.warnBg,
+                    color: b.status === 'PAID' ? t.successText : t.warnText
                   }}>
                     {b.status === 'PAID' ? '✓ PAID' : `₹${b.netPayable}`}
                   </span>
@@ -677,18 +821,18 @@ export default function CustomerStatementView() {
           </div>
         )}
         
-        {/* Printable/Savable Statement Summary Card with Date-Wise Delivered Products */}
+        {/* Printable/Savable Statement Summary Card */}
         <div 
           id="full-customer-invoice"
-          className="no-print"
+          className="no-print statement-smooth-card"
           ref={invoiceRef}
           style={{
-            backgroundColor: '#0a0a0a',
-            border: '1px solid #1e293b',
+            backgroundColor: t.cardBg,
+            border: `1px solid ${t.border}`,
             borderRadius: '16px',
             padding: '20px',
             marginBottom: '20px',
-            boxShadow: '0 4px 20px rgba(0,0,0,0.5)'
+            boxShadow: t.shadow
           }}
         >
           {/* Parlour & Customer Header */}
@@ -696,7 +840,7 @@ export default function CustomerStatementView() {
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'flex-start',
-            borderBottom: '1px solid #1e293b',
+            borderBottom: `1px solid ${t.border}`,
             paddingBottom: '16px',
             marginBottom: '16px'
           }}>
@@ -705,17 +849,17 @@ export default function CustomerStatementView() {
                 fontSize: '0.75rem',
                 textTransform: 'uppercase',
                 letterSpacing: '0.08em',
-                color: '#38bdf8',
+                color: t.accent,
                 fontWeight: 800,
                 marginBottom: '4px'
               }}>
                 {parlour.businessName}
               </div>
-              <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#ffffff' }}>
+              <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: t.textPrimary }}>
                 {customer.name}
               </h2>
-              <div style={{ fontSize: '0.85rem', color: '#94a3b8', marginTop: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <MapPin size={13} color="#64748b" />
+              <div style={{ fontSize: '0.85rem', color: t.textSecondary, marginTop: '4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <MapPin size={13} color={t.textMuted} />
                 <span>{customer.flatNo ? `Flat ${customer.flatNo}, ` : ''}{customer.address || customer.route || 'Bangalore'}</span>
               </div>
               {(data.periodLabel || isWeekly) && (
@@ -723,16 +867,16 @@ export default function CustomerStatementView() {
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '6px',
-                  backgroundColor: '#0f172a',
-                  border: '1px solid #334155',
-                  color: '#38bdf8',
+                  backgroundColor: t.controlBg,
+                  border: `1px solid ${t.controlBorder}`,
+                  color: t.accent,
                   padding: '3px 8px',
                   borderRadius: '6px',
                   fontSize: '0.75rem',
                   fontWeight: 700,
                   marginTop: '8px'
                 }}>
-                  <Calendar size={12} color="#38bdf8" />
+                  <Calendar size={12} color={t.accent} />
                   <span>{data.periodLabel || bill?.billingMonth}{isWeekly ? ' (Weekly Invoice)' : ''}</span>
                 </div>
               )}
@@ -746,14 +890,14 @@ export default function CustomerStatementView() {
                 fontSize: '0.75rem',
                 fontWeight: 800,
                 letterSpacing: '0.04em',
-                backgroundColor: isPaid ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)',
-                color: isPaid ? '#4ade80' : '#facc15',
-                border: `1px solid ${isPaid ? '#22c55e' : '#eab308'}`
+                backgroundColor: isPaid ? t.successBg : t.warnBg,
+                color: isPaid ? t.successText : t.warnText,
+                border: `1px solid ${isPaid ? t.successBorder : t.warnBorder}`
               }}>
                 {isPaid ? 'PAID ✓' : (bill ? 'PAYMENT DUE' : (isPrepaid ? 'PREPAID PLAN' : 'DELIVERIES STATEMENT'))}
               </span>
               {bill && (
-                <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '6px' }}>
+                <div style={{ fontSize: '0.75rem', color: t.textMuted, marginTop: '6px' }}>
                   Inv #{bill.billNumber}
                 </div>
               )}
@@ -765,44 +909,44 @@ export default function CustomerStatementView() {
             display: 'grid',
             gridTemplateColumns: 'repeat(3, 1fr)',
             gap: '12px',
-            backgroundColor: '#141414',
+            backgroundColor: t.subCardBg,
             borderRadius: '10px',
             padding: '14px',
-            border: '1px solid #262626',
+            border: `1px solid ${t.softBorder}`,
             marginBottom: '16px'
           }}>
             <div>
-              <div style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 600 }}>
+              <div style={{ fontSize: '0.75rem', color: t.textSecondary, fontWeight: 600 }}>
                 {isPrepaid ? 'Scheduled Days' : 'Delivered Days'}
               </div>
-              <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#ffffff', marginTop: '2px' }}>
+              <div style={{ fontSize: '1.15rem', fontWeight: 800, color: t.textPrimary, marginTop: '2px' }}>
                 {isPrepaid ? (summary.totalScheduledDays || summary.totalDeliveredDays || 0) : (summary.totalDeliveredDays || 0)}{' '}
-                <span style={{ fontSize: '0.75rem', fontWeight: 500, color: '#64748b' }}>days</span>
+                <span style={{ fontSize: '0.75rem', fontWeight: 500, color: t.textMuted }}>days</span>
               </div>
               {isPrepaid && summary.totalDeliveredDays > 0 && (
-                <div style={{ fontSize: '0.68rem', color: '#4ade80', marginTop: '2px', fontWeight: 600 }}>
+                <div style={{ fontSize: '0.68rem', color: t.successText, marginTop: '2px', fontWeight: 600 }}>
                   {summary.totalDeliveredDays} delivered so far
                 </div>
               )}
             </div>
             <div>
-              <div style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 600 }}>
+              <div style={{ fontSize: '0.75rem', color: t.textSecondary, fontWeight: 600 }}>
                 {isPrepaid ? 'Scheduled Items' : 'Total Items'}
               </div>
-              <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#ffffff', marginTop: '2px' }}>
+              <div style={{ fontSize: '1.15rem', fontWeight: 800, color: t.textPrimary, marginTop: '2px' }}>
                 {isPrepaid ? (summary.totalScheduledItems || summary.totalItemsCount || 0) : (summary.totalDeliveredItems || summary.totalItemsCount || 0)}{' '}
-                <span style={{ fontSize: '0.75rem', fontWeight: 500, color: '#64748b' }}>pkts</span>
+                <span style={{ fontSize: '0.75rem', fontWeight: 500, color: t.textMuted }}>pkts</span>
               </div>
             </div>
             <div>
-              <div style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 600 }}>
+              <div style={{ fontSize: '0.75rem', color: t.textSecondary, fontWeight: 600 }}>
                 {isWeekly ? 'Weekly Bill' : (isPrepaid ? 'Month Bill (Advance)' : 'Month Bill')}
               </div>
-              <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#38bdf8', marginTop: '2px' }}>
+              <div style={{ fontSize: '1.15rem', fontWeight: 800, color: t.accent, marginTop: '2px' }}>
                 ₹{monthBillValue.toFixed(2)}
               </div>
               {summary.deliveryChargesTotal > 0 && (
-                <div style={{ fontSize: '0.68rem', color: '#94a3b8', marginTop: '2px', fontWeight: 600 }}>
+                <div style={{ fontSize: '0.68rem', color: t.textSecondary, marginTop: '2px', fontWeight: 600 }}>
                   Includes ₹{summary.deliveryChargesTotal.toFixed(2)} delivery
                 </div>
               )}
@@ -812,28 +956,28 @@ export default function CustomerStatementView() {
           {/* Advance & Net Payable Breakdown */}
           {(advanceSettledValue > 0 || previousDueValue > 0 || netPayableValue !== undefined) && (
             <div style={{
-              backgroundColor: '#000000',
-              border: '1px solid #1e293b',
+              backgroundColor: t.insetBg,
+              border: `1px solid ${t.border}`,
               borderRadius: '8px',
               padding: '12px 14px',
               marginBottom: '16px',
               fontSize: '0.85rem'
             }}>
               {advanceSettledValue > 0 && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#4ade80', marginBottom: '6px', fontWeight: 700 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: t.successText, marginBottom: '6px', fontWeight: 700 }}>
                   <span>Advance Settled:</span>
                   <span>- ₹{advanceSettledValue.toFixed(2)}</span>
                 </div>
               )}
               {previousDueValue > 0 && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: '#f87171', marginBottom: '6px', fontWeight: 700 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: t.dangerText, marginBottom: '6px', fontWeight: 700 }}>
                   <span>Previous Pending Due:</span>
                   <span>+ ₹{previousDueValue.toFixed(2)}</span>
                 </div>
               )}
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, fontSize: '0.95rem', color: '#ffffff', borderTop: (advanceSettledValue > 0 || previousDueValue > 0) ? '1px solid #1e293b' : 'none', paddingTop: (advanceSettledValue > 0 || previousDueValue > 0) ? '6px' : '0' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 800, fontSize: '0.95rem', color: t.textPrimary, borderTop: (advanceSettledValue > 0 || previousDueValue > 0) ? `1px solid ${t.border}` : 'none', paddingTop: (advanceSettledValue > 0 || previousDueValue > 0) ? '6px' : '0' }}>
                 <span>Total Amount to Pay:</span>
-                <span style={{ color: netPayableValue === 0 ? '#4ade80' : '#38bdf8' }}>
+                <span style={{ color: netPayableValue === 0 ? t.successText : t.accent }}>
                   ₹{netPayableValue.toFixed(2)} {netPayableValue === 0 ? '(All Clear ✓)' : ''}
                 </span>
               </div>
@@ -843,8 +987,8 @@ export default function CustomerStatementView() {
           {/* Scheduled Deliveries Summary (Clean, concise subscription info) */}
           {((subscriptions && subscriptions.length > 0) || (bill && bill.items && bill.items.length > 0)) && (
             <div style={{
-              backgroundColor: '#141414',
-              border: '1px solid #262626',
+              backgroundColor: t.subCardBg,
+              border: `1px solid ${t.softBorder}`,
               borderRadius: '10px',
               padding: '12px 14px',
               marginBottom: '16px'
@@ -854,7 +998,7 @@ export default function CustomerStatementView() {
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 marginBottom: '10px',
-                borderBottom: '1px solid #262626',
+                borderBottom: `1px solid ${t.softBorder}`,
                 paddingBottom: '8px'
               }}>
                 <div style={{
@@ -862,20 +1006,20 @@ export default function CustomerStatementView() {
                   fontWeight: 800,
                   textTransform: 'uppercase',
                   letterSpacing: '0.06em',
-                  color: '#38bdf8',
+                  color: t.accent,
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px'
                 }}>
-                  <Calendar size={15} color="#38bdf8" />
+                  <Calendar size={15} color={t.accent} />
                   <span>Scheduled Deliveries</span>
                 </div>
                 <span style={{
                   fontSize: '0.7rem',
                   fontWeight: 700,
-                  color: '#4ade80',
-                  backgroundColor: 'rgba(34, 197, 94, 0.12)',
-                  border: '1px solid rgba(34, 197, 94, 0.25)',
+                  color: t.successText,
+                  backgroundColor: t.successBg,
+                  border: `1px solid ${t.successBorder}`,
                   padding: '2px 8px',
                   borderRadius: '4px'
                 }}>
@@ -897,22 +1041,22 @@ export default function CustomerStatementView() {
                       justifyContent: 'space-between',
                       alignItems: 'center',
                       fontSize: '0.85rem',
-                      color: '#ffffff'
+                      color: t.textPrimary
                     }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                         <span style={{ fontSize: '1rem' }}>🥛</span>
                         <div>
                           <span style={{ fontWeight: 700 }}>{qty}x {name}</span>
                           {variant && (
-                            <span style={{ fontSize: '0.74rem', color: '#94a3b8', marginLeft: '6px' }}>
+                            <span style={{ fontSize: '0.74rem', color: t.textSecondary, marginLeft: '6px' }}>
                               ({variant})
                             </span>
                           )}
                         </div>
                       </div>
-                      <div style={{ fontSize: '0.78rem', color: '#94a3b8', fontWeight: 600, textAlign: 'right' }}>
+                      <div style={{ fontSize: '0.78rem', color: t.textSecondary, fontWeight: 600, textAlign: 'right' }}>
                         <span>{freq}</span>
-                        {price ? <span style={{ color: '#cbd5e1', marginLeft: '4px' }}>• ₹{Number(price).toFixed(2)}</span> : ''}
+                        {price ? <span style={{ color: t.priceMuted, marginLeft: '4px' }}>• ₹{Number(price).toFixed(2)}</span> : ''}
                       </div>
                     </div>
                   );
@@ -921,7 +1065,7 @@ export default function CustomerStatementView() {
             </div>
           )}
 
-          {/* Action Buttons (Excluded from downloaded PNG and printed paper) */}
+          {/* Action Buttons */}
           <div className="no-print no-download" data-html2canvas-ignore="true" style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginBottom: '16px' }}>
             <button
               onClick={handleDownloadInvoice}
@@ -933,16 +1077,16 @@ export default function CustomerStatementView() {
                 justifyContent: 'center',
                 gap: '8px',
                 padding: '10px 14px',
-                backgroundColor: '#1e293b',
-                color: '#ffffff',
-                border: '1px solid #334155',
+                backgroundColor: t.btnSecondaryBg,
+                color: t.btnSecondaryText,
+                border: `1px solid ${t.btnSecondaryBorder}`,
                 borderRadius: '8px',
                 fontWeight: 700,
                 fontSize: '0.85rem',
                 cursor: 'pointer'
               }}
             >
-              <Download size={16} color="#38bdf8" />
+              <Download size={16} color={t.accent} />
               <span>{capturing ? 'Saving...' : 'Download Invoice'}</span>
             </button>
 
@@ -955,16 +1099,16 @@ export default function CustomerStatementView() {
                 justifyContent: 'center',
                 gap: '8px',
                 padding: '10px 14px',
-                backgroundColor: '#1e293b',
-                color: '#ffffff',
-                border: '1px solid #334155',
+                backgroundColor: t.btnSecondaryBg,
+                color: t.btnSecondaryText,
+                border: `1px solid ${t.btnSecondaryBorder}`,
                 borderRadius: '8px',
                 fontWeight: 700,
                 fontSize: '0.85rem',
                 cursor: 'pointer'
               }}
             >
-              <Printer size={16} color="#94a3b8" />
+              <Printer size={16} color={t.btnSecondaryIcon} />
               <span>Print</span>
             </button>
 
@@ -997,18 +1141,18 @@ export default function CustomerStatementView() {
           {upiLink && !isPaid && (
             <div style={{
               marginTop: '12px',
-              background: '#0f172a',
-              border: '1.5px solid #1e293b',
+              background: t.upiCardBg,
+              border: `1.5px solid ${t.upiCardBorder}`,
               borderRadius: '12px',
               padding: '14px 16px',
-              color: '#f8fafc'
+              color: t.upiCardText
             }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '10px' }}>
-                <div style={{ fontSize: '0.85rem', fontWeight: 800, color: '#38bdf8', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <div style={{ fontSize: '0.85rem', fontWeight: 800, color: t.accent, display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <CreditCard size={16} />
                   <span>Direct UPI Payment Options</span>
                 </div>
-                <div style={{ fontSize: '0.82rem', fontWeight: 900, color: '#4ade80' }}>
+                <div style={{ fontSize: '0.82rem', fontWeight: 900, color: t.successText }}>
                   Amount Due: ₹{netPayableValue}
                 </div>
               </div>
@@ -1072,9 +1216,9 @@ export default function CustomerStatementView() {
                   style={{
                     flex: '1 1 140px',
                     padding: '8px 12px',
-                    background: copiedText === 'Phone Number' ? '#166534' : '#1e293b',
-                    color: '#ffffff',
-                    border: '1px solid #334155',
+                    background: copiedText === 'Phone Number' ? '#166534' : t.btnSecondaryBg,
+                    color: copiedText === 'Phone Number' ? '#ffffff' : t.btnSecondaryText,
+                    border: `1px solid ${t.btnSecondaryBorder}`,
                     borderRadius: '8px',
                     fontSize: '0.78rem',
                     fontWeight: 700,
@@ -1097,9 +1241,9 @@ export default function CustomerStatementView() {
                     style={{
                       flex: '1 1 140px',
                       padding: '8px 12px',
-                      background: copiedText === 'UPI ID' ? '#166534' : '#1e293b',
-                      color: '#ffffff',
-                      border: '1px solid #334155',
+                      background: copiedText === 'UPI ID' ? '#166534' : t.btnSecondaryBg,
+                      color: copiedText === 'UPI ID' ? '#ffffff' : t.btnSecondaryText,
+                      border: `1px solid ${t.btnSecondaryBorder}`,
                       borderRadius: '8px',
                       fontSize: '0.78rem',
                       fontWeight: 700,
@@ -1122,9 +1266,9 @@ export default function CustomerStatementView() {
                   style={{
                     flex: '1 1 120px',
                     padding: '8px 12px',
-                    background: showQrModal ? '#0284c7' : '#1e293b',
-                    color: '#ffffff',
-                    border: '1px solid #334155',
+                    background: showQrModal ? '#0284c7' : t.btnSecondaryBg,
+                    color: showQrModal ? '#ffffff' : t.btnSecondaryText,
+                    border: `1px solid ${t.btnSecondaryBorder}`,
                     borderRadius: '8px',
                     fontSize: '0.78rem',
                     fontWeight: 700,
@@ -1151,7 +1295,8 @@ export default function CustomerStatementView() {
                   alignItems: 'center',
                   justifyContent: 'center',
                   marginBottom: '10px',
-                  color: '#0f172a'
+                  color: '#0f172a',
+                  border: '1px solid #e2e8f0'
                 }}>
                   <div style={{ width: '180px', height: '180px', background: 'white', padding: '6px', borderRadius: '8px', border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                     <img
@@ -1171,39 +1316,39 @@ export default function CustomerStatementView() {
 
               {/* Helpful Guidance if PhonePe or App shows security decline */}
               <div style={{
-                background: 'rgba(234, 88, 12, 0.14)',
-                border: '1.5px solid rgba(249, 115, 22, 0.5)',
+                background: t.helpCardBg,
+                border: `1.5px solid ${t.helpCardBorder}`,
                 borderRadius: '10px',
                 padding: '12px 14px',
                 fontSize: '0.78rem',
-                color: '#fed7aa',
+                color: t.helpCardBody,
                 lineHeight: 1.5,
                 marginTop: '10px'
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
-                  <AlertCircle size={15} color="#fb923c" />
-                  <strong style={{ color: '#fb923c' }}>
+                  <AlertCircle size={15} color={t.helpCardTitle} />
+                  <strong style={{ color: t.helpCardTitle }}>
                     Seeing "Payment declined for security reasons" in PhonePe?
                   </strong>
                 </div>
-                <div style={{ color: '#f1f5f9', fontSize: '0.76rem', marginBottom: '6px' }}>
+                <div style={{ color: t.helpCardBody, fontSize: '0.76rem', marginBottom: '6px' }}>
                   NPCI & PhonePe security block browser links for personal accounts. Your bill and payment are 100% safe!
                 </div>
-                <div style={{ background: 'rgba(15, 23, 42, 0.75)', padding: '8px 10px', borderRadius: '6px', border: '1px solid rgba(255, 255, 255, 0.1)' }}>
-                  <strong style={{ color: '#38bdf8', display: 'block', marginBottom: '2px' }}>Easy 10-Second Solution:</strong>
+                <div style={{ background: t.helpBoxBg, padding: '8px 10px', borderRadius: '6px', border: `1px solid ${t.helpBoxBorder}` }}>
+                  <strong style={{ color: t.accent, display: 'block', marginBottom: '2px' }}>Easy 10-Second Solution:</strong>
                   1. Open <strong>PhonePe</strong> or <strong>Google Pay</strong> app directly.<br />
-                  2. Tap <strong>"To Mobile Number"</strong> and enter <strong style={{ color: '#4ade80' }}>{parlour.upiPhone || parlour.phone || '7022754524'}</strong> (Mahesha).<br />
-                  3. Enter <strong style={{ color: '#4ade80' }}>₹{netPayableValue}</strong> and tap Pay safely!
+                  2. Tap <strong>"To Mobile Number"</strong> and enter <strong style={{ color: t.successText }}>{parlour.upiPhone || parlour.phone || '7022754524'}</strong> (Mahesha).<br />
+                  3. Enter <strong style={{ color: t.successText }}>₹{netPayableValue}</strong> and tap Pay safely!
                 </div>
               </div>
             </div>
           )}
 
-          {/* Payment Records Section (Inside printable/downloadable invoice) */}
+          {/* Payment Records Section */}
           {payments && payments.length > 0 && (
             <div style={{
-              backgroundColor: '#141414',
-              border: '1px solid #1e293b',
+              backgroundColor: t.subCardBg,
+              border: `1px solid ${t.border}`,
               borderRadius: '12px',
               padding: '12px 16px',
               marginTop: '16px'
@@ -1219,15 +1364,15 @@ export default function CustomerStatementView() {
                   fontWeight: 800,
                   textTransform: 'uppercase',
                   letterSpacing: '0.05em',
-                  color: '#4ade80',
+                  color: t.successText,
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px'
                 }}>
-                  <CheckCircle2 size={15} color="#4ade80" />
+                  <CheckCircle2 size={15} color={t.successText} />
                   <span>Payment Records ({payments.length})</span>
                 </div>
-                <span style={{ fontSize: '0.7rem', color: '#64748b' }}>
+                <span style={{ fontSize: '0.7rem', color: t.textMuted }}>
                   Official Receipts
                 </span>
               </div>
@@ -1240,30 +1385,30 @@ export default function CustomerStatementView() {
                       display: 'flex',
                       justifyContent: 'space-between',
                       alignItems: 'center',
-                      backgroundColor: '#0a0a0a',
-                      border: '1px solid #262626',
+                      backgroundColor: t.cardBg,
+                      border: `1px solid ${t.softBorder}`,
                       borderRadius: '8px',
                       padding: '8px 12px',
                       fontSize: '0.82rem'
                     }}
                   >
                     <div>
-                      <div style={{ fontWeight: 800, color: '#ffffff' }}>
+                      <div style={{ fontWeight: 800, color: t.textPrimary }}>
                         {p.receiptNumber}
                       </div>
-                      <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>
+                      <div style={{ fontSize: '0.72rem', color: t.textSecondary }}>
                         {p.paymentDate} • Paid via {p.paymentMethod}{p.referenceNumber ? ` • Ref: ${p.referenceNumber}` : ''}
                       </div>
                     </div>
                     <div style={{ textAlign: 'right' }}>
-                      <div style={{ fontWeight: 800, color: '#4ade80' }}>
+                      <div style={{ fontWeight: 800, color: t.successText }}>
                         ₹{Number(p.amount).toFixed(2)}
                       </div>
                       <span style={{
                         display: 'inline-block',
                         fontSize: '0.65rem',
                         fontWeight: 800,
-                        color: '#22c55e'
+                        color: t.successStrong
                       }}>
                         RECEIVED ✓
                       </span>
@@ -1274,20 +1419,20 @@ export default function CustomerStatementView() {
             </div>
           )}
 
-          {/* Parlour Support & Contact Footer (Inside printable/downloadable invoice) */}
+          {/* Parlour Support & Contact Footer */}
           <div style={{
             marginTop: '20px',
             paddingTop: '12px',
-            borderTop: '1px solid #1e293b',
+            borderTop: `1px solid ${t.border}`,
             textAlign: 'center',
             fontSize: '0.76rem',
-            color: '#94a3b8'
+            color: t.textSecondary
           }}>
-            <div style={{ fontWeight: 800, color: '#ffffff' }}>
+            <div style={{ fontWeight: 800, color: t.textPrimary }}>
               {parlour.businessName}
             </div>
             <div>For delivery queries or updates, contact {parlour.phone || '7022754524'}</div>
-            <div style={{ marginTop: '2px', color: '#64748b' }}>
+            <div style={{ marginTop: '2px', color: t.textMuted }}>
               {parlour.invoiceFooter || 'Thank you for choosing Nandini Milk! Pure & Fresh.'}
             </div>
           </div>
@@ -1827,9 +1972,9 @@ export default function CustomerStatementView() {
                 borderRadius: '20px',
                 fontSize: '0.82rem',
                 fontWeight: 800,
-                border: activeTab === 'history' ? '1.5px solid #38bdf8' : '1px solid #334155',
-                backgroundColor: activeTab === 'history' ? 'rgba(56, 189, 248, 0.16)' : '#0f172a',
-                color: activeTab === 'history' ? '#38bdf8' : '#94a3b8',
+                border: activeTab === 'history' ? `1.5px solid ${t.accent}` : `1px solid ${t.controlBorder}`,
+                backgroundColor: activeTab === 'history' ? t.accentSoftBg : t.controlBg,
+                color: activeTab === 'history' ? t.accent : t.textSecondary,
                 cursor: 'pointer',
                 display: 'flex',
                 alignItems: 'center',
@@ -1841,8 +1986,8 @@ export default function CustomerStatementView() {
                 fontSize: '0.7rem',
                 padding: '1px 6px',
                 borderRadius: '10px',
-                backgroundColor: activeTab === 'history' ? '#38bdf8' : '#334155',
-                color: activeTab === 'history' ? '#000000' : '#ffffff',
+                backgroundColor: activeTab === 'history' ? t.accent : t.pillCountIdleBg,
+                color: activeTab === 'history' ? t.pillTextOnAccent : t.textPrimary,
                 fontWeight: 800
               }}>
                 {historyDays.length}
@@ -1858,9 +2003,9 @@ export default function CustomerStatementView() {
                   borderRadius: '20px',
                   fontSize: '0.82rem',
                   fontWeight: 800,
-                  border: activeTab === 'upcoming' ? '1.5px solid #38bdf8' : '1px solid #334155',
-                  backgroundColor: activeTab === 'upcoming' ? 'rgba(56, 189, 248, 0.16)' : '#0f172a',
-                  color: activeTab === 'upcoming' ? '#38bdf8' : '#94a3b8',
+                  border: activeTab === 'upcoming' ? `1.5px solid ${t.accent}` : `1px solid ${t.controlBorder}`,
+                  backgroundColor: activeTab === 'upcoming' ? t.accentSoftBg : t.controlBg,
+                  color: activeTab === 'upcoming' ? t.accent : t.textSecondary,
                   cursor: 'pointer',
                   display: 'flex',
                   alignItems: 'center',
@@ -1872,8 +2017,8 @@ export default function CustomerStatementView() {
                   fontSize: '0.7rem',
                   padding: '1px 6px',
                   borderRadius: '10px',
-                  backgroundColor: activeTab === 'upcoming' ? '#38bdf8' : '#334155',
-                  color: activeTab === 'upcoming' ? '#000000' : '#ffffff',
+                  backgroundColor: activeTab === 'upcoming' ? t.accent : t.pillCountIdleBg,
+                  color: activeTab === 'upcoming' ? t.pillTextOnAccent : t.textPrimary,
                   fontWeight: 800
                 }}>
                   {upcomingDays.length}
@@ -1882,23 +2027,24 @@ export default function CustomerStatementView() {
             )}
           </div>
 
-          <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
+          <span style={{ fontSize: '0.75rem', color: t.textMuted }}>
             Tap any date to view items & timing
           </span>
         </div>
 
-        {/* Daily Deliveries List — Exact Visual Match to User Screenshot */}
-        <div className="no-print" style={{
-          backgroundColor: '#000000',
-          border: '1px solid #141414',
+        {/* Daily Deliveries List */}
+        <div className="no-print statement-smooth-card" style={{
+          backgroundColor: t.cardBg,
+          border: `1px solid ${t.border}`,
           borderRadius: '12px',
-          overflow: 'hidden'
+          overflow: 'hidden',
+          boxShadow: t.shadow
         }}>
           {displayDays.length === 0 ? (
             <div style={{
               padding: '40px 20px',
               textAlign: 'center',
-              color: '#64748b',
+              color: t.textMuted,
               fontSize: '0.9rem'
             }}>
               {activeTab === 'upcoming' ? 'No upcoming scheduled deliveries for the rest of this month.' : 'No delivery records found for this month.'}
@@ -1917,13 +2063,13 @@ export default function CustomerStatementView() {
                   <div 
                     key={day.date}
                     style={{
-                      borderBottom: idx === displayDays.length - 1 ? 'none' : '1px solid #1a1a1a',
+                      borderBottom: idx === displayDays.length - 1 ? 'none' : `1px solid ${t.divider}`,
                       padding: '12px 18px',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
-                      backgroundColor: isToday ? 'rgba(239, 68, 68, 0.06)' : '#050505',
-                      opacity: isToday ? 1 : 0.75,
+                      backgroundColor: isToday ? t.todaySkipBg : t.skipBg,
+                      opacity: isToday ? 1 : 0.78,
                       borderLeft: isToday ? '3px solid #ef4444' : 'none'
                     }}
                   >
@@ -1947,28 +2093,28 @@ export default function CustomerStatementView() {
                           fontWeight: 800,
                           padding: '1px 6px',
                           borderRadius: '4px',
-                          backgroundColor: '#1e293b',
-                          color: '#94a3b8'
+                          backgroundColor: t.controlBg,
+                          color: t.textSecondary
                         }}>
                           YESTERDAY
                         </span>
                       )}
-                      <span style={{ fontSize: '0.92rem', fontWeight: 600, color: '#94a3b8' }}>
+                      <span style={{ fontSize: '0.92rem', fontWeight: 600, color: t.textSecondary }}>
                         {day.formattedDate || day.date}
                       </span>
                       <span style={{
                         fontSize: '0.65rem',
                         padding: '2px 8px',
                         borderRadius: '4px',
-                        backgroundColor: '#27272a',
-                        color: '#a1a1aa',
+                        backgroundColor: t.skipBadgeBg,
+                        color: t.skipBadgeText,
                         fontWeight: 800,
                         letterSpacing: '0.04em'
                       }}>
                         PAUSED / SKIP
                       </span>
                     </div>
-                    <span style={{ fontSize: '0.75rem', color: '#64748b', fontStyle: 'italic' }}>
+                    <span style={{ fontSize: '0.75rem', color: t.textMuted, fontStyle: 'italic' }}>
                       No delivery
                     </span>
                   </div>
@@ -1979,9 +2125,9 @@ export default function CustomerStatementView() {
                 <div 
                   key={day.date}
                   style={{
-                    borderBottom: idx === displayDays.length - 1 ? 'none' : '1px solid #1a1a1a',
-                    borderLeft: isToday ? '3px solid #38bdf8' : (isYesterday ? '3px solid #334155' : 'none'),
-                    backgroundColor: isToday ? 'rgba(56, 189, 248, 0.04)' : 'transparent',
+                    borderBottom: idx === displayDays.length - 1 ? 'none' : `1px solid ${t.divider}`,
+                    borderLeft: isToday ? `3px solid ${t.accent}` : (isYesterday ? `3px solid ${t.controlBorder}` : 'none'),
+                    backgroundColor: isToday ? t.todayRowBg : 'transparent',
                     transition: 'background-color 0.15s ease'
                   }}
                 >
@@ -1991,14 +2137,14 @@ export default function CustomerStatementView() {
                       padding: '14px 18px',
                       cursor: 'pointer',
                       userSelect: 'none',
-                      backgroundColor: isExpanded ? '#0a0a0a' : 'transparent'
+                      backgroundColor: isExpanded ? t.subCardBg : 'transparent'
                     }}
                   >
                     {/* Date label & timing */}
                     <div style={{
                       fontSize: '0.95rem',
                       fontWeight: 700,
-                      color: '#ffffff',
+                      color: t.textPrimary,
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
@@ -2025,9 +2171,9 @@ export default function CustomerStatementView() {
                             fontWeight: 800,
                             padding: '2px 6px',
                             borderRadius: '4px',
-                            backgroundColor: '#1e293b',
-                            color: '#38bdf8',
-                            border: '1px solid #334155'
+                            backgroundColor: t.controlBg,
+                            color: t.accent,
+                            border: `1px solid ${t.controlBorder}`
                           }}>
                             YESTERDAY
                           </span>
@@ -2038,9 +2184,9 @@ export default function CustomerStatementView() {
                             fontSize: '0.65rem',
                             padding: '2px 6px',
                             borderRadius: '4px',
-                            backgroundColor: 'rgba(56, 189, 248, 0.15)',
-                            color: '#38bdf8',
-                            border: '1px solid rgba(56, 189, 248, 0.3)',
+                            backgroundColor: t.accentSoftBg,
+                            color: t.accent,
+                            border: `1px solid ${t.accentSoftBorder}`,
                             fontWeight: 700
                           }}>
                             SCHEDULED
@@ -2053,16 +2199,16 @@ export default function CustomerStatementView() {
                         <div style={{
                           fontSize: '0.75rem',
                           fontWeight: 700,
-                          color: '#4ade80',
-                          backgroundColor: 'rgba(34, 197, 94, 0.12)',
-                          border: '1px solid rgba(34, 197, 94, 0.25)',
+                          color: t.successText,
+                          backgroundColor: t.successBg,
+                          border: `1px solid ${t.successBorder}`,
                           padding: '3px 9px',
                           borderRadius: '6px',
                           display: 'flex',
                           alignItems: 'center',
                           gap: '5px'
                         }}>
-                          <Clock size={12} color="#4ade80" />
+                          <Clock size={12} color={t.successText} />
                           <span>{day.deliveredTime ? `Delivered at ${day.deliveredTime}` : 'Delivered ✓'}</span>
                         </div>
                       ) : (
@@ -2070,16 +2216,16 @@ export default function CustomerStatementView() {
                           <div style={{
                             fontSize: '0.72rem',
                             fontWeight: 700,
-                            color: '#facc15',
-                            backgroundColor: 'rgba(234, 179, 8, 0.12)',
-                            border: '1px solid rgba(234, 179, 8, 0.25)',
+                            color: t.warnText,
+                            backgroundColor: t.warnBg,
+                            border: `1px solid ${t.warnBorder}`,
                             padding: '3px 8px',
                             borderRadius: '6px',
                             display: 'flex',
                             alignItems: 'center',
                             gap: '4px'
                           }}>
-                            <Clock size={11} color="#facc15" />
+                            <Clock size={11} color={t.warnText} />
                             <span>⏳ Pending Delivery</span>
                           </div>
                         ) : null
@@ -2100,9 +2246,9 @@ export default function CustomerStatementView() {
                           <span
                             key={itmIdx}
                             style={{
-                              background: 'rgba(56, 189, 248, 0.08)',
-                              border: '1px solid rgba(56, 189, 248, 0.2)',
-                              color: '#93c5fd',
+                              background: t.itemProductPillBg,
+                              border: `1px solid ${t.itemProductPillBorder}`,
+                              color: t.itemProductPillText,
                               fontSize: '0.75rem',
                               fontWeight: 700,
                               padding: '2px 8px',
@@ -2116,16 +2262,16 @@ export default function CustomerStatementView() {
 
                       <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                         <div style={{ textAlign: 'right' }}>
-                          <span style={{ color: '#ffffff', fontWeight: 800, fontSize: '0.92rem' }}>
+                          <span style={{ color: t.textPrimary, fontWeight: 800, fontSize: '0.92rem' }}>
                             ₹{day.totalAmount.toFixed(2)}
                           </span>
                           {day.deliveryCharge > 0 && (
-                            <span style={{ fontSize: '0.68rem', color: '#64748b', marginLeft: '4px' }}>
+                            <span style={{ fontSize: '0.68rem', color: t.textMuted, marginLeft: '4px' }}>
                               (incl. ₹{day.deliveryCharge.toFixed(2)} del.)
                             </span>
                           )}
                         </div>
-                        <div style={{ color: '#0284c7' }}>
+                        <div style={{ color: t.accentDark }}>
                           {isExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                         </div>
                       </div>
@@ -2135,9 +2281,9 @@ export default function CustomerStatementView() {
                   {/* Expanded Item Breakdown */}
                   {isExpanded && day.items && day.items.length > 0 && (
                     <div style={{
-                      backgroundColor: '#0a0a0a',
+                      backgroundColor: t.insetBg,
                       padding: '12px 18px 16px 18px',
-                      borderTop: '1px solid #1f1f1f'
+                      borderTop: `1px solid ${t.divider}`
                     }}>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         {day.items.map((item, itemIdx) => (
@@ -2148,9 +2294,9 @@ export default function CustomerStatementView() {
                               justifyContent: 'space-between',
                               alignItems: 'center',
                               padding: '10px 12px',
-                              backgroundColor: '#141414',
+                              backgroundColor: t.cardBg,
                               borderRadius: '8px',
-                              border: '1px solid #262626'
+                              border: `1px solid ${t.softBorder}`
                             }}
                           >
                             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -2158,25 +2304,25 @@ export default function CustomerStatementView() {
                                 width: '36px',
                                 height: '36px',
                                 borderRadius: '8px',
-                                backgroundColor: '#1e293b',
+                                backgroundColor: t.iconBoxBg,
                                 display: 'flex',
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 flexShrink: 0
                               }}>
-                                <Milk size={18} color="#38bdf8" />
+                                <Milk size={18} color={t.accent} />
                               </div>
                               <div>
-                                <div style={{ fontSize: '0.9rem', fontWeight: 800, color: '#ffffff' }}>
+                                <div style={{ fontSize: '0.9rem', fontWeight: 800, color: t.textPrimary }}>
                                   {item.productName}
                                 </div>
-                                <div style={{ fontSize: '0.75rem', color: '#94a3b8', marginTop: '2px' }}>
-                                  {item.variantLabel} • Qty: <strong style={{ color: '#ffffff' }}>{item.quantity}</strong> × ₹{Number(item.unitPrice || 0).toFixed(2)}
+                                <div style={{ fontSize: '0.75rem', color: t.textSecondary, marginTop: '2px' }}>
+                                  {item.variantLabel} • Qty: <strong style={{ color: t.textPrimary }}>{item.quantity}</strong> × ₹{Number(item.unitPrice || 0).toFixed(2)}
                                   {item.deliveryCharge > 0 ? ` (₹${Number(item.deliveryCharge).toFixed(2)} delivery)` : ''}
                                 </div>
                                 {(item.deliveredTime || day.deliveredTime) && (
-                                  <div style={{ fontSize: '0.72rem', color: '#4ade80', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 600 }}>
-                                    <Clock size={11} color="#4ade80" />
+                                  <div style={{ fontSize: '0.72rem', color: t.successText, marginTop: '3px', display: 'flex', alignItems: 'center', gap: '4px', fontWeight: 600 }}>
+                                    <Clock size={11} color={t.successText} />
                                     <span>Delivered at {item.deliveredTime || day.deliveredTime}</span>
                                   </div>
                                 )}
@@ -2184,7 +2330,7 @@ export default function CustomerStatementView() {
                             </div>
 
                             <div style={{ textAlign: 'right' }}>
-                              <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#ffffff' }}>
+                              <div style={{ fontSize: '0.95rem', fontWeight: 800, color: t.textPrimary }}>
                                 ₹{Number(item.totalAmount || (item.quantity * item.unitPrice)).toFixed(2)}
                               </div>
                               <span style={{
@@ -2194,8 +2340,8 @@ export default function CustomerStatementView() {
                                 fontWeight: 800,
                                 padding: '2px 6px',
                                 borderRadius: '4px',
-                                backgroundColor: item.status === 'DELIVERED' ? 'rgba(34, 197, 94, 0.15)' : (item.status === 'SCHEDULED' ? 'rgba(56, 189, 248, 0.15)' : 'rgba(234, 179, 8, 0.15)'),
-                                color: item.status === 'DELIVERED' ? '#4ade80' : (item.status === 'SCHEDULED' ? '#38bdf8' : '#facc15')
+                                backgroundColor: item.status === 'DELIVERED' ? t.successBg : (item.status === 'SCHEDULED' ? t.accentSoftBg : t.warnBg),
+                                color: item.status === 'DELIVERED' ? t.successText : (item.status === 'SCHEDULED' ? t.accent : t.warnText)
                               }}>
                                 {item.status}
                               </span>
@@ -2212,21 +2358,22 @@ export default function CustomerStatementView() {
         </div>
 
         {/* Parlour Contact & Help Footer */}
-        <div className="no-print" style={{
+        <div className="no-print statement-smooth-card" style={{
           marginTop: '30px',
           padding: '16px',
-          backgroundColor: '#0a0a0a',
+          backgroundColor: t.cardBg,
           borderRadius: '12px',
-          border: '1px solid #1a1a1a',
+          border: `1px solid ${t.border}`,
           textAlign: 'center',
           fontSize: '0.8rem',
-          color: '#94a3b8'
+          color: t.textSecondary,
+          boxShadow: t.shadow
         }}>
-          <div style={{ fontWeight: 700, color: '#ffffff', marginBottom: '4px' }}>
+          <div style={{ fontWeight: 700, color: t.textPrimary, marginBottom: '4px' }}>
             {parlour.businessName}
           </div>
           <div>For delivery queries or updates, contact {parlour.phone}</div>
-          <div style={{ marginTop: '4px', color: '#64748b' }}>
+          <div style={{ marginTop: '4px', color: t.textMuted }}>
             {parlour.invoiceFooter}
           </div>
         </div>
