@@ -2,8 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   ArrowLeft, ChevronRight, ChevronDown, ChevronUp, Download, Printer, 
   CheckCircle2, Clock, AlertCircle, Calendar, CreditCard, 
-  Smartphone, Share2, Milk, MapPin, Phone, FileText, Copy, QrCode, Check,
-  Eye, Minimize2
+  Smartphone, Milk, MapPin, Phone, FileText, Copy, QrCode, Check
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 
@@ -13,7 +12,6 @@ export default function CustomerStatementView() {
   const [error, setError] = useState(null);
   const [expandedDates, setExpandedDates] = useState({});
   const [capturing, setCapturing] = useState(false);
-  const [capturingMonthly, setCapturingMonthly] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState('');
   const [activeTab, setActiveTab] = useState('history'); // 'history' | 'upcoming'
   const [copiedText, setCopiedText] = useState('');
@@ -87,11 +85,16 @@ export default function CustomerStatementView() {
     if (!targetElement) return;
     try {
       setCapturing(true);
+      // Wait for React to omit the day-by-day schedule table so downloaded PNG is the compact normal invoice
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const canvas = await html2canvas(targetElement, {
         scale: 1.5,
         backgroundColor: '#ffffff',
         useCORS: true,
         logging: false,
+        scrollX: 0,
+        scrollY: 0,
+        windowWidth: 1200,
         ignoreElements: (el) => {
           if (!el || !el.tagName) return false;
           const tag = el.tagName.toUpperCase();
@@ -110,37 +113,6 @@ export default function CustomerStatementView() {
       alert('Could not download invoice: ' + err.message);
     } finally {
       setCapturing(false);
-    }
-  };
-
-  const handleDownloadFullMonthlyInvoice = async () => {
-    const targetElement = monthlyInvoiceRef.current;
-    if (!targetElement) return;
-    try {
-      setCapturingMonthly(true);
-      const canvas = await html2canvas(targetElement, {
-        scale: 1.5,
-        backgroundColor: '#ffffff',
-        useCORS: true,
-        logging: false,
-        ignoreElements: (el) => {
-          if (!el || !el.tagName) return false;
-          const tag = el.tagName.toUpperCase();
-          if (tag === 'HTML' || tag === 'HEAD' || tag === 'BODY' || tag === 'STYLE' || tag === 'LINK') return false;
-          return !(el === targetElement || targetElement.contains(el) || el.contains(targetElement));
-        }
-      });
-      const customerClean = (customer?.name || 'Customer').replace(/[^a-zA-Z0-9]/g, '_');
-      const periodClean = (data?.periodLabel || bill?.billingMonth || selectedMonth || 'Monthly_Invoice').replace(/[^a-zA-Z0-9]/g, '_');
-      const link = document.createElement('a');
-      link.download = `Monthly_Invoice_${customerClean}_${periodClean}.png`;
-      link.href = canvas.toDataURL('image/png');
-      link.click();
-    } catch (err) {
-      console.error('Download monthly invoice error:', err);
-      alert('Could not download full monthly invoice: ' + err.message);
-    } finally {
-      setCapturingMonthly(false);
     }
   };
 
@@ -492,6 +464,19 @@ export default function CustomerStatementView() {
       }}
     >
       <style>{`
+        @media screen {
+          .offscreen-invoice-section {
+            position: fixed;
+            left: -9999px;
+            top: 0;
+            width: 720px;
+            min-width: 720px;
+            background: #ffffff;
+            color: #0f172a;
+            pointer-events: none;
+            z-index: -1;
+          }
+        }
         @media print {
           html, body, #root, .customer-statement-root, .statement-web-preview, main {
             background: #ffffff !important;
@@ -505,6 +490,17 @@ export default function CustomerStatementView() {
           }
           header, .no-print, .no-download {
             display: none !important;
+          }
+          .offscreen-invoice-section {
+            display: block !important;
+            position: static !important;
+            left: auto !important;
+            top: auto !important;
+            width: 100% !important;
+            min-width: 0 !important;
+            z-index: auto !important;
+            margin: 0 !important;
+            padding: 0 !important;
           }
           #official-full-monthly-invoice {
             display: block !important;
@@ -1298,93 +1294,9 @@ export default function CustomerStatementView() {
         </div>
 
         {/* ========================================================================= */}
-        {/* OFFICIAL MINIMIZED INVOICE FOR CUSTOMER (100% MOBILE-RESPONSIVE)          */}
+        {/* OFF-SCREEN INVOICE TEMPLATE (FOR NORMAL PNG DOWNLOAD & DETAILED PDF PRINT) */}
         {/* ========================================================================= */}
-        <section style={{
-          marginTop: '16px',
-          marginBottom: '24px'
-        }}>
-          {/* Action Header */}
-          <div className="no-print" style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '10px',
-            flexWrap: 'wrap',
-            gap: '8px',
-            padding: '0 4px'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <FileText size={18} color="#38bdf8" />
-              <h3 style={{
-                margin: 0,
-                fontSize: '1rem',
-                fontWeight: 900,
-                color: '#ffffff'
-              }}>
-                Online Invoice
-              </h3>
-              <span style={{
-                fontSize: '0.68rem',
-                fontWeight: 800,
-                padding: '2px 8px',
-                borderRadius: '4px',
-                backgroundColor: isPaid ? 'rgba(34, 197, 94, 0.15)' : 'rgba(234, 179, 8, 0.15)',
-                color: isPaid ? '#4ade80' : '#facc15',
-                border: `1px solid ${isPaid ? '#22c55e' : '#eab308'}`
-              }}>
-                {isPaid ? 'PAID ✓' : (bill ? 'PAYMENT DUE' : 'OFFICIAL BILL')}
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
-              <button
-                type="button"
-                onClick={handleDownloadFullMonthlyInvoice}
-                disabled={capturingMonthly}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '7px 12px',
-                  backgroundColor: '#0284c7',
-                  color: '#ffffff',
-                  border: 'none',
-                  borderRadius: '6px',
-                  fontWeight: 800,
-                  fontSize: '0.78rem',
-                  cursor: 'pointer',
-                  boxShadow: '0 2px 8px rgba(2, 132, 199, 0.3)'
-                }}
-              >
-                <Download size={13} color="#ffffff" />
-                <span>{capturingMonthly ? 'Saving...' : 'Download Picture'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handlePrint}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                  padding: '7px 10px',
-                  backgroundColor: '#1e293b',
-                  color: '#e2e8f0',
-                  border: '1px solid #334155',
-                  borderRadius: '6px',
-                  fontWeight: 700,
-                  fontSize: '0.78rem',
-                  cursor: 'pointer'
-                }}
-              >
-                <Printer size={13} color="#94a3b8" />
-                <span>Print</span>
-              </button>
-            </div>
-          </div>
-
-          {/* MINIMIZED WHITE INVOICE (VISIBLE & FIT FOR ALL MOBILE SCREENS) */}
+        <section className="offscreen-invoice-section">
           <div
             id="official-full-monthly-invoice"
             ref={monthlyInvoiceRef}
@@ -1393,11 +1305,10 @@ export default function CustomerStatementView() {
               color: '#0f172a',
               borderRadius: '10px',
               border: '1px solid #cbd5e1',
-              padding: '14px 12px',
+              padding: '16px 18px',
               width: '100%',
-              maxWidth: '680px',
+              maxWidth: '720px',
               margin: '0 auto',
-              boxShadow: '0 2px 14px rgba(0, 0, 0, 0.15)',
               fontFamily: 'system-ui, -apple-system, sans-serif',
               boxSizing: 'border-box',
               overflow: 'hidden'
@@ -1614,8 +1525,8 @@ export default function CustomerStatementView() {
               </div>
             </div>
 
-            {/* Date-Wise Delivered / Scheduled Products Breakdown (Visible on Invoice, Download & Print PDF) */}
-            {printableDays && printableDays.length > 0 && (() => {
+            {/* Date-Wise Delivered / Scheduled Products Breakdown (Included in Detailed Print PDF, omitted in Normal Invoice Download) */}
+            {!capturing && printableDays && printableDays.length > 0 && (() => {
               const deliveredDaysOnly = printableDays.filter(d => d.status === 'DELIVERED');
               const hasDeliveredDays = deliveredDaysOnly.length > 0;
               const totalDeliveredPkts = deliveredDaysOnly.reduce((acc, d) => acc + Number(d.totalItems || 0), 0);
