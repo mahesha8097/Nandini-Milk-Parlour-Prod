@@ -81,6 +81,9 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
   const [items, setItems] = useState([]); // Array of { productId, productName, variantLabel, unitVolumeLitres, unitPrice, quantity, days, startDate, endDate, selectedDays }
   const [existingPaidAmount, setExistingPaidAmount] = useState(0);
   const [savedBillNumber, setSavedBillNumber] = useState(null);
+  const [monthBills, setMonthBills] = useState([]);
+  const [selectedBillId, setSelectedBillId] = useState(null);
+  const [isAddonMode, setIsAddonMode] = useState(false);
 
   // Delivery Charge Calculation Rule Key: 'COMBINED_DAILY' (1L of two different milks = ₹3/day) or 'PER_PACKET' (₹2 per packet)
   const [deliveryRuleMode, setDeliveryRuleMode] = useState('COMBINED_DAILY');
@@ -152,9 +155,13 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     }
   }, [initialCustomerId, customers]);
 
-  const refreshCustomerDuesForMonth = (custId, month) => {
+  const refreshCustomerDuesForMonth = (custId, month, billId = null, addonMode = false) => {
     setExistingPaidAmount(0);
-    api.get(`/customers/${custId}/dues?month=${month}`)
+    const params = new URLSearchParams({ month });
+    if (billId) params.set('bill_id', billId);
+    else if (addonMode) params.set('mode', 'addon');
+
+    api.get(`/customers/${custId}/dues?${params.toString()}`)
       .then(res => {
         if (res) {
           const freshAdv = Number(res.advance_for_month ?? res.advance_balance ?? res.surplus_advance ?? 0);
@@ -419,9 +426,137 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     });
   };
 
+  const extractBillProductIds = (billRow) => {
+    const ids = new Set();
+    if (!billRow?.items_json) return ids;
+    try {
+      const parsed = typeof billRow.items_json === 'string' ? JSON.parse(billRow.items_json) : billRow.items_json;
+      if (Array.isArray(parsed)) {
+        parsed.forEach(it => {
+          const pid = Number(it.product_id || it.productId);
+          if (pid) ids.add(pid);
+        });
+      }
+    } catch (e) {}
+    return ids;
+  };
+
+  const applySelectedBillToEditor = (billRow, cust, prodList, yearMonth, allActiveBills = monthBills) => {
+    if (!billRow) return;
+    const addonFlag = billRow.billing_type === 'PREPAID_ADDON';
+    setSelectedBillId(billRow.id);
+    setSavedBillNumber(billRow.bill_number || null);
+    setIsAddonMode(addonFlag);
+    refreshCustomerDuesForMonth(cust.id, yearMonth, billRow.id, addonFlag);
+
+    if (!billRow.items_json) return;
+    try {
+      const parsed = typeof billRow.items_json === 'string' ? JSON.parse(billRow.items_json) : billRow.items_json;
+      if (!parsed) return;
+      const pad = (n) => String(n).padStart(2, '0');
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const hasOnlyDelivered = parsed.every(it => it.is_delivered || it.frequency === 'DELIVERED');
+        if (!hasOnlyDelivered) {
+          const mappedFromBill = mapSavedBillItems(parsed, cust, prodList, yearMonth);
+          // Only auto-append unbilled subscriptions onto primary bill when no add-on bill exists & primary bill isn't settled
+          const hasAddonBills = allActiveBills.some(b => b.billing_type === 'PREPAID_ADDON');
+          const primarySettled = Number(billRow.paid_amount || 0) > 0 || billRow.status === 'PAID' || billRow.status === 'ADVANCE_PAID';
+          if (!addonFlag && !hasAddonBills && !primarySettled) {
+            const billedProdIds = new Set();
+            allActiveBills.forEach(b => extractBillProductIds(b).forEach(pid => billedProdIds.add(String(pid))));
+            mappedFromBill.forEach(m => billedProdIds.add(String(m.productId)));
+            const extraNewSubs = mapCustomerSubscriptions(
+              (cust?.subscriptions || []).filter(s => !billedProdIds.has(String(s.product_id))),
+              prodList,
+              yearMonth
+            );
+            setItems([...mappedFromBill, ...extraNewSubs]);
+          } else {
+            setItems(mappedFromBill);
+          }
+        }
+      } else if (parsed.selected_days && Array.isArray(parsed.selected_days)) {
+        const savedDays = parsed.selected_days.map(Number);
+        setItems(prev => prev.map((it) => ({
+          ...it,
+          days: savedDays.length,
+          startDate: `${yearMonth}-${pad(savedDays[0])}`,
+          endDate: `${yearMonth}-${pad(savedDays[savedDays.length - 1])}`,
+          selectedDays: savedDays,
+          dayQuantities: {}
+        })));
+      }
+    } catch (e) {}
+  };
+
+  const loadCustomerMonthBills = (cust, prodList, yearMonth) => {
+    setMonthBills([]);
+    setSelectedBillId(null);
+    setSavedBillNumber(null);
+    setIsAddonMode(false);
+    refreshCustomerDuesForMonth(cust.id, yearMonth);
+
+    api.get(`/bills?customer_id=${cust.id}&month=${yearMonth}`)
+      .then(res => {
+        const bills = Array.isArray(res) ? res : (res?.data || []);
+        const activeBills = bills.filter(b => b.status !== 'CANCELLED');
+        setMonthBills(activeBills);
+        if (activeBills.length > 0) {
+          const preferred =
+            activeBills.find(b => b.billing_type === 'PREPAID_ADDON' && b.status !== 'PAID' && b.status !== 'ADVANCE_PAID') ||
+            activeBills.find(b => b.status !== 'PAID' && b.status !== 'ADVANCE_PAID') ||
+            activeBills[0];
+          applySelectedBillToEditor(preferred, cust, prodList, yearMonth, activeBills);
+        }
+      })
+      .catch(() => { });
+  };
+
+  const handleStartNewAddonBill = () => {
+    if (!selectedCustomer) return;
+    setSelectedBillId(null);
+    setSavedBillNumber(null);
+    setIsAddonMode(true);
+    refreshCustomerDuesForMonth(selectedCustomer.id, selectedMonth, null, true);
+
+    const alreadyBilledIds = new Set();
+    monthBills.forEach(b => extractBillProductIds(b).forEach(pid => alreadyBilledIds.add(String(pid))));
+
+    const unbilledSubs = (selectedCustomer.subscriptions || []).filter(s => !alreadyBilledIds.has(String(s.product_id)));
+    if (unbilledSubs.length > 0) {
+      setItems(mapCustomerSubscriptions(unbilledSubs, products, selectedMonth));
+    } else if (products.length > 0) {
+      const nonMilkSub = (selectedCustomer.subscriptions || []).find(s => (s.category || '').toLowerCase() !== 'milk');
+      if (nonMilkSub) {
+        setItems(mapCustomerSubscriptions([nonMilkSub], products, selectedMonth));
+      } else {
+        const curdOrOtherProd = products.find(p => (p.category || '').toLowerCase() !== 'milk') || products[0];
+        const pad = (n) => String(n).padStart(2, '0');
+        const allDays = getDaysArray(defaultMonthDays);
+        setItems([{
+          productId: curdOrOtherProd.id,
+          productName: curdOrOtherProd.name,
+          variantLabel: curdOrOtherProd.variant_label,
+          unitVolumeLitres: Number(curdOrOtherProd.unit_volume_litres) || 0.5,
+          unitPrice: Number(curdOrOtherProd.selling_price) || 0,
+          quantity: 1,
+          category: curdOrOtherProd.category || 'Curd',
+          deliveryChargeType: curdOrOtherProd.delivery_charge_type || 'FIXED_PER_UNIT',
+          fixedDeliveryCharge: Number(curdOrOtherProd.fixed_delivery_charge) || 0,
+          days: defaultMonthDays,
+          startDate: `${selectedMonth}-01`,
+          endDate: `${selectedMonth}-${pad(defaultMonthDays)}`,
+          selectedDays: allDays,
+          dayQuantities: {}
+        }]);
+      }
+    }
+    setToastMsg('🆕 Creating a separate Add-on Advance Bill. Configure only the new product(s) & dates, then Save.');
+    setTimeout(() => setToastMsg(''), 5000);
+  };
+
   const handleSelectCustomer = (custId, custList = customers, prodList = products, targetMonth = selectedMonth) => {
     setSelectedCustomerId(custId);
-    setSavedBillNumber(null);
     const cust = custList.find(c => String(c.id) === String(custId));
     if (!cust) return;
 
@@ -449,56 +584,11 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
       }]);
     }
 
-    // Fetch latest reconciled dues and surplus advance for customer & target month
-    refreshCustomerDuesForMonth(custId, targetMonth);
-
-    // Auto-load saved custom calendar schedule if a bill was already generated/saved for this customer and month
-    api.get(`/bills?customer_id=${custId}&month=${targetMonth}`)
-      .then(res => {
-        const bills = Array.isArray(res) ? res : (res?.data || []);
-        if (bills.length > 0 && bills[0].bill_number) {
-          setSavedBillNumber(bills[0].bill_number);
-        }
-        if (bills.length > 0 && bills[0].items_json) {
-          try {
-            const parsed = typeof bills[0].items_json === 'string' ? JSON.parse(bills[0].items_json) : bills[0].items_json;
-            if (parsed) {
-              const pad = (n) => String(n).padStart(2, '0');
-              if (Array.isArray(parsed) && parsed.length > 0) {
-                // If bill only had delivered milk or no active subscription items, do NOT wipe out customer's active subscriptions!
-                const hasOnlyDelivered = parsed.every(it => it.is_delivered || it.frequency === 'DELIVERED');
-                if (!hasOnlyDelivered) {
-                  const mappedFromBill = mapSavedBillItems(parsed, cust, prodList, targetMonth);
-                  // Preserve newly added active subscriptions not yet present in the saved bill's items_json
-                  const savedProdIds = new Set(mappedFromBill.map(m => String(m.productId)));
-                  const extraNewSubs = mapCustomerSubscriptions(
-                    (cust.subscriptions || []).filter(s => !savedProdIds.has(String(s.product_id))),
-                    prodList,
-                    targetMonth
-                  );
-                  setItems([...mappedFromBill, ...extraNewSubs]);
-                }
-              } else if (parsed.selected_days && Array.isArray(parsed.selected_days)) {
-                const savedDays = parsed.selected_days.map(Number);
-                setItems(prev => prev.map((it) => ({
-                  ...it,
-                  days: savedDays.length,
-                  startDate: `${targetMonth}-${pad(savedDays[0])}`,
-                  endDate: `${targetMonth}-${pad(savedDays[savedDays.length - 1])}`,
-                  selectedDays: savedDays,
-                  dayQuantities: {}
-                })));
-              }
-            }
-          } catch (e) { }
-        }
-      })
-      .catch(() => { });
+    loadCustomerMonthBills(cust, prodList, targetMonth);
   };
 
   const handleMonthChange = (newMonth) => {
     setSelectedMonth(newMonth);
-    setSavedBillNumber(null);
     const [year, month] = newMonth.split('-').map(Number);
     const totalDays = new Date(year, month, 0).getDate();
     setDefaultMonthDays(totalDays);
@@ -518,49 +608,8 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
       })));
     }
 
-    if (selectedCustomerId) {
-      api.get(`/bills?customer_id=${selectedCustomerId}&month=${newMonth}`)
-        .then(res => {
-          const bills = Array.isArray(res) ? res : (res?.data || []);
-          if (bills.length > 0 && bills[0].bill_number) {
-            setSavedBillNumber(bills[0].bill_number);
-          }
-          if (bills.length > 0 && bills[0].items_json) {
-            try {
-              const parsed = typeof bills[0].items_json === 'string' ? JSON.parse(bills[0].items_json) : bills[0].items_json;
-              if (parsed) {
-                const pad = (n) => String(n).padStart(2, '0');
-                if (Array.isArray(parsed) && parsed.length > 0) {
-                  const hasOnlyDelivered = parsed.every(it => it.is_delivered || it.frequency === 'DELIVERED');
-                  if (!hasOnlyDelivered) {
-                    const mappedFromBill = mapSavedBillItems(parsed, cust, products, newMonth);
-                    const savedProdIds = new Set(mappedFromBill.map(m => String(m.productId)));
-                    const extraNewSubs = mapCustomerSubscriptions(
-                      (cust?.subscriptions || []).filter(s => !savedProdIds.has(String(s.product_id))),
-                      products,
-                      newMonth
-                    );
-                    setItems([...mappedFromBill, ...extraNewSubs]);
-                  }
-                } else if (parsed.selected_days && Array.isArray(parsed.selected_days)) {
-                  const savedDays = parsed.selected_days.map(Number);
-                  setItems(prev => prev.map((it) => ({
-                    ...it,
-                    days: savedDays.length,
-                    startDate: `${newMonth}-${pad(savedDays[0])}`,
-                    endDate: `${newMonth}-${pad(savedDays[savedDays.length - 1])}`,
-                    selectedDays: savedDays,
-                    dayQuantities: {}
-                  })));
-                }
-              }
-            } catch (e) { }
-          }
-        })
-        .catch(() => { });
-
-      // Also refresh customer's reconciled dues and surplus advance for the new month
-      refreshCustomerDuesForMonth(selectedCustomerId, newMonth);
+    if (cust) {
+      loadCustomerMonthBills(cust, products, newMonth);
     }
   };
 
@@ -1430,6 +1479,8 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
       }
 
       const payload = {
+        bill_id: selectedBillId || undefined,
+        billing_type: isAddonMode ? 'PREPAID_ADDON' : (selectedCustomer.billing_type || 'PREPAID'),
         customer_id: selectedCustomer.id,
         billing_month: selectedMonth,
         selected_days: Array.from(allSelectedDays).sort((a, b) => a - b),
@@ -1441,12 +1492,21 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
         advance_adjusted: advanceAdjusted,
         net_payable: netPayable,
         previous_due: customerPending || 0,
-        notes: `Monthly Advance Bill (${selectedMonth}, ${scheduledMilkDaysCount} active milk days scheduled${noMilkDaysCount > 0 ? `, ${noMilkDaysCount} days off` : ''})`
+        notes: `${isAddonMode ? 'Add-on Advance Bill' : 'Monthly Advance Bill'} (${selectedMonth}, ${scheduledMilkDaysCount} active days scheduled${noMilkDaysCount > 0 ? `, ${noMilkDaysCount} days off` : ''})`
       };
 
       const saveRes = await api.post('/bills/save-advance-schedule', payload);
       if (saveRes?.bill?.bill_number) {
         setSavedBillNumber(saveRes.bill.bill_number);
+      }
+      if (saveRes?.bill?.id) {
+        setSelectedBillId(saveRes.bill.id);
+        api.get(`/bills?customer_id=${selectedCustomer.id}&month=${selectedMonth}`)
+          .then(res => {
+            const bills = Array.isArray(res) ? res : (res?.data || []);
+            setMonthBills(bills.filter(b => b.status !== 'CANCELLED'));
+          })
+          .catch(() => {});
       }
       if (!silent) {
         setToastMsg(`✅ Saved! ${scheduledMilkDaysCount} milk days scheduled (₹${grossTotalBill.toFixed(2)}). Delivery schedule updated.`);
@@ -1731,7 +1791,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     const hostOrigin = (window.location.origin && !window.location.origin.includes('localhost'))
       ? window.location.origin
       : 'https://nandini-milk-parlour-prod.vercel.app';
-    const statementUrl = `${hostOrigin}/#orders?c=${selectedCustomer.id}&m=${selectedMonth}`;
+    const statementUrl = `${hostOrigin}/#orders?c=${selectedCustomer.id}&m=${selectedMonth}${selectedBillId ? `&b=${selectedBillId}` : ''}`;
 
     const totalToPay = totalAmountToPay;
 
@@ -2192,6 +2252,89 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
             </button>
           </div>
         </div>
+
+        {/* Monthly Bills Switcher & Separate Add-on Invoice Creator */}
+        {selectedCustomer && (monthBills.length > 0 || isAddonMode) && (
+          <div style={{
+            marginTop: '12px',
+            padding: '10px 12px',
+            background: '#f8fafc',
+            border: '1px solid #cbd5e1',
+            borderRadius: '8px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '8px'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '0.75rem', fontWeight: '800', color: '#475569' }}>
+                {selectedMonth} Invoices:
+              </span>
+              {monthBills.map(b => {
+                const active = !isAddonMode ? (b.id === selectedBillId) : (b.id === selectedBillId);
+                const unpaid = Math.max(0, Number(b.net_payable || 0) - Number(b.paid_amount || 0));
+                const isBAddon = b.billing_type === 'PREPAID_ADDON';
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => applySelectedBillToEditor(b, selectedCustomer, products, selectedMonth, monthBills)}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: '6px',
+                      fontSize: '0.75rem',
+                      fontWeight: '800',
+                      cursor: 'pointer',
+                      border: active ? '2px solid #2563eb' : '1px solid #cbd5e1',
+                      background: active ? '#eff6ff' : '#ffffff',
+                      color: active ? '#1d4ed8' : '#334155',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px'
+                    }}
+                  >
+                    <span>{b.bill_number}</span>
+                    <span style={{
+                      fontSize: '0.68rem',
+                      padding: '1px 5px',
+                      borderRadius: '4px',
+                      background: isBAddon ? '#ede9fe' : '#e2e8f0',
+                      color: isBAddon ? '#5b21b6' : '#475569'
+                    }}>
+                      {isBAddon ? 'Add-on' : 'Monthly'}
+                    </span>
+                    <span style={{ color: unpaid > 0 ? '#dc2626' : '#16a34a' }}>
+                      {unpaid > 0 ? `₹${unpaid.toFixed(0)} Due` : 'PAID'}
+                    </span>
+                  </button>
+                );
+              })}
+              {isAddonMode && !selectedBillId && (
+                <span style={{
+                  padding: '4px 10px',
+                  borderRadius: '6px',
+                  fontSize: '0.75rem',
+                  fontWeight: '800',
+                  background: '#ede9fe',
+                  color: '#5b21b6',
+                  border: '2px solid #7c3aed'
+                }}>
+                  New Add-on Invoice (Unsaved)
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={handleStartNewAddonBill}
+              className="btn btn-outline btn-sm"
+              style={{ fontWeight: '800', color: '#6d28d9', borderColor: '#c4b5fd', background: '#f5f3ff', fontSize: '0.75rem' }}
+              title="Generate a separate advance invoice for a mid-month add-on subscription without mixing it into the main monthly bill"
+            >
+              + New Add-on Advance Bill
+            </button>
+          </div>
+        )}
 
         {/* Product Items Quick Edit Bar with Date / Days & Calendar Picker */}
         <div style={{ marginTop: '14px', display: 'flex', flexDirection: 'column', gap: '10px', borderTop: '1px solid #e2e8f0', paddingTop: '14px' }}>
@@ -3636,7 +3779,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
                 Category: <strong>{selectedCustomer?.customer_category === 'BULK_HOTEL' ? 'Bulk / Commercial' : 'Household'}</strong>
               </div>
               <div style={{ fontSize: '0.78rem', color: '#475569' }}>
-                Plan: <strong>Prepaid (Advance)</strong>
+                Plan: <strong>{isAddonMode ? 'Prepaid (Add-on Advance)' : 'Prepaid (Advance)'}</strong>
               </div>
               <div style={{ fontSize: '0.78rem', color: '#475569' }}>
                 Schedule: <strong style={{ color: '#0054a6' }}>{scheduledMilkDaysCount} Scheduled Days</strong>
@@ -3703,7 +3846,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '14px' }}>
             <div style={{ width: '310px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '12px 14px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}>
-                <span style={{ color: '#64748b' }}>Sub Total (Milk):</span>
+                <span style={{ color: '#64748b' }}>{calculatedItems.some(it => (it.category || '').toLowerCase() !== 'milk') ? 'Sub Total (Products):' : 'Sub Total (Milk):'}</span>
                 <span style={{ fontWeight: '600' }}>₹{totalMilkSubtotal.toFixed(2)}</span>
               </div>
 

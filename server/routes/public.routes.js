@@ -122,12 +122,12 @@ router.get('/statement', async (req, res) => {
         }
       }
 
-      // 1. Try exact match on billing_month (for monthly bills or exact range)
+      // 1. Try exact match on billing_month (prioritize pending/partially-paid bills, including add-on invoices)
       if (!bill && targetMonth) {
         bill = await db.prepare(`
           SELECT * FROM bills 
-          WHERE customer_id = ? AND billing_month = ?
-          ORDER BY id DESC LIMIT 1
+          WHERE customer_id = ? AND billing_month = ? AND status != 'CANCELLED'
+          ORDER BY CASE WHEN status IN ('PENDING', 'PARTIALLY_PAID') THEN 0 ELSE 1 END, id DESC LIMIT 1
         `).get(customer.id, targetMonth);
       }
 
@@ -172,6 +172,7 @@ router.get('/statement', async (req, res) => {
     const hasScheduledBill = Boolean(
       bill && (
         bill.billing_type === 'PREPAID' ||
+        bill.billing_type === 'PREPAID_ADDON' ||
         (bill.notes && bill.notes.includes('Advance Bill')) ||
         (bill.items_json && (bill.items_json.includes('selected_days') || bill.items_json.includes('selectedDays')))
       )
@@ -303,11 +304,26 @@ router.get('/statement', async (req, res) => {
       ORDER BY d.delivery_date DESC, d.id ASC
     `).all(customer.id, startDate, endDate);
 
+    // When viewing one of multiple bills in the same month (e.g. a PREPAID_ADDON Curd bill),
+    // scope deliveries and subscriptions to ONLY the products covered by the selected bill.
+    let billScopedProductIds = null;
+    if (bill && bill.items_json && (bill.billing_type === 'PREPAID_ADDON' || availableBills.filter(ab => ab.billingMonth === bill.billing_month).length > 1)) {
+      const { extractProductIdsFromBill } = require('../services/billingService');
+      const extracted = extractProductIdsFromBill(bill);
+      if (extracted.size > 0) {
+        billScopedProductIds = extracted;
+      }
+    }
+
+    const scopedDeliveryRows = billScopedProductIds
+      ? deliveryRows.filter(row => billScopedProductIds.has(Number(row.product_id)))
+      : deliveryRows;
+
     // Group actual deliveries by date
     const deliveriesByDate = {};
     const isHouse = customer.customer_category === 'HOUSE';
 
-    for (const row of deliveryRows) {
+    for (const row of scopedDeliveryRows) {
       if (!deliveriesByDate[row.delivery_date]) {
         deliveriesByDate[row.delivery_date] = [];
       }
@@ -366,7 +382,7 @@ router.get('/statement', async (req, res) => {
         AND (s.end_date IS NULL OR s.end_date = '' OR s.end_date >= ?)
     `).all(customer.id, endDate, startDate);
 
-    const allCustomerSubs = (subscriptions && subscriptions.length > 0)
+    const rawAllCustomerSubs = (subscriptions && subscriptions.length > 0)
       ? subscriptions
       : await db.prepare(`
           SELECT s.*, p.name as product_name, p.category, p.variant_label, p.unit_volume_litres, p.selling_price, p.fixed_delivery_charge, p.delivery_charge_type
@@ -374,6 +390,18 @@ router.get('/statement', async (req, res) => {
           JOIN products p ON s.product_id = p.id
           WHERE s.customer_id = ? AND s.is_active = 1
         `).all(customer.id);
+
+    const allCustomerSubs = billScopedProductIds
+      ? (rawAllCustomerSubs || []).filter(s => billScopedProductIds.has(Number(s.product_id)))
+      : (rawAllCustomerSubs || []);
+
+    if (billScopedProductIds) {
+      for (let i = subscriptions.length - 1; i >= 0; i--) {
+        if (!billScopedProductIds.has(Number(subscriptions[i].product_id))) {
+          subscriptions.splice(i, 1);
+        }
+      }
+    }
 
     const formattedSubscriptions = (allCustomerSubs || []).map(s => ({
       id: s.id,

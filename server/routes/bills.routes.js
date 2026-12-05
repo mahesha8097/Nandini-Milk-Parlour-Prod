@@ -107,6 +107,8 @@ router.post('/generate-advance-monthly', requireAdmin, async (req, res) => {
 router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
   try {
     const {
+      bill_id,
+      billing_type,
       customer_id,
       billing_month,
       selected_days,
@@ -143,17 +145,31 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
     const finalAdvAdj = parseFloat(Number(advance_adjusted || 0).toFixed(2));
     const finalNet = parseFloat(Number(net_payable !== undefined ? net_payable : (finalGross - finalAdvAdj)).toFixed(2));
 
-    const billDate = `${billing_month}-01`;
-    const dueDate = `${billing_month}-05`;
+    const requestedBillId = bill_id ? parseInt(bill_id, 10) : null;
+    let existingBill = null;
+    if (requestedBillId) {
+      existingBill = await db.prepare(`
+        SELECT * FROM bills
+        WHERE id = ? AND customer_id = ? AND status != 'CANCELLED'
+      `).get(requestedBillId, customer.id);
+    } else if (billing_type !== 'PREPAID_ADDON') {
+      existingBill = await db.prepare(`
+        SELECT * FROM bills
+        WHERE customer_id = ? AND billing_month = ? AND billing_type != 'PREPAID_ADDON' AND status != 'CANCELLED'
+        ORDER BY id DESC LIMIT 1
+      `).get(customer.id, billing_month);
+    }
 
-    const customerBillingType = customer.billing_type || 'PREPAID';
+    const isAddon = billing_type === 'PREPAID_ADDON' || existingBill?.billing_type === 'PREPAID_ADDON';
+    const customerBillingType = isAddon ? 'PREPAID_ADDON' : (customer.billing_type || 'PREPAID');
 
-    // Check if a bill already exists for this customer and month
-    const existingBill = await db.prepare(`
-      SELECT * FROM bills
-      WHERE customer_id = ? AND billing_month = ?
-      ORDER BY id DESC LIMIT 1
-    `).get(customer.id, billing_month);
+    const { getLocalDateString } = require('../utils/dateUtils');
+    const todayStr = getLocalDateString();
+    const monthStartStr = `${billing_month}-01`;
+    const monthEndStr = `${billing_month}-${pad(daysInMonth)}`;
+    const billDate = existingBill?.bill_date
+      || (isAddon ? ((todayStr >= monthStartStr && todayStr <= monthEndStr) ? todayStr : monthStartStr) : monthStartStr);
+    const dueDate = existingBill?.due_date || (isAddon ? billDate : `${billing_month}-05`);
 
     const finalPrevDue = previous_due !== undefined
       ? parseFloat(Number(previous_due).toFixed(2))
@@ -246,7 +262,7 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
     });
     const itemsJsonPayload = JSON.stringify(itemsArray);
 
-    const billNotes = notes || `${customerBillingType === 'PREPAID' ? 'Monthly Advance Bill' : 'Monthly Bill'} (${billing_month}, ${scheduledCount} active days, ${(off_days || []).length} off days)`;
+    const billNotes = notes || `${isAddon ? 'Add-on Advance Bill' : (customerBillingType === 'PREPAID' ? 'Monthly Advance Bill' : 'Monthly Bill')} (${billing_month}, ${scheduledCount} active days, ${(off_days || []).length} off days)`;
 
     const billStartDate = `${billing_month}-01`;
     const billEndDate = `${billing_month}-${pad(daysInMonth)}`;
@@ -287,12 +303,8 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
       );
       savedBillId = existingBill.id;
 
-      const newBal = Math.max(0, parseFloat((finalPrevDue + remainingBillUnpaid).toFixed(2)));
-      await db.prepare(`
-        UPDATE customers
-        SET pending_balance = ?, updated_at = datetime('now', 'localtime')
-        WHERE id = ?
-      `).run(newBal, customer.id);
+      const { syncCustomerTotalPendingBalance } = require('../services/billingService');
+      await syncCustomerTotalPendingBalance(customer.id);
 
       // Reconcile customer's advance balance (wallet) if advance adjusted changed
       const oldAdv = parseFloat(existingBill.advance_adjusted) || 0;
@@ -308,14 +320,25 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
         `).run(newAdv, customer.id);
       }
     } else {
-      const { generateBillNumber, insertBillWithConflictHandling } = require('../services/billingService');
-      const billNumber = await generateBillNumber(billing_month, customer.id);
+      const { generateBillNumber, insertBillWithConflictHandling, syncCustomerTotalPendingBalance } = require('../services/billingService');
+      let parentBillNum = null;
+      if (isAddon) {
+        const primaryForParent = await db.prepare(`
+          SELECT bill_number FROM bills
+          WHERE customer_id = ? AND billing_month = ? AND billing_type IN ('PREPAID', 'POSTPAID') AND status != 'CANCELLED'
+          ORDER BY id ASC LIMIT 1
+        `).get(customer.id, billing_month);
+        parentBillNum = primaryForParent?.bill_number || `NB-${billing_month.replace('-', '')}-${String(customer.id).padStart(4, '0')}`;
+      }
+      const billNumber = isAddon
+        ? await generateBillNumber(billing_month, null, parentBillNum)
+        : await generateBillNumber(billing_month, customer.id);
 
-      // Conflict safeguard: check if a bill already exists for (customer_id, billing_month, customerBillingType)
-      const existingMatch = await db.prepare(`
+      // Conflict safeguard for primary bills only (PREPAID_ADDON allows multiple per month)
+      const existingMatch = !isAddon ? await db.prepare(`
         SELECT id, advance_adjusted, status, paid_amount FROM bills
-        WHERE customer_id = ? AND billing_month = ? AND billing_type = ?
-      `).get(customer.id, billing_month, customerBillingType);
+        WHERE customer_id = ? AND billing_month = ? AND billing_type = ? AND status != 'CANCELLED'
+      `).get(customer.id, billing_month, customerBillingType) : null;
 
       if (existingMatch) {
         await db.prepare(`
@@ -354,7 +377,9 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
       } else {
         const insertRes = await insertBillWithConflictHandling({
           initialBillNumber: billNumber,
-          nextBillNumberFn: () => generateBillNumber(billing_month),
+          nextBillNumberFn: () => isAddon
+            ? generateBillNumber(billing_month, null, parentBillNum)
+            : generateBillNumber(billing_month),
           runInsert: (bn) => db.prepare(`
             INSERT INTO bills (
               bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
@@ -388,12 +413,12 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
             billEndDate,
             customer.agent_id || req.agentId || 1
           ),
-          findConflictBill: () => db.prepare(`
+          findConflictBill: !isAddon ? () => db.prepare(`
             SELECT id, bill_number FROM bills
             WHERE customer_id = ? AND billing_month = ? AND billing_type = ?
             ORDER BY id DESC LIMIT 1
-          `).get(customer.id, billing_month, customerBillingType),
-          updateConflictBill: (fallbackId) => db.prepare(`
+          `).get(customer.id, billing_month, customerBillingType) : null,
+          updateConflictBill: !isAddon ? (fallbackId) => db.prepare(`
             UPDATE bills
             SET total_deliveries_count = ?,
                 product_subtotal = ?,
@@ -424,17 +449,12 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
             billStartDate,
             billEndDate,
             fallbackId
-          )
+          ) : null
         });
         savedBillId = insertRes.billId;
       }
 
-      const newCustPending = Math.max(0, parseFloat((finalPrevDue + finalNet).toFixed(2)));
-      await db.prepare(`
-        UPDATE customers
-        SET pending_balance = ?, updated_at = datetime('now', 'localtime')
-        WHERE id = ?
-      `).run(newCustPending, customer.id);
+      await syncCustomerTotalPendingBalance(customer.id);
 
       if (finalAdvAdj > 0) {
         const freshCustAdv = await db.prepare('SELECT advance_balance FROM customers WHERE id = ?').get(customer.id);
@@ -560,20 +580,22 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
       }
     }
 
-    // Clean up previous calendar vacations for this month before evaluating whole-customer vacation days
-    await db.prepare(`
-      UPDATE customer_vacations
-      SET status = 'CANCELLED', updated_at = datetime('now', 'localtime')
-      WHERE customer_id = ? AND status = 'ACTIVE'
-        AND start_date >= ? AND end_date <= ?
-        AND reason LIKE '%Monthly Advance Calendar%'
-    `).run(customer.id, `${billing_month}-01`, `${billing_month}-${pad(daysInMonth)}`);
+    // Only manage whole-customer calendar vacations when ALL active subscriptions are covered by this bill
+    const scheduledProductIds = new Set(productSchedules.map(ps => ps.product_id));
+    const allActiveSubsAccountedFor = subs.every(s => scheduledProductIds.has(Number(s.product_id)));
+
+    if (allActiveSubsAccountedFor && productSchedules.length > 0) {
+      await db.prepare(`
+        UPDATE customer_vacations
+        SET status = 'CANCELLED', updated_at = datetime('now', 'localtime')
+        WHERE customer_id = ? AND status = 'ACTIVE'
+          AND start_date >= ? AND end_date <= ?
+          AND reason LIKE '%Monthly Advance Calendar%'
+      `).run(customer.id, `${billing_month}-01`, `${billing_month}-${pad(daysInMonth)}`);
+    }
 
     // Only create global customer_vacations on days where EVERY active subscription is off and NO item was delivered
     if (off_days && Array.isArray(off_days) && off_days.length > 0) {
-      const scheduledProductIds = new Set(productSchedules.map(ps => ps.product_id));
-      const allActiveSubsAccountedFor = subs.every(s => scheduledProductIds.has(Number(s.product_id)));
-
       if (allActiveSubsAccountedFor && productSchedules.length > 0) {
         const eligibleOffDays = [...new Set(off_days.map(Number))]
           .filter(d => {

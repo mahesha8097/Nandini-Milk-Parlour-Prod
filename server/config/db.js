@@ -45,6 +45,7 @@ if (isProduction && process.env.DATABASE_URL) {
                 to_regclass('public.daily_indents') IS NOT NULL
                 AND to_regclass('public.idx_deliveries_date_status') IS NOT NULL
                 AND to_regclass('public.idx_bills_cust_month') IS NOT NULL
+                AND to_regclass('public.idx_bills_primary_unique') IS NOT NULL
                 AND to_regclass('public.idx_subscriptions_active_cust') IS NOT NULL
               ) AS ready
             `);
@@ -162,7 +163,9 @@ if (isProduction && process.env.DATABASE_URL) {
             ALTER TABLE bills ADD COLUMN IF NOT EXISTS start_date TEXT;
             ALTER TABLE bills ADD COLUMN IF NOT EXISTS end_date TEXT;
             ALTER TABLE bills DROP CONSTRAINT IF EXISTS bills_billing_type_check;
-            ALTER TABLE bills ADD CONSTRAINT bills_billing_type_check CHECK(billing_type IN ('PREPAID', 'POSTPAID', 'WEEKLY', 'COUPON', 'DAILY'));
+            ALTER TABLE bills ADD CONSTRAINT bills_billing_type_check CHECK(billing_type IN ('PREPAID', 'POSTPAID', 'WEEKLY', 'COUPON', 'DAILY', 'PREPAID_ADDON'));
+            ALTER TABLE bills DROP CONSTRAINT IF EXISTS bills_customer_id_billing_month_billing_type_key;
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_bills_primary_unique ON bills(customer_id, billing_month, billing_type) WHERE billing_type IN ('PREPAID', 'POSTPAID', 'COUPON', 'DAILY');
           `);
         } catch (e) {
           console.warn('Postgres bills columns init note:', e.message);
@@ -699,7 +702,7 @@ if (isProduction && process.env.DATABASE_URL) {
         bill_number TEXT UNIQUE NOT NULL,
         customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
         billing_month TEXT NOT NULL,
-        billing_type TEXT NOT NULL CHECK(billing_type IN ('PREPAID', 'POSTPAID', 'WEEKLY', 'COUPON', 'DAILY')),
+        billing_type TEXT NOT NULL CHECK(billing_type IN ('PREPAID', 'POSTPAID', 'WEEKLY', 'COUPON', 'DAILY', 'PREPAID_ADDON')),
         bill_date TEXT NOT NULL,
         due_date TEXT,
         start_date TEXT,
@@ -718,8 +721,7 @@ if (isProduction && process.env.DATABASE_URL) {
         notes TEXT,
         agent_id INTEGER DEFAULT 1,
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        UNIQUE (customer_id, billing_month, billing_type)
+        updated_at TEXT NOT NULL
       );
 
       -- Coupon Books table
@@ -972,6 +974,7 @@ if (isProduction && process.env.DATABASE_URL) {
       CREATE INDEX IF NOT EXISTS idx_deliveries_dboy ON deliveries(delivery_boy_id);
       CREATE INDEX IF NOT EXISTS idx_bills_month ON bills(billing_month);
       CREATE INDEX IF NOT EXISTS idx_bills_cust ON bills(customer_id);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_bills_primary_unique ON bills(customer_id, billing_month, billing_type) WHERE billing_type IN ('PREPAID', 'POSTPAID', 'COUPON', 'DAILY');
       CREATE INDEX IF NOT EXISTS idx_payments_cust ON payments(customer_id);
       CREATE INDEX IF NOT EXISTS idx_ledger_cust ON customer_ledger(customer_id);
       CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(expense_date);
@@ -1139,9 +1142,9 @@ if (isProduction && process.env.DATABASE_URL) {
         db.prepare("ALTER TABLE bills ADD COLUMN end_date TEXT").run();
       }
 
-      // Check if bills table in SQLite needs DAILY billing_type
+      // Check if bills table in SQLite needs PREPAID_ADDON billing_type & partial primary index
       const billSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='bills'").get()?.sql || '';
-      if (!billSql.includes("'DAILY'")) {
+      if (!billSql.includes("'PREPAID_ADDON'")) {
         db.exec('PRAGMA foreign_keys=OFF;');
         db.exec('BEGIN TRANSACTION;');
         db.exec(`
@@ -1150,7 +1153,7 @@ if (isProduction && process.env.DATABASE_URL) {
             bill_number TEXT UNIQUE NOT NULL,
             customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
             billing_month TEXT NOT NULL,
-            billing_type TEXT NOT NULL CHECK(billing_type IN ('PREPAID', 'POSTPAID', 'WEEKLY', 'COUPON', 'DAILY')),
+            billing_type TEXT NOT NULL CHECK(billing_type IN ('PREPAID', 'POSTPAID', 'WEEKLY', 'COUPON', 'DAILY', 'PREPAID_ADDON')),
             bill_date TEXT NOT NULL,
             due_date TEXT,
             start_date TEXT,
@@ -1169,8 +1172,7 @@ if (isProduction && process.env.DATABASE_URL) {
             notes TEXT,
             agent_id INTEGER DEFAULT 1,
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            UNIQUE (customer_id, billing_month, billing_type)
+            updated_at TEXT NOT NULL
           );
 
           INSERT INTO bills_new (
@@ -1188,6 +1190,9 @@ if (isProduction && process.env.DATABASE_URL) {
 
           DROP TABLE bills;
           ALTER TABLE bills_new RENAME TO bills;
+          CREATE INDEX IF NOT EXISTS idx_bills_month ON bills(billing_month);
+          CREATE INDEX IF NOT EXISTS idx_bills_cust ON bills(customer_id);
+          CREATE UNIQUE INDEX IF NOT EXISTS idx_bills_primary_unique ON bills(customer_id, billing_month, billing_type) WHERE billing_type IN ('PREPAID', 'POSTPAID', 'COUPON', 'DAILY');
         `);
         db.exec('COMMIT;');
         db.exec('PRAGMA foreign_keys=ON;');

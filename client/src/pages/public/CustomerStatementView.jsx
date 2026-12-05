@@ -457,7 +457,7 @@ export default function CustomerStatementView() {
   }
 
   const { customer, parlour, bill, summary, days, availableBills, payments, subscriptions } = data;
-  const isPrepaid = (data.billingType === 'PREPAID' || (summary && summary.billingType === 'PREPAID'));
+  const isPrepaid = (data.billingType === 'PREPAID' || bill?.billingType === 'PREPAID_ADDON' || (summary && summary.billingType === 'PREPAID'));
   const isWeekly = Boolean(data.isWeekly || (bill && bill.billingType === 'WEEKLY') || customer?.billingType === 'WEEKLY');
   const monthBillValue = (bill ? Number(bill.grossAmount) : Number(summary.monthBillGross || summary.totalDeliveryAmount || 0));
   const advanceSettledValue = (bill ? Number(bill.advanceAdjusted) : Number(summary.advanceAdjusted || 0));
@@ -465,7 +465,7 @@ export default function CustomerStatementView() {
   const thisMonthNet = Math.max(0, parseFloat((monthBillValue - advanceSettledValue - billPaidValue).toFixed(2)));
   const rawPrevDue = Number(bill?.previousDue !== undefined ? bill.previousDue : (summary?.previousDue || 0));
   const custPending = Number(customer?.pendingBalance || 0);
-  const previousDueValue = rawPrevDue > 0
+  const previousDueValue = (bill && bill.previousDue !== undefined)
     ? rawPrevDue
     : Math.max(0, parseFloat((custPending - thisMonthNet).toFixed(2)));
   const billUnpaidBase = bill?.netPayable !== undefined ? Math.max(0, parseFloat((Number(bill.netPayable) - billPaidValue).toFixed(2))) : thisMonthNet;
@@ -473,8 +473,8 @@ export default function CustomerStatementView() {
     ? billUnpaidBase
     : parseFloat((thisMonthNet + previousDueValue).toFixed(2));
   const netPayableValue = totalAmountToPay;
-  const isPaid = (netPayableValue === 0 && Number(customer?.pendingBalance || 0) === 0) ||
-                 (bill && (bill.status === 'PAID' || bill.status === 'ADVANCE_PAID') && netPayableValue === 0);
+  const isPaid = (netPayableValue === 0 && (bill ? true : custPending === 0)) ||
+                 (bill && (bill.status === 'PAID' || bill.status === 'ADVANCE_PAID') && billUnpaidBase === 0 && rawPrevDue === 0);
 
   const handleCopy = (text, label) => {
     if (navigator.clipboard) {
@@ -1585,7 +1585,7 @@ export default function CustomerStatementView() {
                   Route: <strong>{customer.route || 'Route 2'}</strong>
                 </div>
                 <div style={{ fontSize: '0.74rem', color: '#475569' }}>
-                  Plan: <strong>{isPrepaid ? 'Prepaid (Advance)' : (isWeekly ? 'Weekly' : 'Postpaid')}</strong>
+                  Plan: <strong>{bill?.billingType === 'PREPAID_ADDON' ? 'Prepaid (Add-on Advance)' : (isPrepaid ? 'Prepaid (Advance)' : (isWeekly ? 'Weekly' : 'Postpaid'))}</strong>
                 </div>
                 <div style={{ fontSize: '0.74rem', color: '#475569' }}>
                   Schedule: <strong style={{ color: '#0054a6' }}>{summary.totalScheduledDays || summary.totalDeliveredDays || days.length || 30} Days (Daily)</strong>

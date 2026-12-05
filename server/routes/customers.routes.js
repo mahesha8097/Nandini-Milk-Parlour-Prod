@@ -278,8 +278,12 @@ router.get('/:id/dues', verifyToken, async (req, res) => {
     }
 
     const targetMonth = req.query.month || new Date().toISOString().slice(0, 7);
+    const requestedBillId = req.query.bill_id ? parseInt(req.query.bill_id, 10) : null;
+    const isAddonMode = req.query.mode === 'addon';
+
     const { calculateCustomerPendingDues } = require('../services/billingService');
     const duesInfo = await calculateCustomerPendingDues(customerId, {
+      excludeBillId: requestedBillId || null,
       upToBillDate: `${targetMonth}-01`
     });
 
@@ -296,7 +300,14 @@ router.get('/:id/dues', verifyToken, async (req, res) => {
     `).all(customerId);
 
     const currentWalletAdvance = Number(freshCustomer?.advance_balance || 0);
-    const existingMonthBill = req.query.month ? bills.find(b => b.billing_month === targetMonth) : null;
+    let existingMonthBill = null;
+    if (requestedBillId) {
+      existingMonthBill = bills.find(b => Number(b.id) === requestedBillId) || null;
+    } else if (!isAddonMode && req.query.month) {
+      existingMonthBill = bills.find(b => b.billing_month === targetMonth && b.billing_type !== 'PREPAID_ADDON')
+        || bills.find(b => b.billing_month === targetMonth)
+        || null;
+    }
     const advanceForMonth = existingMonthBill
       ? parseFloat((currentWalletAdvance + Number(existingMonthBill.advance_adjusted || 0)).toFixed(2))
       : currentWalletAdvance;

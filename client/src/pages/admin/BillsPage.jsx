@@ -422,6 +422,7 @@ export default function BillsPage() {
             >
               <option value="">All Billing Schemes</option>
               <option value="PREPAID">Prepaid (Advance)</option>
+              <option value="PREPAID_ADDON">Add-on Advance</option>
               <option value="POSTPAID">Postpaid (Monthly)</option>
               <option value="WEEKLY">Weekly (Actual Delivery)</option>
               <option value="DAILY">Daily Payment</option>
@@ -519,6 +520,10 @@ export default function BillsPage() {
                       ) : bill.billing_type === 'DAILY' ? (
                         <span className="badge" style={{ background: '#ecfdf5', color: '#065f46', border: '1px solid #a7f3d0' }}>
                           Daily Payment
+                        </span>
+                      ) : bill.billing_type === 'PREPAID_ADDON' ? (
+                        <span className="badge" style={{ background: '#ede9fe', color: '#5b21b6', border: '1px solid #ddd6fe' }}>
+                          Add-on Advance
                         </span>
                       ) : (
                         <span className={`badge ${bill.billing_type === 'PREPAID' ? 'badge-success' : 'badge-warning'}`}>
@@ -643,6 +648,10 @@ export default function BillsPage() {
                   ) : bill.billing_type === 'DAILY' ? (
                     <span className="badge" style={{ background: '#ecfdf5', color: '#065f46', border: '1px solid #a7f3d0' }}>
                       Daily Payment
+                    </span>
+                  ) : bill.billing_type === 'PREPAID_ADDON' ? (
+                    <span className="badge" style={{ background: '#ede9fe', color: '#5b21b6', border: '1px solid #ddd6fe' }}>
+                      Add-on Advance
                     </span>
                   ) : (
                     <span className={`badge ${bill.billing_type === 'PREPAID' ? 'badge-success' : 'badge-warning'}`}>

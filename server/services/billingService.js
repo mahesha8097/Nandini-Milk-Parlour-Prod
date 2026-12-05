@@ -11,11 +11,88 @@ function getDaysInMonth(yearMonthStr) {
 }
 
 /**
- * Helper to generate unique bill numbers: NB-YYYYMM-XXXX
+ * Extracts distinct product IDs from a bill's items_json payload.
+ */
+function extractProductIdsFromBill(bill) {
+  const ids = new Set();
+  if (!bill || !bill.items_json) return ids;
+  try {
+    const parsed = typeof bill.items_json === 'string' ? JSON.parse(bill.items_json) : bill.items_json;
+    if (Array.isArray(parsed)) {
+      for (const it of parsed) {
+        const pid = Number(it.product_id || it.productId);
+        if (pid) ids.add(pid);
+      }
+    }
+  } catch (e) {}
+  return ids;
+}
+
+/**
+ * Computes and persists the customer's exact pending_balance across all non-cancelled bills.
+ */
+async function syncCustomerTotalPendingBalance(customerId) {
+  const rows = await db.prepare(`
+    SELECT net_payable, paid_amount
+    FROM bills
+    WHERE customer_id = ? AND status != 'CANCELLED'
+  `).all(customerId);
+  let totalPending = 0;
+  for (const r of (rows || [])) {
+    totalPending += Math.max(0, Number(r.net_payable || 0) - Number(r.paid_amount || 0));
+  }
+  totalPending = parseFloat(totalPending.toFixed(2));
+  await db.prepare(`
+    UPDATE customers
+    SET pending_balance = ?, updated_at = datetime('now', 'localtime')
+    WHERE id = ?
+  `).run(totalPending, customerId);
+  return totalPending;
+}
+
+/**
+ * Cancels an unpaid/removed bill, restores any advance_adjusted to customer wallet, and purges its ledger entry.
+ */
+async function cancelObsoleteBillAndRestoreBalances(customerId, bill) {
+  if (!bill) return;
+  if (Number(bill.advance_adjusted || 0) > 0) {
+    await db.prepare(`
+      UPDATE customers
+      SET advance_balance = advance_balance + ?, updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `).run(bill.advance_adjusted, customerId);
+  }
+  await db.prepare(`
+    UPDATE bills
+    SET status = 'CANCELLED', gross_amount = 0, product_subtotal = 0, delivery_charges_total = 0,
+        advance_adjusted = 0, net_payable = 0, paid_amount = 0, total_deliveries_count = 0,
+        notes = 'Auto-cancelled: Subscription removed with 0 deliveries',
+        updated_at = datetime('now', 'localtime')
+    WHERE id = ?
+  `).run(bill.id);
+  await db.prepare(`
+    DELETE FROM customer_ledger
+    WHERE customer_id = ? AND reference_id = ?
+  `).run(customerId, `BILL-${bill.id}`);
+  await syncCustomerTotalPendingBalance(customerId);
+}
+
+/**
+ * Helper to generate unique bill numbers: NB-YYYYMM-XXXX (or <parent>-2, -3 for add-on bills).
  * If preferredCustomerId is provided and free, prefers NB-YYYYMM-<paddedId> so manual schedules align cleanly;
  * otherwise picks the next unused sequential number for that month.
  */
-async function generateBillNumber(billingMonth, preferredCustomerId = null) {
+async function generateBillNumber(billingMonth, preferredCustomerId = null, addonParentBillNumber = null) {
+  if (addonParentBillNumber) {
+    let suffix = 2;
+    let candidate = `${addonParentBillNumber}-${suffix}`;
+    while (await db.prepare('SELECT id FROM bills WHERE bill_number = ?').get(candidate)) {
+      suffix++;
+      candidate = `${addonParentBillNumber}-${suffix}`;
+    }
+    return candidate;
+  }
+
   const cleanMonth = billingMonth.replace('-', '');
   const prefix = `NB-${cleanMonth}-`;
 
@@ -227,12 +304,27 @@ function computePeriodBalance(billsList, paymentsList, initAdvance = 0) {
  * Resolves available advance balance for a bill without double-counting pre-month surplus
  * on top of an already-applied advance_adjusted during forceRegenerate.
  */
-async function resolveAvailableAdvanceForBill(customerId, duesInfo, existing, forceRegenerate) {
+async function resolveAvailableAdvanceForBill(customerId, duesInfo, existing, forceRegenerate, billingMonth = null) {
   const freshCustomer = await db.prepare('SELECT advance_balance FROM customers WHERE id = ?').get(customerId);
   const walletAdvance = Number(freshCustomer?.advance_balance || 0);
   const restoredFromExisting = (existing && forceRegenerate) ? Number(existing.advance_adjusted || 0) : 0;
   const walletPlusExisting = parseFloat((walletAdvance + restoredFromExisting).toFixed(2));
-  return Math.max(Number(duesInfo?.surplusAdvance || 0), walletPlusExisting);
+
+  let surplusForBill = Number(duesInfo?.surplusAdvance || 0);
+  if (billingMonth && surplusForBill > 0) {
+    const monthStart = `${billingMonth}-01`;
+    const excludeId = existing ? Number(existing.id) : -1;
+    const allocatedRow = await db.prepare(`
+      SELECT COALESCE(SUM(advance_adjusted), 0) as used_adv
+      FROM bills
+      WHERE customer_id = ? AND status != 'CANCELLED'
+        AND bill_date >= ? AND id != ?
+    `).get(customerId, monthStart, excludeId);
+    const alreadyUsedInPeriod = Number(allocatedRow?.used_adv || 0);
+    surplusForBill = Math.max(0, parseFloat((surplusForBill - alreadyUsedInPeriod).toFixed(2)));
+  }
+
+  return Math.max(surplusForBill, walletPlusExisting);
 }
 
 /**
@@ -272,14 +364,25 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
 
   for (const b of pastBills) {
     // If the bill was an advance bill or had scheduled days
-    if (b.billing_type === 'PREPAID' || b.notes?.includes('Advance Bill')) {
+    if (b.billing_type === 'PREPAID' || b.billing_type === 'PREPAID_ADDON' || b.notes?.includes('Advance Bill')) {
       // Check actual deliveries recorded for this past month
       const billMonth = (b.billing_month && b.billing_month.length === 7) ? b.billing_month : (b.bill_date ? b.bill_date.slice(0, 7) : monthCutoff);
-      const pastDels = await db.prepare(`
+      const billsInSameMonth = pastBills.filter(pb => {
+        const pbMonth = (pb.billing_month && pb.billing_month.length === 7) ? pb.billing_month : (pb.bill_date ? pb.bill_date.slice(0, 7) : monthCutoff);
+        return pbMonth === billMonth;
+      });
+      const isMultiBillMonth = billsInSameMonth.length > 1;
+      const billProdIds = isMultiBillMonth ? extractProductIdsFromBill(b) : new Set();
+
+      let pastDels = await db.prepare(`
         SELECT * FROM deliveries
         WHERE customer_id = ? AND delivery_date LIKE ?
         ORDER BY delivery_date ASC
       `).all(customerId, `${billMonth}%`);
+
+      if (isMultiBillMonth && billProdIds.size > 0) {
+        pastDels = (pastDels || []).filter(d => billProdIds.has(Number(d.product_id)));
+      }
 
       if (pastDels && pastDels.length > 0) {
         const deliveredOnly = pastDels.filter(d => d.status === 'DELIVERED' && Number(d.quantity) > 0);
@@ -311,16 +414,27 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
         actualDelCharge = parseFloat(actualDelCharge.toFixed(2));
 
         // Reconcile if actual deliveries differ from bill gross or bill is still un-reconciled Monthly Advance Bill
-        if (Math.abs(actualGross - Number(b.gross_amount)) > 0.01 || b.notes?.includes('Monthly Advance Bill')) {
-          const pastPayments = await db.prepare(`
-            SELECT COALESCE(SUM(amount), 0) as total
-            FROM payments
-            WHERE customer_id = ? AND is_deleted = 0
-              AND (notes IS NULL OR LOWER(notes) NOT LIKE '%coupon book%')
-              AND (bill_id = ? OR payment_date <= ?)
-          `).get(customerId, b.id, `${billMonth}-31`);
-
-          const availablePaid = Number(pastPayments?.total || 0) + Number(b.advance_adjusted || 0);
+        if (Math.abs(actualGross - Number(b.gross_amount)) > 0.01 || b.notes?.includes('Advance Bill')) {
+          let availablePaid = Number(b.paid_amount || 0) + Number(b.advance_adjusted || 0);
+          if (!isMultiBillMonth) {
+            const pastPayments = await db.prepare(`
+              SELECT COALESCE(SUM(amount), 0) as total
+              FROM payments
+              WHERE customer_id = ? AND is_deleted = 0
+                AND (notes IS NULL OR LOWER(notes) NOT LIKE '%coupon book%')
+                AND (bill_id = ? OR payment_date <= ?)
+            `).get(customerId, b.id, `${billMonth}-31`);
+            availablePaid = Number(pastPayments?.total || 0) + Number(b.advance_adjusted || 0);
+          } else {
+            const billPayments = await db.prepare(`
+              SELECT COALESCE(SUM(amount), 0) as total
+              FROM payments
+              WHERE customer_id = ? AND is_deleted = 0
+                AND (notes IS NULL OR LOWER(notes) NOT LIKE '%coupon book%')
+                AND (bill_id = ? OR (bill_id IS NULL AND notes LIKE ?))
+            `).get(customerId, b.id, `%${b.bill_number}%`);
+            availablePaid = Math.max(Number(b.paid_amount || 0), Number(billPayments?.total || 0)) + Number(b.advance_adjusted || 0);
+          }
           const newAdvAdj = Math.min(actualGross, availablePaid);
           const newNet = Math.max(0, parseFloat((actualGross - newAdvAdj).toFixed(2)));
           const newStatus = newNet === 0 ? 'PAID' : (newAdvAdj > 0 ? 'PARTIALLY_PAID' : 'PENDING');
@@ -562,7 +676,93 @@ async function syncCustomerBillingAfterSubscriptionChange(customerId, targetMont
     SELECT * FROM bills
     WHERE customer_id = ? AND (billing_month = ? OR (start_date <= ? AND end_date >= ?))
       AND status != 'CANCELLED'
+    ORDER BY id ASC
   `).all(customerId, currentMonthStr, monthEnd, monthStart);
+
+  const primaryBill = existingBills.find(b => b.billing_type === 'PREPAID' || b.billing_type === 'POSTPAID') || null;
+  const addonBills = existingBills.filter(b => b.billing_type === 'PREPAID_ADDON');
+  const isSettledPrimary = Boolean(
+    primaryBill && (
+      Number(primaryBill.paid_amount || 0) > 0 ||
+      Number(primaryBill.advance_adjusted || 0) > 0 ||
+      primaryBill.status === 'PAID' ||
+      primaryBill.status === 'ADVANCE_PAID' ||
+      primaryBill.status === 'PARTIALLY_PAID'
+    )
+  );
+
+  // Separate Add-on Flow: When a PREPAID customer already has a settled/paid primary bill (or existing add-on bills),
+  // keep the primary bill scoped to its existing products and place any brand-new uncovered subscriptions in a separate PREPAID_ADDON bill.
+  if (customer.billing_type === 'PREPAID' && primaryBill && (isSettledPrimary || addonBills.length > 0)) {
+    const primaryProdIds = extractProductIdsFromBill(primaryBill);
+    const addonProdSets = new Map();
+    const allAddonProdIds = new Set();
+    for (const ab of addonBills) {
+      const s = extractProductIdsFromBill(ab);
+      addonProdSets.set(ab.id, s);
+      for (const pid of s) allAddonProdIds.add(pid);
+    }
+
+    const activeSubProdIds = new Set(activeSubs.map(s => Number(s.product_id)));
+    const primaryActiveProdIds = Array.from(primaryProdIds).filter(pid => activeSubProdIds.has(pid));
+
+    // Check delivered rows for any primary products whose subscription may have been removed
+    const deliveredRows = await db.prepare(`
+      SELECT DISTINCT product_id FROM deliveries
+      WHERE customer_id = ? AND delivery_date LIKE ? AND status = 'DELIVERED'
+    `).all(customerId, `${currentMonthStr}%`);
+    const deliveredProdIds = new Set((deliveredRows || []).map(r => Number(r.product_id)));
+
+    if (primaryActiveProdIds.length > 0) {
+      await generateAdvanceBillForPrepaidCustomer(customer, currentMonthStr, true, {
+        billingType: 'PREPAID',
+        targetBill: primaryBill,
+        includeProductIds: primaryProdIds.size > 0 ? Array.from(primaryProdIds) : null
+      });
+    } else if (Array.from(primaryProdIds).some(pid => deliveredProdIds.has(pid))) {
+      await generateAdvanceBillForPrepaidCustomer(customer, currentMonthStr, true, {
+        billingType: 'PREPAID',
+        targetBill: primaryBill,
+        includeProductIds: Array.from(primaryProdIds)
+      });
+    } else if (primaryProdIds.size > 0 && Number(primaryBill.paid_amount || 0) === 0) {
+      await cancelObsoleteBillAndRestoreBalances(customerId, primaryBill);
+    }
+
+    for (const ab of addonBills) {
+      const abProdIds = addonProdSets.get(ab.id) || new Set();
+      const hasRemaining = Array.from(abProdIds).some(pid => activeSubProdIds.has(pid) || deliveredProdIds.has(pid));
+      if (hasRemaining) {
+        await generateAdvanceBillForPrepaidCustomer(customer, currentMonthStr, true, {
+          billingType: 'PREPAID_ADDON',
+          targetBill: ab,
+          includeProductIds: Array.from(abProdIds)
+        });
+      } else if (Number(ab.paid_amount || 0) === 0) {
+        await cancelObsoleteBillAndRestoreBalances(customerId, ab);
+      }
+    }
+
+    const uncoveredSubs = activeSubs.filter(s => {
+      const pid = Number(s.product_id);
+      return !primaryProdIds.has(pid) && !allAddonProdIds.has(pid);
+    });
+
+    if (uncoveredSubs.length > 0) {
+      const uncoveredProdIds = Array.from(new Set(uncoveredSubs.map(s => Number(s.product_id))));
+      const createdAddon = await generateAdvanceBillForPrepaidCustomer(customer, currentMonthStr, true, {
+        billingType: 'PREPAID_ADDON',
+        targetBill: null,
+        includeProductIds: uncoveredProdIds,
+        parentBillNumber: primaryBill.bill_number
+      });
+      await syncCustomerTotalPendingBalance(customerId);
+      return createdAddon;
+    }
+
+    await syncCustomerTotalPendingBalance(customerId);
+    return await db.prepare('SELECT * FROM bills WHERE id = ?').get(primaryBill.id);
+  }
 
   if (activeSubs.length > 0) {
     // Active subscriptions still exist -> Regenerate bill for remaining subscriptions
@@ -627,9 +827,10 @@ async function syncCustomerBillingAfterSubscriptionChange(customerId, targetMont
 
 /**
  * Generates an Advance / Expected bill for a Prepaid Customer for a specified month (YYYY-MM).
+ * Supports both primary monthly 'PREPAID' bills and supplemental 'PREPAID_ADDON' bills.
  * Based on customer's active subscriptions in that month, strictly respecting start_date, end_date, frequency, and custom_days.
  */
-async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, forceRegenerate = false) {
+async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, forceRegenerate = false, options = {}) {
   if (customer.billing_type === 'COUPON') {
     return null; // Coupon customers pay via coupon books
   }
@@ -640,17 +841,22 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
     customer = freshCustRow;
   }
 
-  // Check if bill already exists for this customer and month
-  let existing = await db.prepare(`
-    SELECT * FROM bills WHERE customer_id = ? AND billing_month = ? AND billing_type = 'PREPAID'
-    ORDER BY id DESC LIMIT 1
-  `).get(customer.id, billingMonth);
+  const billingType = options.billingType === 'PREPAID_ADDON' ? 'PREPAID_ADDON' : 'PREPAID';
+  const isAddon = billingType === 'PREPAID_ADDON';
 
-  if (!existing) {
+  let existing = options.targetBill || null;
+  if (!existing && !isAddon) {
     existing = await db.prepare(`
-      SELECT * FROM bills WHERE customer_id = ? AND billing_month = ?
+      SELECT * FROM bills WHERE customer_id = ? AND billing_month = ? AND billing_type = 'PREPAID'
       ORDER BY id DESC LIMIT 1
     `).get(customer.id, billingMonth);
+
+    if (!existing) {
+      existing = await db.prepare(`
+        SELECT * FROM bills WHERE customer_id = ? AND billing_month = ? AND billing_type != 'PREPAID_ADDON'
+        ORDER BY id DESC LIMIT 1
+      `).get(customer.id, billingMonth);
+    }
   }
 
   if (existing && existing.status !== 'CANCELLED' && !forceRegenerate) {
@@ -662,8 +868,28 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
   const monthStart = `${billingMonth}-01`;
   const monthEnd = `${billingMonth}-${daysInMonth.toString().padStart(2, '0')}`;
 
+  const includeSet = (options.includeProductIds && options.includeProductIds.length > 0)
+    ? new Set(options.includeProductIds.map(Number))
+    : null;
+  const excludeSet = (options.excludeProductIds && options.excludeProductIds.length > 0)
+    ? new Set(options.excludeProductIds.map(Number))
+    : new Set();
+
+  // Primary PREPAID bills automatically exclude products already tracked on active PREPAID_ADDON bills for the same month
+  if (!isAddon && !includeSet) {
+    const existingAddonBills = await db.prepare(`
+      SELECT items_json FROM bills
+      WHERE customer_id = ? AND billing_month = ? AND billing_type = 'PREPAID_ADDON' AND status != 'CANCELLED'
+    `).all(customer.id, billingMonth);
+    for (const ab of (existingAddonBills || [])) {
+      for (const pid of extractProductIdsFromBill(ab)) {
+        excludeSet.add(pid);
+      }
+    }
+  }
+
   // Get active subscriptions that overlap with this billing month
-  const subs = await db.prepare(`
+  const allSubs = await db.prepare(`
     SELECT s.*, p.name as product_name, p.category, p.variant_label, p.unit_volume_litres,
            p.selling_price, p.delivery_charge_type, p.fixed_delivery_charge
     FROM subscriptions s
@@ -673,8 +899,15 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
       AND (s.end_date IS NULL OR s.end_date = '' OR s.end_date >= ?)
   `).all(customer.id, monthEnd, monthStart);
 
+  const subs = (allSubs || []).filter(s => {
+    const pid = Number(s.product_id);
+    if (includeSet && !includeSet.has(pid)) return false;
+    if (excludeSet.has(pid)) return false;
+    return true;
+  });
+
   // Fetch actual delivery records for this customer in billingMonth (both DELIVERED and SKIPPED)
-  const monthDeliveries = await db.prepare(`
+  const allMonthDeliveries = await db.prepare(`
     SELECT d.*, 
            COALESCE(d.product_name_snapshot, p.name) as product_name,
            COALESCE(d.category_snapshot, p.category) as category,
@@ -689,6 +922,13 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
     ORDER BY d.delivery_date ASC, d.id ASC
   `).all(customer.id, monthStart, monthEnd);
 
+  const monthDeliveries = (allMonthDeliveries || []).filter(d => {
+    const pid = Number(d.product_id);
+    if (includeSet && !includeSet.has(pid)) return false;
+    if (excludeSet.has(pid)) return false;
+    return true;
+  });
+
   const deliveredDeliveries = monthDeliveries.filter(d => d.status === 'DELIVERED');
   const skippedProductDatesSet = new Set(
     monthDeliveries.filter(d => d.status === 'SKIPPED' || d.status === 'MISSED' || (Number(d.quantity) === 0 && d.status !== 'DELIVERED'))
@@ -696,14 +936,17 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
   );
 
   if ((!subs || subs.length === 0) && (!deliveredDeliveries || deliveredDeliveries.length === 0)) {
-    if (existing && forceRegenerate) {
+    if (existing && forceRegenerate && !isAddon) {
       return await syncCustomerBillingAfterSubscriptionChange(customer.id, billingMonth);
     }
-    return null; // No active subscription or deliveries in this month
+    return null; // No active subscription or deliveries for this scope
   }
 
   // If no active subscriptions remain but customer had completed deliveries in this month:
   if (!subs || subs.length === 0) {
+    if (isAddon) {
+      return null;
+    }
     return await generateDeliveredMilkBill(customer, billingMonth, forceRegenerate);
   }
 
@@ -1069,14 +1312,15 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
   const grossAmount = parseFloat((totalProductSubtotal + totalDeliveryCharges).toFixed(2));
 
   // Reconcile past months and retrieve fresh surplus advance or previous dues
-  const billDate = `${billingMonth}-01`;
+  const todayStr = getLocalDateString();
+  const defaultAddonDate = (todayStr >= monthStart && todayStr <= monthEnd) ? todayStr : monthStart;
+  const billDate = existing ? existing.bill_date : (isAddon ? defaultAddonDate : `${billingMonth}-01`);
   const duesInfo = await calculateCustomerPendingDues(customer.id, {
     excludeBillId: existing ? existing.id : null,
-    upToBillDate: billDate
+    upToBillDate: monthStart
   });
   const previousDue = duesInfo.totalUnpaid;
-  const freshCustomer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customer.id);
-  const currentAdvance = await resolveAvailableAdvanceForBill(customer.id, duesInfo, existing, forceRegenerate);
+  const currentAdvance = await resolveAvailableAdvanceForBill(customer.id, duesInfo, existing, forceRegenerate, billingMonth);
 
   const paidAmount = (existing && forceRegenerate) ? Number(existing.paid_amount || 0) : 0;
   const remainingGrossToCover = Math.max(0, parseFloat((grossAmount - paidAmount).toFixed(2)));
@@ -1097,8 +1341,13 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
     billStatus = 'PENDING';
   }
 
-  const billNumber = existing ? existing.bill_number : await generateBillNumber(billingMonth);
-  const dueDate = `${billingMonth}-05`;
+  const defaultParentBn = options.parentBillNumber || `NB-${billingMonth.replace('-', '')}-${String(customer.id).padStart(4, '0')}`;
+  const billNumber = existing
+    ? existing.bill_number
+    : (isAddon
+        ? await generateBillNumber(billingMonth, null, defaultParentBn)
+        : await generateBillNumber(billingMonth));
+  const dueDate = existing?.due_date || (isAddon ? billDate : `${billingMonth}-05`);
 
   let billId = existing ? existing.id : null;
 
@@ -1107,18 +1356,22 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
     (b.activeDates || []).forEach(d => allActiveDatesSet.add(d));
   });
   const scheduledDaysCount = allActiveDatesSet.size || activeBreakdowns.reduce((max, b) => Math.max(max, b.days_active_in_month), 0);
-  const totalDeliveriesCount = (savedSelectedDays && savedSelectedDays.size > 0) ? scheduledDaysCount : daysInMonth;
+  const totalDeliveriesCount = (savedSelectedDays && savedSelectedDays.size > 0 || isAddon) ? scheduledDaysCount : daysInMonth;
 
   const delDaysCount = deliveredList.reduce((sum, b) => sum + (b.days_active_in_month || 0), 0);
   const subDaysCount = subList.reduce((sum, b) => sum + (b.days_active_in_month || 0), 0);
-  let notesText = `Monthly Advance Bill (${billingMonth}, ${scheduledDaysCount} days)`;
-  if (delDaysCount > 0 && subDaysCount > 0) {
-    notesText = `Monthly Advance Bill (${billingMonth}, ${scheduledDaysCount} days: ${delDaysCount} days delivered + ${subDaysCount} days scheduled)`;
-  } else if (activeBreakdowns[0]?.custom_days) {
-    notesText += `: ${activeBreakdowns[0].custom_days}`;
+  let notesText = isAddon
+    ? `Add-on Advance Bill (${billingMonth}, ${scheduledDaysCount} days): ${activeBreakdowns.map(b => b.product_name).join(', ')}`
+    : `Monthly Advance Bill (${billingMonth}, ${scheduledDaysCount} days)`;
+  if (!isAddon) {
+    if (delDaysCount > 0 && subDaysCount > 0) {
+      notesText = `Monthly Advance Bill (${billingMonth}, ${scheduledDaysCount} days: ${delDaysCount} days delivered + ${subDaysCount} days scheduled)`;
+    } else if (activeBreakdowns[0]?.custom_days) {
+      notesText += `: ${activeBreakdowns[0].custom_days}`;
+    }
   }
 
-  const billStartDate = activeBreakdowns.reduce((min, b) => (!min || (b.effective_start && b.effective_start < min)) ? b.effective_start : min, monthStart);
+  const billStartDate = activeBreakdowns.reduce((min, b) => (!min || (b.effective_start && b.effective_start < min)) ? b.effective_start : min, isAddon ? (activeBreakdowns[0]?.effective_start || monthStart) : monthStart);
   const billEndDate = monthEnd;
 
   // Ensure items_json is an Array so existing consumers and tests (items[0]) stay 100% compatible
@@ -1132,25 +1385,25 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
   if (existing) {
     await db.prepare(`
       UPDATE bills
-      SET billing_type = 'PREPAID', total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
+      SET billing_type = ?, total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
           gross_amount = ?, previous_due = ?, advance_adjusted = ?, net_payable = ?,
           paid_amount = ?, status = ?, items_json = ?, notes = ?, start_date = ?, end_date = ?,
           updated_at = datetime('now', 'localtime')
       WHERE id = ?
     `).run(
-      totalDeliveriesCount, totalProductSubtotal, totalDeliveryCharges, grossAmount,
+      billingType, totalDeliveriesCount, totalProductSubtotal, totalDeliveryCharges, grossAmount,
       previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
       itemsJsonPayload, notesText, billStartDate, billEndDate,
       existing.id
     );
     billId = existing.id;
   } else {
-    // Conflict safeguard: check if a bill already exists for (customer_id, billing_month, 'PREPAID')
-    const conflictBill = await db.prepare(`
+    // Conflict safeguard: check if a primary bill already exists for (customer_id, billing_month, 'PREPAID')
+    const conflictBill = !isAddon ? await db.prepare(`
       SELECT id FROM bills
       WHERE customer_id = ? AND billing_month = ? AND billing_type = 'PREPAID'
       ORDER BY id DESC LIMIT 1
-    `).get(customer.id, billingMonth);
+    `).get(customer.id, billingMonth) : null;
 
     if (conflictBill) {
       await db.prepare(`
@@ -1175,7 +1428,7 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
           previous_due, advance_adjusted, net_payable, paid_amount, status, lifecycle_stage,
           items_json, notes, start_date, end_date, agent_id, created_at, updated_at
         ) VALUES (
-          ?, ?, ?, 'PREPAID', ?, ?,
+          ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?,
           ?, ?, ?, ?, ?, 'FINALIZED',
           ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
@@ -1184,20 +1437,22 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
 
       const insertRes = await insertBillWithConflictHandling({
         initialBillNumber: billNumber,
-        nextBillNumberFn: () => generateBillNumber(billingMonth),
+        nextBillNumberFn: () => isAddon
+          ? generateBillNumber(billingMonth, null, defaultParentBn)
+          : generateBillNumber(billingMonth),
         runInsert: (bn) => insertStmt.run(
-          bn, customer.id, billingMonth, billDate, dueDate,
+          bn, customer.id, billingMonth, billingType, billDate, dueDate,
           totalDeliveriesCount, totalProductSubtotal, totalDeliveryCharges, grossAmount,
           previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
           itemsJsonPayload, notesText, billStartDate, billEndDate,
           customer.agent_id || 1
         ),
-        findConflictBill: () => db.prepare(`
+        findConflictBill: !isAddon ? () => db.prepare(`
           SELECT id, bill_number FROM bills
           WHERE customer_id = ? AND billing_month = ? AND billing_type = 'PREPAID'
           ORDER BY id DESC LIMIT 1
-        `).get(customer.id, billingMonth),
-        updateConflictBill: (fallbackId) => db.prepare(`
+        `).get(customer.id, billingMonth) : null,
+        updateConflictBill: !isAddon ? (fallbackId) => db.prepare(`
           UPDATE bills
           SET billing_type = 'PREPAID', total_deliveries_count = ?, product_subtotal = ?, delivery_charges_total = ?,
               gross_amount = ?, previous_due = ?, advance_adjusted = ?, net_payable = ?,
@@ -1209,21 +1464,20 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
           previousDue, advanceToAdjust, netPayable, paidAmount, billStatus,
           itemsJsonPayload, notesText, billStartDate, billEndDate,
           fallbackId
-        )
+        ) : null
       });
       billId = insertRes.billId;
     }
   }
 
-  // Update Customer Advance & Pending Balances
-  const newAdvance = parseFloat((currentAdvance - advanceToAdjust).toFixed(2));
-  const newPending = parseFloat((previousDue + netPayable).toFixed(2));
-
+  // Update Customer Advance & Pending Balances across all active bills
+  const newAdvance = Math.max(0, parseFloat((currentAdvance - advanceToAdjust).toFixed(2)));
   await db.prepare(`
     UPDATE customers
-    SET advance_balance = ?, pending_balance = ?, updated_at = datetime('now', 'localtime')
+    SET advance_balance = ?, updated_at = datetime('now', 'localtime')
     WHERE id = ?
-  `).run(newAdvance, newPending, customer.id);
+  `).run(newAdvance, customer.id);
+  const newPending = await syncCustomerTotalPendingBalance(customer.id);
 
   // Record or update in Customer Ledger (idempotent - no duplicate entries)
   await upsertBillLedgerEntry({
@@ -1234,7 +1488,7 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
     advanceToAdjust,
     advanceBalanceAfter: newAdvance,
     pendingBalanceAfter: newPending,
-    description: `${existing && forceRegenerate ? 'Recalculated' : 'Monthly'} Advance Bill for ${billingMonth} (Gross: ₹${grossAmount}, Advance Used: ₹${advanceToAdjust}, Payable: ₹${netPayable})`
+    description: `${isAddon ? 'Add-on' : (existing && forceRegenerate ? 'Recalculated' : 'Monthly')} Advance Bill for ${billingMonth} (Gross: ₹${grossAmount}, Advance Used: ₹${advanceToAdjust}, Payable: ₹${netPayable})`
   });
 
   return await db.prepare('SELECT * FROM bills WHERE id = ?').get(billId);
@@ -2417,6 +2671,16 @@ async function recalculateSingleBill(billId, billingBasis = 'AUTO') {
     return await generateWeeklyBillForCustomer(customer, bill.start_date, bill.end_date, true);
   }
 
+  if (bill.billing_type === 'PREPAID_ADDON') {
+    const addonProdIds = Array.from(extractProductIdsFromBill(bill));
+    const result = await generateAdvanceBillForPrepaidCustomer(customer, bill.billing_month, true, {
+      billingType: 'PREPAID_ADDON',
+      targetBill: bill,
+      includeProductIds: addonProdIds.length > 0 ? addonProdIds : null
+    });
+    return result || await db.prepare('SELECT * FROM bills WHERE id = ?').get(billId);
+  }
+
   let effBasis = billingBasis;
   if (effBasis === 'AUTO') {
     if (customer.billing_type === 'PREPAID') {
@@ -3143,6 +3407,8 @@ module.exports = {
   formatCustomDaysSummary,
   mergePendingBillsForCustomer,
   syncCustomerBillingAfterSubscriptionChange,
-  reconcileAllCustomerBalances
+  reconcileAllCustomerBalances,
+  extractProductIdsFromBill,
+  syncCustomerTotalPendingBalance
 };
 

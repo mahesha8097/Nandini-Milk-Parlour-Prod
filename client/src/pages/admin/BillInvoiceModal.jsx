@@ -182,10 +182,11 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
   const bill = data?.bill || {};
   const profile = data?.businessProfile || {};
   const items = data?.items || [];
+  const isPrepaidBill = bill.billing_type === 'PREPAID' || bill.billing_type === 'PREPAID_ADDON';
   const isDeliveredBill = Boolean(
     bill.notes?.includes('Delivered Milk') ||
     bill.lifecycle_stage === 'DELIVERED' ||
-    (bill.billing_type !== 'PREPAID' && bill.total_deliveries_count > 0 && bill.total_deliveries_count < 28)
+    (!isPrepaidBill && bill.total_deliveries_count > 0 && bill.total_deliveries_count < 28)
   );
 
   // Summary calculations
@@ -207,7 +208,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
   // Advance balance breakdown
   const remainingAdvance = bill.customer_advance_balance !== undefined ? (Number(bill.customer_advance_balance) || 0) : 0;
   const totalAdvancePaid = parseFloat((remainingAdvance + advanceAdjusted).toFixed(2));
-  const hasAdvance = totalAdvancePaid > 0 || advanceAdjusted > 0 || bill.billing_type === 'PREPAID';
+  const hasAdvance = totalAdvancePaid > 0 || advanceAdjusted > 0 || isPrepaidBill;
   const currentPending = bill.customer_pending_balance !== undefined ? (Number(bill.customer_pending_balance) || 0) : (previousDue + netPayable);
   const unpaidBillPortion = Math.max(0, parseFloat((netPayable - paidAmount).toFixed(2)));
   const totalAmountToPay = Math.max(0, parseFloat((unpaidBillPortion + (previousDue || 0)).toFixed(2)));
@@ -405,11 +406,11 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
       advance_balance: remainingAdvance,
       remaining_advance: remainingAdvance,
       coupon_balance: bill.customer_coupon_balance !== undefined ? Number(bill.customer_coupon_balance) : 0,
-      billing_type: bill.customer_billing_type || bill.billing_type
+      billing_type: bill.customer_billing_type || (isPrepaidBill ? 'PREPAID' : bill.billing_type)
     };
 
     const fullMsg = buildWhatsAppBillingMessage({
-      billingScheme: bill.billing_type || bill.customer_billing_type || 'PREPAID',
+      billingScheme: (isPrepaidBill ? 'PREPAID' : bill.billing_type) || bill.customer_billing_type || 'PREPAID',
       customer: customerObj,
       bill: {
         ...bill,
@@ -666,7 +667,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                   Category: <strong>{bill.customer_category === 'BULK_HOTEL' ? 'Bulk / Commercial' : 'Household'}</strong>
                 </div>
                 <div style={{ fontSize: '0.78rem', color: '#475569' }}>
-                  Plan: <strong>{bill.billing_type === 'PREPAID' ? 'Prepaid (Advance)' : (bill.billing_type === 'WEEKLY' ? 'Weekly' : 'Postpaid')}</strong>
+                  Plan: <strong>{bill.billing_type === 'PREPAID_ADDON' ? 'Prepaid (Add-on Advance)' : (isPrepaidBill ? 'Prepaid (Advance)' : (bill.billing_type === 'WEEKLY' ? 'Weekly' : 'Postpaid'))}</strong>
                 </div>
                 <div style={{ fontSize: '0.78rem', color: '#475569' }}>
                   Schedule: <strong style={{ color: '#0054a6' }}>{bill.total_deliveries_count ? `${bill.total_deliveries_count} Scheduled Days` : 'Monthly'}</strong>
@@ -769,7 +770,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
               <div style={{ width: '310px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '12px 14px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px' }}>
                   <span style={{ color: '#64748b' }}>
-                    {isDeliveredBill ? 'Sub Total (Delivered Milk):' : (bill.billing_type === 'PREPAID' ? 'Sub Total (Scheduled Days):' : 'Sub Total (Delivered Milk):')}
+                    {isDeliveredBill ? 'Sub Total (Delivered Milk):' : (isPrepaidBill ? 'Sub Total (Scheduled Days):' : 'Sub Total (Delivered Milk):')}
                   </span>
                   <span style={{ fontWeight: '600' }}>₹{productSubtotal.toFixed(2)}</span>
                 </div>
@@ -788,7 +789,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                       <span>₹{totalAdvancePaid.toFixed(2)}</span>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: '#dc2626', marginBottom: '3px', fontWeight: '700' }}>
-                      <span>{isDeliveredBill ? 'Delivered Milk Deducted:' : (bill.billing_type === 'PREPAID' ? 'Advance Settled / Deducted:' : 'Delivered Milk Deducted:')}</span>
+                      <span>{isDeliveredBill ? 'Delivered Milk Deducted:' : (isPrepaidBill ? 'Advance Settled / Deducted:' : 'Delivered Milk Deducted:')}</span>
                       <span>₹{advanceAdjusted.toFixed(2)}</span>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#15803d', fontWeight: '800', borderTop: '1px dashed #86efac', paddingTop: '3px' }}>
@@ -832,7 +833,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
             {/* Advance Deduction Banner if applicable */}
             {advanceAdjusted > 0 && (
               <div style={{ marginBottom: '12px', padding: '8px 12px', background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '4px', fontSize: '0.75rem', color: '#065f46', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>✓ <strong>Advance Settled:</strong> ₹{advanceAdjusted.toFixed(2)} {isDeliveredBill ? `for ${bill.total_deliveries_count || ''} delivered items has been deducted from advance deposit.` : (bill.billing_type === 'PREPAID' ? 'has been settled from advance deposit for scheduled deliveries.' : 'for delivered milk has been deducted from advance deposit.')}</span>
+                <span>✓ <strong>Advance Settled:</strong> ₹{advanceAdjusted.toFixed(2)} {isDeliveredBill ? `for ${bill.total_deliveries_count || ''} delivered items has been deducted from advance deposit.` : (isPrepaidBill ? 'has been settled from advance deposit for scheduled deliveries.' : 'for delivered milk has been deducted from advance deposit.')}</span>
                 <span>Customer Remaining Advance: <strong>₹{remainingAdvance.toFixed(2)}</strong></span>
               </div>
             )}
