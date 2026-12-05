@@ -206,6 +206,9 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
       const subtotal = Number(it.product_subtotal ?? it.milkSubtotal ?? (uPrice * tQty) ?? 0);
       const delCharge = Number(it.delivery_charges_total ?? it.deliveryChargeTotal ?? 0);
       const lTotal = Number(it.total_line_amount ?? it.lineTotal ?? (subtotal + delCharge) ?? 0);
+      const dChargeType = it.delivery_charge_type || it.deliveryChargeType || 'MILK_RULE';
+      const fDelCharge = Number(it.fixed_delivery_charge ?? it.fixedDeliveryCharge ?? 0) || 0;
+      const uVol = Number(it.unit_volume_litres ?? it.unitVolumeLitres) || 0.5;
 
       return {
         ...it,
@@ -217,6 +220,12 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
         unitPrice: uPrice,
         variant_label: vLabel,
         variantLabel: vLabel,
+        unit_volume_litres: uVol,
+        unitVolumeLitres: uVol,
+        delivery_charge_type: dChargeType,
+        deliveryChargeType: dChargeType,
+        fixed_delivery_charge: fDelCharge,
+        fixedDeliveryCharge: fDelCharge,
         days_active_in_month: daysCount,
         itemDays: daysCount,
         days: daysCount,
@@ -726,6 +735,9 @@ router.get('/:id', requireAdmin, async (req, res) => {
       const subtotal = Number(it.product_subtotal ?? it.milkSubtotal ?? (uPrice * tQty) ?? 0);
       const delCharge = Number(it.delivery_charges_total ?? it.deliveryChargeTotal ?? 0);
       const lTotal = Number(it.total_line_amount ?? it.lineTotal ?? (subtotal + delCharge) ?? 0);
+      const dChargeType = it.delivery_charge_type || it.deliveryChargeType || 'MILK_RULE';
+      const fDelCharge = Number(it.fixed_delivery_charge ?? it.fixedDeliveryCharge ?? 0) || 0;
+      const uVol = Number(it.unit_volume_litres ?? it.unitVolumeLitres) || 0.5;
 
       return {
         ...it,
@@ -737,6 +749,12 @@ router.get('/:id', requireAdmin, async (req, res) => {
         unitPrice: uPrice,
         variant_label: vLabel,
         variantLabel: vLabel,
+        unit_volume_litres: uVol,
+        unitVolumeLitres: uVol,
+        delivery_charge_type: dChargeType,
+        deliveryChargeType: dChargeType,
+        fixed_delivery_charge: fDelCharge,
+        fixedDeliveryCharge: fDelCharge,
         days_active_in_month: daysCount,
         itemDays: daysCount,
         days: daysCount,

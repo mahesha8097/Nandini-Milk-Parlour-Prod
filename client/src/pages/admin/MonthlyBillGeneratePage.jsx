@@ -333,6 +333,92 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     };
   };
 
+  const mapCustomerSubscriptions = (subs, prodList, yearMonth) => {
+    return (subs || []).map(s => {
+      const prod = (prodList || []).find(p => String(p.id) === String(s.product_id)) || {};
+      const itemDayInfo = calculateSubscriptionDaysForMonth(s, yearMonth);
+      const chargeType = s.delivery_charge_type || prod.delivery_charge_type || 'MILK_RULE';
+      const fixedCharge = s.fixed_delivery_charge !== undefined
+        ? (Number(s.fixed_delivery_charge) || 0)
+        : (prod.fixed_delivery_charge !== undefined ? (Number(prod.fixed_delivery_charge) || 0) : 0);
+
+      return {
+        productId: s.product_id,
+        productName: s.product_name || prod.name || 'Milk Product',
+        variantLabel: s.variant_label || prod.variant_label || 'Pkt',
+        unitVolumeLitres: Number(prod.unit_volume_litres || s.unit_volume_litres) || 0.5,
+        unitPrice: Number(s.selling_price ?? prod.selling_price) || 0,
+        quantity: Number(s.quantity) || 1,
+        category: s.category || prod.category || 'Milk',
+        deliveryChargeType: chargeType,
+        fixedDeliveryCharge: fixedCharge,
+        days: itemDayInfo.days,
+        startDate: itemDayInfo.startDate,
+        endDate: itemDayInfo.endDate,
+        selectedDays: itemDayInfo.selectedDays,
+        dayQuantities: {}
+      };
+    });
+  };
+
+  const mapSavedBillItems = (parsedItems, cust, prodList, yearMonth) => {
+    const pad = (n) => String(n).padStart(2, '0');
+    return parsedItems.map((savedItem) => {
+      const pId = savedItem.product_id || savedItem.productId;
+      const matchedProd = (prodList || []).find(p => String(p.id) === String(pId)) || {};
+      const matchedSub = (cust?.subscriptions || []).find(s => String(s.product_id) === String(pId)) || null;
+
+      let itemDays = Array.isArray(savedItem.selectedDays) && savedItem.selectedDays.length > 0
+        ? savedItem.selectedDays.map(Number)
+        : (Array.isArray(savedItem.selected_days) && savedItem.selected_days.length > 0
+            ? savedItem.selected_days.map(Number)
+            : []);
+
+      if (itemDays.length === 0 && Array.isArray(savedItem.activeDates) && savedItem.activeDates.length > 0) {
+        itemDays = savedItem.activeDates
+          .filter(dt => typeof dt === 'string' && dt.startsWith(`${yearMonth}-`))
+          .map(dt => parseInt(dt.split('-')[2], 10))
+          .filter(n => !isNaN(n))
+          .sort((a, b) => a - b);
+      }
+
+      if (itemDays.length === 0 && matchedSub) {
+        itemDays = calculateSubscriptionDaysForMonth(matchedSub, yearMonth).selectedDays;
+      }
+
+      const itemDayQtys = savedItem.dayQuantities || {};
+      const chargeType = savedItem.delivery_charge_type
+        || savedItem.deliveryChargeType
+        || matchedSub?.delivery_charge_type
+        || matchedProd.delivery_charge_type
+        || 'MILK_RULE';
+      const fixedCharge = Number(
+        savedItem.fixed_delivery_charge
+        ?? savedItem.fixedDeliveryCharge
+        ?? matchedSub?.fixed_delivery_charge
+        ?? matchedProd.fixed_delivery_charge
+        ?? 0
+      ) || 0;
+
+      return {
+        productId: pId,
+        productName: savedItem.product_name || savedItem.productName || matchedProd.name || 'Milk Product',
+        variantLabel: savedItem.variant_label || savedItem.variantLabel || matchedProd.variant_label || 'Pkt',
+        unitVolumeLitres: Number(savedItem.unit_volume_litres || savedItem.unitVolumeLitres || matchedProd.unit_volume_litres || matchedSub?.unit_volume_litres) || 0.5,
+        unitPrice: Number(savedItem.unit_price ?? savedItem.unitPrice ?? matchedProd.selling_price) || 0,
+        quantity: Number(savedItem.quantity_per_day || savedItem.quantity) || 1,
+        category: savedItem.category || matchedProd.category || 'Milk',
+        deliveryChargeType: chargeType,
+        fixedDeliveryCharge: fixedCharge,
+        days: itemDays.length || savedItem.days_active_in_month || 0,
+        startDate: savedItem.effective_start || (itemDays.length > 0 ? `${yearMonth}-${pad(itemDays[0])}` : null),
+        endDate: savedItem.effective_end || (itemDays.length > 0 ? `${yearMonth}-${pad(itemDays[itemDays.length - 1])}` : null),
+        selectedDays: itemDays,
+        dayQuantities: itemDayQtys
+      };
+    });
+  };
+
   const handleSelectCustomer = (custId, custList = customers, prodList = products, targetMonth = selectedMonth) => {
     setSelectedCustomerId(custId);
     setSavedBillNumber(null);
@@ -342,33 +428,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     const defaultDayInfo = calculateDefaultDaysForCustomer(cust, targetMonth);
 
     if (cust.subscriptions && cust.subscriptions.length > 0) {
-      const mapped = cust.subscriptions.map(s => {
-        const prod = prodList.find(p => p.id === s.product_id) || {};
-        const itemDayInfo = calculateSubscriptionDaysForMonth(s, targetMonth);
-
-        const chargeType = s.delivery_charge_type || prod.delivery_charge_type || 'MILK_RULE';
-        const fixedCharge = s.fixed_delivery_charge !== undefined
-          ? (Number(s.fixed_delivery_charge) || 0)
-          : (prod.fixed_delivery_charge !== undefined ? (Number(prod.fixed_delivery_charge) || 0) : 0);
-
-        return {
-          productId: s.product_id,
-          productName: s.product_name || prod.name || 'Milk Product',
-          variantLabel: s.variant_label || prod.variant_label || 'Pkt',
-          unitVolumeLitres: Number(prod.unit_volume_litres || s.unit_volume_litres) || 0.5,
-          unitPrice: Number(s.selling_price ?? prod.selling_price) || 0,
-          quantity: Number(s.quantity) || 1,
-          category: s.category || prod.category || 'Milk',
-          deliveryChargeType: chargeType,
-          fixedDeliveryCharge: fixedCharge,
-          days: itemDayInfo.days,
-          startDate: itemDayInfo.startDate,
-          endDate: itemDayInfo.endDate,
-          selectedDays: itemDayInfo.selectedDays,
-          dayQuantities: {}
-        };
-      });
-      setItems(mapped);
+      setItems(mapCustomerSubscriptions(cust.subscriptions, prodList, targetMonth));
     } else if (prodList.length > 0) {
       const firstProd = prodList[0];
       setItems([{
@@ -408,48 +468,14 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
                 // If bill only had delivered milk or no active subscription items, do NOT wipe out customer's active subscriptions!
                 const hasOnlyDelivered = parsed.every(it => it.is_delivered || it.frequency === 'DELIVERED');
                 if (!hasOnlyDelivered) {
-                  const mappedFromBill = parsed.map((savedItem, sIdx) => {
-                    const itemDays = (savedItem.selectedDays || savedItem.selected_days) || [];
-                    const itemDayQtys = savedItem.dayQuantities || {};
-                    return {
-                      productId: savedItem.product_id,
-                      productName: savedItem.product_name || 'Milk Product',
-                      variantLabel: savedItem.variant_label || 'Pkt',
-                      unitVolumeLitres: Number(savedItem.unit_volume_litres) || 0.5,
-                      unitPrice: Number(savedItem.unit_price) || 0,
-                      quantity: Number(savedItem.quantity_per_day || savedItem.quantity) || 1,
-                      category: savedItem.category || 'Milk',
-                      deliveryChargeType: savedItem.delivery_charge_type || 'MILK_RULE',
-                      fixedDeliveryCharge: Number(savedItem.fixed_delivery_charge) || 0,
-                      days: itemDays.length || savedItem.days_active_in_month || 0,
-                      startDate: savedItem.effective_start || (itemDays.length > 0 ? `${targetMonth}-${pad(itemDays[0])}` : null),
-                      endDate: savedItem.effective_end || (itemDays.length > 0 ? `${targetMonth}-${pad(itemDays[itemDays.length - 1])}` : null),
-                      selectedDays: itemDays,
-                      dayQuantities: itemDayQtys
-                    };
-                  });
+                  const mappedFromBill = mapSavedBillItems(parsed, cust, prodList, targetMonth);
                   // Preserve newly added active subscriptions not yet present in the saved bill's items_json
                   const savedProdIds = new Set(mappedFromBill.map(m => String(m.productId)));
-                  const extraNewSubs = (cust.subscriptions || []).filter(s => !savedProdIds.has(String(s.product_id))).map(s => {
-                    const prod = prodList.find(p => p.id === s.product_id) || {};
-                    const itemDayInfo = calculateSubscriptionDaysForMonth(s, targetMonth);
-                    return {
-                      productId: s.product_id,
-                      productName: s.product_name || prod.name || 'Milk Product',
-                      variantLabel: s.variant_label || prod.variant_label || 'Pkt',
-                      unitVolumeLitres: Number(prod.unit_volume_litres || s.unit_volume_litres) || 0.5,
-                      unitPrice: Number(s.selling_price ?? prod.selling_price) || 0,
-                      quantity: Number(s.quantity) || 1,
-                      category: s.category || prod.category || 'Milk',
-                      deliveryChargeType: s.delivery_charge_type || prod.delivery_charge_type || 'MILK_RULE',
-                      fixedDeliveryCharge: s.fixed_delivery_charge !== undefined ? (Number(s.fixed_delivery_charge) || 0) : (Number(prod.fixed_delivery_charge) || 0),
-                      days: itemDayInfo.days,
-                      startDate: itemDayInfo.startDate,
-                      endDate: itemDayInfo.endDate,
-                      selectedDays: itemDayInfo.selectedDays,
-                      dayQuantities: {}
-                    };
-                  });
+                  const extraNewSubs = mapCustomerSubscriptions(
+                    (cust.subscriptions || []).filter(s => !savedProdIds.has(String(s.product_id))),
+                    prodList,
+                    targetMonth
+                  );
                   setItems([...mappedFromBill, ...extraNewSubs]);
                 }
               } else if (parsed.selected_days && Array.isArray(parsed.selected_days)) {
@@ -479,32 +505,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
 
     const cust = customers.find(c => String(c.id) === String(selectedCustomerId));
     if (cust && cust.subscriptions && cust.subscriptions.length > 0) {
-      const mapped = cust.subscriptions.map(s => {
-        const prod = products.find(p => p.id === s.product_id) || {};
-        const itemDayInfo = calculateSubscriptionDaysForMonth(s, newMonth);
-        const chargeType = s.delivery_charge_type || prod.delivery_charge_type || 'MILK_RULE';
-        const fixedCharge = s.fixed_delivery_charge !== undefined
-          ? (Number(s.fixed_delivery_charge) || 0)
-          : (prod.fixed_delivery_charge !== undefined ? (Number(prod.fixed_delivery_charge) || 0) : 0);
-
-        return {
-          productId: s.product_id,
-          productName: s.product_name || prod.name || 'Milk Product',
-          variantLabel: s.variant_label || prod.variant_label || 'Pkt',
-          unitVolumeLitres: Number(prod.unit_volume_litres || s.unit_volume_litres) || 0.5,
-          unitPrice: Number(s.selling_price ?? prod.selling_price) || 0,
-          quantity: Number(s.quantity) || 1,
-          category: s.category || prod.category || 'Milk',
-          deliveryChargeType: chargeType,
-          fixedDeliveryCharge: fixedCharge,
-          days: itemDayInfo.days,
-          startDate: itemDayInfo.startDate,
-          endDate: itemDayInfo.endDate,
-          selectedDays: itemDayInfo.selectedDays,
-          dayQuantities: {}
-        };
-      });
-      setItems(mapped);
+      setItems(mapCustomerSubscriptions(cust.subscriptions, products, newMonth));
     } else {
       const dayInfo = calculateDefaultDaysForCustomer(cust, newMonth);
       setItems(prev => prev.map(it => ({
@@ -532,27 +533,14 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
                 if (Array.isArray(parsed) && parsed.length > 0) {
                   const hasOnlyDelivered = parsed.every(it => it.is_delivered || it.frequency === 'DELIVERED');
                   if (!hasOnlyDelivered) {
-                    const mappedFromBill = parsed.map((savedItem) => {
-                      const itemDays = (savedItem.selectedDays || savedItem.selected_days) || [];
-                      const itemDayQtys = savedItem.dayQuantities || {};
-                      return {
-                        productId: savedItem.product_id,
-                        productName: savedItem.product_name || 'Milk Product',
-                        variantLabel: savedItem.variant_label || 'Pkt',
-                        unitVolumeLitres: Number(savedItem.unit_volume_litres) || 0.5,
-                        unitPrice: Number(savedItem.unit_price) || 0,
-                        quantity: Number(savedItem.quantity_per_day || savedItem.quantity) || 1,
-                        category: savedItem.category || 'Milk',
-                        deliveryChargeType: savedItem.delivery_charge_type || 'MILK_RULE',
-                        fixedDeliveryCharge: Number(savedItem.fixed_delivery_charge) || 0,
-                        days: itemDays.length || savedItem.days_active_in_month || 0,
-                        startDate: savedItem.effective_start || (itemDays.length > 0 ? `${newMonth}-${pad(itemDays[0])}` : null),
-                        endDate: savedItem.effective_end || (itemDays.length > 0 ? `${newMonth}-${pad(itemDays[itemDays.length - 1])}` : null),
-                        selectedDays: itemDays,
-                        dayQuantities: itemDayQtys
-                      };
-                    });
-                    setItems(mappedFromBill);
+                    const mappedFromBill = mapSavedBillItems(parsed, cust, products, newMonth);
+                    const savedProdIds = new Set(mappedFromBill.map(m => String(m.productId)));
+                    const extraNewSubs = mapCustomerSubscriptions(
+                      (cust?.subscriptions || []).filter(s => !savedProdIds.has(String(s.product_id))),
+                      products,
+                      newMonth
+                    );
+                    setItems([...mappedFromBill, ...extraNewSubs]);
                   }
                 } else if (parsed.selected_days && Array.isArray(parsed.selected_days)) {
                   const savedDays = parsed.selected_days.map(Number);
@@ -580,32 +568,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     const cust = selectedCustomer;
     if (!cust) return;
     if (cust.subscriptions && cust.subscriptions.length > 0) {
-      const mapped = cust.subscriptions.map(s => {
-        const prod = products.find(p => p.id === s.product_id) || {};
-        const itemDayInfo = calculateSubscriptionDaysForMonth(s, selectedMonth);
-        const chargeType = s.delivery_charge_type || prod.delivery_charge_type || 'MILK_RULE';
-        const fixedCharge = s.fixed_delivery_charge !== undefined
-          ? (Number(s.fixed_delivery_charge) || 0)
-          : (prod.fixed_delivery_charge !== undefined ? (Number(prod.fixed_delivery_charge) || 0) : 0);
-
-        return {
-          productId: s.product_id,
-          productName: s.product_name || prod.name || 'Milk Product',
-          variantLabel: s.variant_label || prod.variant_label || 'Pkt',
-          unitVolumeLitres: Number(prod.unit_volume_litres || s.unit_volume_litres) || 0.5,
-          unitPrice: Number(s.selling_price ?? prod.selling_price) || 0,
-          quantity: Number(s.quantity) || 1,
-          category: s.category || prod.category || 'Milk',
-          deliveryChargeType: chargeType,
-          fixedDeliveryCharge: fixedCharge,
-          days: itemDayInfo.days,
-          startDate: itemDayInfo.startDate,
-          endDate: itemDayInfo.endDate,
-          selectedDays: itemDayInfo.selectedDays,
-          dayQuantities: {}
-        };
-      });
-      setItems(mapped);
+      setItems(mapCustomerSubscriptions(cust.subscriptions, products, selectedMonth));
       setToastMsg('🔄 Loaded latest active subscriptions into calendar schedule!');
       setTimeout(() => setToastMsg(''), 4000);
     } else {
