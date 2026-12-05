@@ -2,6 +2,17 @@ const db = require('../config/db');
 const { getLocalDateString } = require('../utils/dateUtils');
 
 /**
+ * Normalizes a KMF / agent route identifier (e.g. '151', '144', 'AM-151') to a positive integer route_id.
+ */
+function resolveNumericRouteId(rawVal, fallbackShift = 'AM') {
+  const num = Number(rawVal);
+  if (Number.isInteger(num) && num > 0) return num;
+  const parsed = parseInt(String(rawVal || '').replace(/\D/g, ''), 10);
+  if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  return String(fallbackShift).toUpperCase() === 'PM' ? 2 : 1;
+}
+
+/**
  * Standard Nandini products template based on KMF / Mother Dairy Indent Invoice.
  */
 const DEFAULT_NANDINI_TEMPLATE = [
@@ -133,7 +144,7 @@ class IndentService {
     const routes = [];
     if (amRoute) {
       routes.push({
-        id: amRoute,
+        id: resolveNumericRouteId(amRoute, 'AM'),
         name: String(amRoute),
         shift: 'AM',
         description: `Nandini Agent AM Indent Route ${amRoute}`,
@@ -143,7 +154,7 @@ class IndentService {
     }
     if (pmRoute) {
       routes.push({
-        id: pmRoute,
+        id: resolveNumericRouteId(pmRoute, 'PM'),
         name: String(pmRoute),
         shift: 'PM',
         description: `Nandini Agent PM Indent Route ${pmRoute}`,
@@ -309,9 +320,9 @@ class IndentService {
     if (!targetRoute && activeRoutes.length > 0) {
       targetRoute = activeRoutes[0];
     }
-    const targetRouteId = targetRoute ? targetRoute.id : 1;
-    const targetRouteName = targetRoute ? targetRoute.name : 'Route 1';
     const normShift = (shift || 'AM').toUpperCase() === 'PM' ? 'PM' : 'AM';
+    const targetRouteId = resolveNumericRouteId(targetRoute ? targetRoute.id : routeId, normShift);
+    const targetRouteName = targetRoute ? targetRoute.name : `Route ${targetRouteId}`;
 
     const indentQuery = `
       SELECT * FROM daily_indents
@@ -403,9 +414,9 @@ class IndentService {
     if (!targetRoute && activeRoutes.length > 0) {
       targetRoute = activeRoutes[0];
     }
-    const finalRouteId = targetRoute ? targetRoute.id : (Number(route_id) || 1);
-    const finalRouteName = (route_name || (targetRoute ? targetRoute.name : `Route ${finalRouteId}`)).trim();
     const finalShift = (shift || 'AM').toUpperCase() === 'PM' ? 'PM' : 'AM';
+    const finalRouteId = resolveNumericRouteId(targetRoute ? targetRoute.id : route_id, finalShift);
+    const finalRouteName = (route_name || (targetRoute ? targetRoute.name : `Route ${finalRouteId}`)).trim();
 
     const depositAmt = Math.max(0, parseFloat(crate_deposit_amount) || 0);
     const otherAmt = Math.max(0, parseFloat(other_charges) || 0);

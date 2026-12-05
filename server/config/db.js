@@ -319,7 +319,7 @@ if (isProduction && process.env.DATABASE_URL) {
               id SERIAL PRIMARY KEY,
               agent_id INTEGER DEFAULT 1,
               indent_date TEXT NOT NULL,
-              route_id INTEGER REFERENCES routes(id) ON DELETE SET NULL,
+              route_id INTEGER,
               route_name TEXT,
               shift TEXT NOT NULL DEFAULT 'AM' CHECK(shift IN ('AM', 'PM')),
               invoice_no TEXT,
@@ -339,11 +339,14 @@ if (isProduction && process.env.DATABASE_URL) {
               updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS'),
               UNIQUE(agent_id, indent_date, route_id, shift)
             );
-            ALTER TABLE daily_indents ADD COLUMN IF NOT EXISTS route_id INTEGER REFERENCES routes(id) ON DELETE SET NULL;
+            ALTER TABLE daily_indents ADD COLUMN IF NOT EXISTS route_id INTEGER;
             ALTER TABLE daily_indents ADD COLUMN IF NOT EXISTS route_name TEXT;
             ALTER TABLE daily_indents ADD COLUMN IF NOT EXISTS shift TEXT NOT NULL DEFAULT 'AM';
             DO $$
             BEGIN
+              IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'daily_indents_route_id_fkey') THEN
+                ALTER TABLE daily_indents DROP CONSTRAINT daily_indents_route_id_fkey;
+              END IF;
               IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'daily_indents_agent_id_indent_date_key') THEN
                 ALTER TABLE daily_indents DROP CONSTRAINT daily_indents_agent_id_indent_date_key;
               END IF;
@@ -913,7 +916,7 @@ if (isProduction && process.env.DATABASE_URL) {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         agent_id INTEGER DEFAULT 1,
         indent_date TEXT NOT NULL,
-        route_id INTEGER REFERENCES routes(id) ON DELETE SET NULL,
+        route_id INTEGER,
         route_name TEXT,
         shift TEXT NOT NULL DEFAULT 'AM' CHECK(shift IN ('AM', 'PM')),
         invoice_no TEXT,
@@ -1394,7 +1397,7 @@ if (isProduction && process.env.DATABASE_URL) {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             agent_id INTEGER DEFAULT 1,
             indent_date TEXT NOT NULL,
-            route_id INTEGER REFERENCES routes(id) ON DELETE SET NULL,
+            route_id INTEGER,
             route_name TEXT,
             shift TEXT NOT NULL DEFAULT 'AM' CHECK(shift IN ('AM', 'PM')),
             invoice_no TEXT,
