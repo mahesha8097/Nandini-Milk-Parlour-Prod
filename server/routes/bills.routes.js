@@ -186,7 +186,20 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
     itemsArray = itemsArray.map(it => {
       const pName = it.product_name || it.product_name_snapshot || it.productName || it.name || 'Milk';
       const uPrice = Number(it.unit_price ?? it.unitPrice ?? it.selling_price ?? it.sellingPrice ?? it.price ?? 0);
-      const daysCount = Number(it.days_active_in_month || it.scheduled_days_count || it.itemDays || it.days || (it.selected_days || it.selectedDays || []).length || scheduledCount);
+      const itemSelectedDays = Array.isArray(it.selected_days)
+        ? it.selected_days
+        : (Array.isArray(it.selectedDays) ? it.selectedDays : (Array.isArray(selected_days) ? selected_days : []));
+      const selectedSet = new Set(itemSelectedDays.map(Number));
+      const derivedOffDays = [];
+      for (let d = 1; d <= daysInMonth; d++) {
+        if (!selectedSet.has(d)) derivedOffDays.push(d);
+      }
+      const itemOffDays = Array.isArray(it.off_days)
+        ? it.off_days
+        : (Array.isArray(it.offDays)
+            ? it.offDays
+            : (itemSelectedDays.length > 0 ? derivedOffDays : (Array.isArray(off_days) ? off_days : [])));
+      const daysCount = Number(it.days_active_in_month || it.scheduled_days_count || it.itemDays || it.days || itemSelectedDays.length || scheduledCount);
       const perDayQty = Number(it.quantity_per_day || it.quantity || 1);
       const tQty = Number(it.total_quantity || it.totalQty || (perDayQty * daysCount) || 1);
       const vLabel = it.variant_label || it.variant_snapshot || it.variantLabel || 'Pkt';
@@ -217,9 +230,9 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
         deliveryChargeTotal: delCharge,
         total_line_amount: lTotal,
         lineTotal: lTotal,
-        selected_days: selected_days || it.selected_days || it.selectedDays || [],
-        off_days: off_days || it.off_days || [],
-        scheduled_days_count: scheduledCount
+        selected_days: itemSelectedDays,
+        off_days: itemOffDays,
+        scheduled_days_count: itemSelectedDays.length || daysCount || scheduledCount
       };
     });
     const itemsJsonPayload = JSON.stringify(itemsArray);
@@ -426,114 +439,170 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
       }
     }
 
-    // Persist OFF days into daily_delivery_requirements & customer_vacations
+    // Persist OFF days per product into daily_delivery_requirements without ever overwriting DELIVERED records
     const subs = await db.prepare(`
       SELECT * FROM subscriptions WHERE customer_id = ? AND is_active = 1
     `).all(customer.id);
 
-    // Collect product items to apply skip requirements to
-    const productList = [];
-    subs.forEach(s => productList.push({ product_id: s.product_id, quantity: s.quantity, sub_id: s.id }));
-    if (Array.isArray(items)) {
-      items.forEach(it => {
-        const pId = it.productId || it.product_id;
-        if (pId && !productList.some(p => p.product_id === pId)) {
-          productList.push({ product_id: pId, quantity: it.quantity || 1, sub_id: null });
-        }
+    const subByProductId = new Map();
+    subs.forEach(s => subByProductId.set(Number(s.product_id), s));
+
+    // Build per-product schedule targets: prefer explicit per-item schedules from MonthlyBillGeneratePage
+    const hasExplicitItems = Array.isArray(req.body.items) && req.body.items.length > 0;
+    const productSchedules = [];
+    if (hasExplicitItems) {
+      itemsArray.forEach(it => {
+        const pId = Number(it.product_id || it.productId);
+        if (!pId) return;
+        const matchingSub = subByProductId.get(pId);
+        productSchedules.push({
+          product_id: pId,
+          quantity: Number(it.quantity_per_day || it.quantity || matchingSub?.quantity || 1),
+          sub_id: matchingSub?.id || null,
+          selectedDays: (it.selected_days || []).map(Number),
+          offDays: (it.off_days || []).map(Number)
+        });
+      });
+    } else {
+      subs.forEach(s => {
+        productSchedules.push({
+          product_id: Number(s.product_id),
+          quantity: s.quantity,
+          sub_id: s.id,
+          selectedDays: Array.isArray(selected_days) ? selected_days.map(Number) : [],
+          offDays: Array.isArray(off_days) ? off_days.map(Number) : []
+        });
       });
     }
 
-    if (off_days && Array.isArray(off_days) && off_days.length > 0) {
-      for (const d of off_days) {
-        const dateStr = `${billing_month}-${pad(d)}`;
-        for (const sub of productList) {
-          const existingReq = await db.prepare(`
-            SELECT id FROM daily_delivery_requirements
-            WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
-          `).get(customer.id, sub.product_id, dateStr);
+    // Track days where a product had an already-DELIVERED delivery or where other active subscriptions remain active
+    const deliveredDatesSet = new Set();
+    const existingDeliveredRows = await db.prepare(`
+      SELECT DISTINCT delivery_date, product_id FROM deliveries
+      WHERE customer_id = ? AND status = 'DELIVERED' AND delivery_date >= ? AND delivery_date <= ?
+    `).all(customer.id, `${billing_month}-01`, `${billing_month}-${pad(daysInMonth)}`);
+    const deliveredKeySet = new Set();
+    existingDeliveredRows.forEach(r => {
+      deliveredDatesSet.add(r.delivery_date);
+      deliveredKeySet.add(`${r.product_id}_${r.delivery_date}`);
+    });
 
-          if (existingReq) {
-            await db.prepare(`
-              UPDATE daily_delivery_requirements
-              SET requirement_type = 'SKIP_DELIVERY',
-                  normal_quantity = ?,
-                  required_quantity = 0,
-                  effective_quantity = 0,
-                  reason = ?,
-                  status = 'ACTIVE',
-                  updated_at = datetime('now', 'localtime')
-              WHERE id = ?
-            `).run(sub.quantity, 'No Milk Required (Monthly Advance Calendar)', existingReq.id);
-          } else {
-            await db.prepare(`
-              INSERT INTO daily_delivery_requirements (
-                customer_id, product_id, subscription_id, delivery_date, requirement_type,
-                normal_quantity, required_quantity, additional_quantity, effective_quantity,
-                reason, status, created_by, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, 'SKIP_DELIVERY', ?, 0, 0, 0, ?, 'ACTIVE', ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
-            `).run(customer.id, sub.product_id, sub.id, dateStr, sub.quantity, 'No Milk Required (Monthly Advance Calendar)', req.user?.id || null);
-          }
-
-          // If delivery row exists, update to SKIPPED
-          await db.prepare(`
-            UPDATE deliveries
-            SET status = 'SKIPPED', total_product_amount = 0, delivery_charge_snapshot = 0, total_amount = 0,
-                notes = 'No Milk Required (Monthly Advance Calendar)', updated_at = datetime('now', 'localtime')
-            WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
-          `).run(customer.id, sub.product_id, dateStr);
-        }
-      }
-
-      // Group off days into continuous segments for customer_vacations
-      const sortedOff = [...new Set(off_days.map(Number))].sort((a, b) => a - b);
-      const segments = [];
-      let sStart = sortedOff[0];
-      let sEnd = sortedOff[0];
-      for (let i = 1; i < sortedOff.length; i++) {
-        if (sortedOff[i] === sEnd + 1) {
-          sEnd = sortedOff[i];
-        } else {
-          segments.push({ start: sStart, end: sEnd });
-          sStart = sortedOff[i];
-          sEnd = sortedOff[i];
-        }
-      }
-      segments.push({ start: sStart, end: sEnd });
-
-      // Clean up previous calendar vacations for this month to avoid duplicates
-      await db.prepare(`
-        UPDATE customer_vacations
-        SET status = 'CANCELLED', updated_at = datetime('now', 'localtime')
-        WHERE customer_id = ? AND status = 'ACTIVE'
-          AND start_date >= ? AND end_date <= ?
-          AND reason LIKE '%Monthly Advance Calendar%'
-      `).run(customer.id, `${billing_month}-01`, `${billing_month}-${pad(daysInMonth)}`);
-
-      for (const seg of segments) {
-        const segStartDate = `${billing_month}-${pad(seg.start)}`;
-        const segEndDate = `${billing_month}-${pad(seg.end)}`;
-        const resumeDateObj = new Date(year, month - 1, seg.end + 1);
-        const resumeDate = `${resumeDateObj.getFullYear()}-${pad(resumeDateObj.getMonth() + 1)}-${pad(resumeDateObj.getDate())}`;
-
-        await db.prepare(`
-          INSERT INTO customer_vacations (
-            customer_id, start_date, end_date, resume_date, reason, status,
-            agent_id, created_by, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, 'No Milk Required (Monthly Advance Calendar)', 'ACTIVE', ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
-        `).run(customer.id, segStartDate, segEndDate, resumeDate, customer.agent_id || 1, req.user?.id || null);
-      }
-    }
-
-    // Remove any previous calendar SKIP requirements for active days
-    if (selected_days && Array.isArray(selected_days) && selected_days.length > 0) {
-      for (const d of selected_days) {
+    for (const sched of productSchedules) {
+      // Remove stale calendar SKIP requirements for this product's active selected days (or already-delivered days)
+      for (const d of sched.selectedDays) {
         const dateStr = `${billing_month}-${pad(d)}`;
         await db.prepare(`
           DELETE FROM daily_delivery_requirements
-          WHERE customer_id = ? AND delivery_date = ?
+          WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
             AND requirement_type = 'SKIP_DELIVERY'
             AND reason LIKE '%Monthly Advance Calendar%'
-        `).run(customer.id, dateStr);
+        `).run(customer.id, sched.product_id, dateStr);
+      }
+
+      // Skip days ONLY for this product AND NEVER touch rows already marked DELIVERED
+      for (const d of sched.offDays) {
+        const dateStr = `${billing_month}-${pad(d)}`;
+        if (deliveredKeySet.has(`${sched.product_id}_${dateStr}`)) {
+          // Ensure no stale calendar skip exists on an already-delivered day
+          await db.prepare(`
+            DELETE FROM daily_delivery_requirements
+            WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
+              AND requirement_type = 'SKIP_DELIVERY'
+              AND reason LIKE '%Monthly Advance Calendar%'
+          `).run(customer.id, sched.product_id, dateStr);
+          continue;
+        }
+
+        const existingReq = await db.prepare(`
+          SELECT id FROM daily_delivery_requirements
+          WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
+        `).get(customer.id, sched.product_id, dateStr);
+
+        if (existingReq) {
+          await db.prepare(`
+            UPDATE daily_delivery_requirements
+            SET requirement_type = 'SKIP_DELIVERY',
+                normal_quantity = ?,
+                required_quantity = 0,
+                effective_quantity = 0,
+                reason = ?,
+                status = 'ACTIVE',
+                updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+          `).run(sched.quantity, 'No Milk Required (Monthly Advance Calendar)', existingReq.id);
+        } else {
+          await db.prepare(`
+            INSERT INTO daily_delivery_requirements (
+              customer_id, product_id, subscription_id, delivery_date, requirement_type,
+              normal_quantity, required_quantity, additional_quantity, effective_quantity,
+              reason, status, created_by, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 'SKIP_DELIVERY', ?, 0, 0, 0, ?, 'ACTIVE', ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
+          `).run(customer.id, sched.product_id, sched.sub_id, dateStr, sched.quantity, 'No Milk Required (Monthly Advance Calendar)', req.user?.id || null);
+        }
+
+        // Only mark non-DELIVERED rows (e.g. PENDING) as SKIPPED; never overwrite DELIVERED rows
+        await db.prepare(`
+          UPDATE deliveries
+          SET status = 'SKIPPED', total_product_amount = 0, delivery_charge_snapshot = 0, total_amount = 0,
+              notes = 'No Milk Required (Monthly Advance Calendar)', updated_at = datetime('now', 'localtime')
+          WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
+            AND status != 'DELIVERED'
+        `).run(customer.id, sched.product_id, dateStr);
+      }
+    }
+
+    // Clean up previous calendar vacations for this month before evaluating whole-customer vacation days
+    await db.prepare(`
+      UPDATE customer_vacations
+      SET status = 'CANCELLED', updated_at = datetime('now', 'localtime')
+      WHERE customer_id = ? AND status = 'ACTIVE'
+        AND start_date >= ? AND end_date <= ?
+        AND reason LIKE '%Monthly Advance Calendar%'
+    `).run(customer.id, `${billing_month}-01`, `${billing_month}-${pad(daysInMonth)}`);
+
+    // Only create global customer_vacations on days where EVERY active subscription is off and NO item was delivered
+    if (off_days && Array.isArray(off_days) && off_days.length > 0) {
+      const scheduledProductIds = new Set(productSchedules.map(ps => ps.product_id));
+      const allActiveSubsAccountedFor = subs.every(s => scheduledProductIds.has(Number(s.product_id)));
+
+      if (allActiveSubsAccountedFor && productSchedules.length > 0) {
+        const eligibleOffDays = [...new Set(off_days.map(Number))]
+          .filter(d => {
+            const dateStr = `${billing_month}-${pad(d)}`;
+            if (deliveredDatesSet.has(dateStr)) return false;
+            return productSchedules.every(ps => ps.offDays.includes(d));
+          })
+          .sort((a, b) => a - b);
+
+        if (eligibleOffDays.length > 0) {
+          const segments = [];
+          let sStart = eligibleOffDays[0];
+          let sEnd = eligibleOffDays[0];
+          for (let i = 1; i < eligibleOffDays.length; i++) {
+            if (eligibleOffDays[i] === sEnd + 1) {
+              sEnd = eligibleOffDays[i];
+            } else {
+              segments.push({ start: sStart, end: sEnd });
+              sStart = eligibleOffDays[i];
+              sEnd = eligibleOffDays[i];
+            }
+          }
+          segments.push({ start: sStart, end: sEnd });
+
+          for (const seg of segments) {
+            const segStartDate = `${billing_month}-${pad(seg.start)}`;
+            const segEndDate = `${billing_month}-${pad(seg.end)}`;
+            const resumeDateObj = new Date(year, month - 1, seg.end + 1);
+            const resumeDate = `${resumeDateObj.getFullYear()}-${pad(resumeDateObj.getMonth() + 1)}-${pad(resumeDateObj.getDate())}`;
+
+            await db.prepare(`
+              INSERT INTO customer_vacations (
+                customer_id, start_date, end_date, resume_date, reason, status,
+                agent_id, created_by, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, 'No Milk Required (Monthly Advance Calendar)', 'ACTIVE', ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
+            `).run(customer.id, segStartDate, segEndDate, resumeDate, customer.agent_id || 1, req.user?.id || null);
+          }
+        }
       }
     }
 

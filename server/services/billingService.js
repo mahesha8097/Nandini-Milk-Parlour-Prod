@@ -690,9 +690,9 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
   `).all(customer.id, monthStart, monthEnd);
 
   const deliveredDeliveries = monthDeliveries.filter(d => d.status === 'DELIVERED');
-  const skippedDatesSet = new Set(
+  const skippedProductDatesSet = new Set(
     monthDeliveries.filter(d => d.status === 'SKIPPED' || d.status === 'MISSED' || (Number(d.quantity) === 0 && d.status !== 'DELIVERED'))
-                   .map(d => d.delivery_date)
+                   .map(d => `${d.product_id}_${d.delivery_date}`)
   );
 
   if ((!subs || subs.length === 0) && (!deliveredDeliveries || deliveredDeliveries.length === 0)) {
@@ -769,11 +769,12 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
 
   let savedSelectedDays = null;
   let savedOffDays = null;
+  const savedScheduleByProduct = new Map();
   if (existing && existing.items_json) {
     try {
       const parsed = typeof existing.items_json === 'string' ? JSON.parse(existing.items_json) : existing.items_json;
       if (parsed) {
-        if (!parsed.is_delivered && parsed.frequency !== 'DELIVERED') {
+        if (!Array.isArray(parsed) && !parsed.is_delivered && parsed.frequency !== 'DELIVERED') {
           if (parsed.selected_days && Array.isArray(parsed.selected_days)) {
             savedSelectedDays = new Set(parsed.selected_days.map(Number));
           }
@@ -782,17 +783,15 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
           }
         }
         if (Array.isArray(parsed) && parsed.length > 0) {
-          // IMPORTANT: Never extract savedSelectedDays from a delivered items line!
-          // Delivered items lines only record the past delivered dates (e.g. [1, 2]).
-          // Using that as a monthly schedule would falsely wipe out all future scheduled deliveries!
-          const scheduleItem = parsed.find(item => !item.is_delivered && item.frequency !== 'DELIVERED');
-          if (scheduleItem) {
-            if (scheduleItem.selected_days && Array.isArray(scheduleItem.selected_days)) {
-              savedSelectedDays = new Set(scheduleItem.selected_days.map(Number));
-            }
-            if (scheduleItem.off_days && Array.isArray(scheduleItem.off_days)) {
-              savedOffDays = new Set(scheduleItem.off_days.map(Number));
-            }
+          // IMPORTANT: Extract per-product calendar schedules strictly from non-delivered lines
+          for (const item of parsed) {
+            if (item.is_delivered || item.frequency === 'DELIVERED') continue;
+            const pId = Number(item.product_id || item.productId);
+            if (!pId) continue;
+            savedScheduleByProduct.set(pId, {
+              selectedDays: (item.selected_days && Array.isArray(item.selected_days)) ? new Set(item.selected_days.map(Number)) : null,
+              offDays: (item.off_days && Array.isArray(item.off_days)) ? new Set(item.off_days.map(Number)) : null
+            });
           }
         }
       }
@@ -805,12 +804,20 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
     return Math.max(max, isNaN(dayNum) ? 0 : dayNum);
   }, 0);
 
-  // Safety: If savedSelectedDays only contains past days (<= lastDeliveredDay) and no future days,
+  // Safety: If a saved schedule only contains past days (<= lastDeliveredDay) and no future days,
   // it is simply past delivery history, NOT an active future schedule. Invalidate it so future active subscriptions project cleanly!
   if (savedSelectedDays && savedSelectedDays.size > 0 && lastDeliveredDay > 0) {
     const hasFutureDays = Array.from(savedSelectedDays).some(dayNum => dayNum > lastDeliveredDay);
     if (!hasFutureDays) {
       savedSelectedDays = null;
+    }
+  }
+  for (const [pId, sched] of savedScheduleByProduct.entries()) {
+    if (sched.selectedDays && sched.selectedDays.size > 0 && lastDeliveredDay > 0) {
+      const hasFutureDays = Array.from(sched.selectedDays).some(dayNum => dayNum > lastDeliveredDay);
+      if (!hasFutureDays) {
+        sched.selectedDays = null;
+      }
     }
   }
 
@@ -907,15 +914,10 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
         }
       }
     } else {
-      // 2. Check if delivery was explicitly marked SKIPPED/MISSED on this day
-      if (skippedDatesSet.has(dayDate)) {
-        continue; // Milk was skipped on this day, do not bill or project
-      }
-
-      // No deliveries recorded for this day yet -> Use subscription projection
+      // 2. No deliveries recorded for this day yet -> Check vacation and per-subscription schedule
       const isVacation = activeVacations.some(v => v.start_date <= dayDate && v.end_date >= dayDate);
-      const isSavedOff = (savedOffDays && savedOffDays.has(d)) || (savedSelectedDays && !savedSelectedDays.has(d));
-      if (isVacation || isSavedOff) {
+      const isGlobalSavedOff = (savedOffDays && savedOffDays.has(d)) || (savedSelectedDays && !savedSelectedDays.has(d));
+      if (isVacation || isGlobalSavedOff) {
         continue;
       }
 
@@ -925,7 +927,20 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
         if (s.start_date > dayDate) return false;
         if (s.end_date && s.end_date.trim() !== '' && s.end_date < dayDate) return false;
 
-        // 2. Daily delivery requirement check (skip if quantity is 0 or SKIP_DELIVERY)
+        // 2. Skip if this product had an explicit SKIPPED/MISSED delivery on this day
+        if (skippedProductDatesSet.has(`${s.product_id}_${dayDate}`)) {
+          return false;
+        }
+
+        // 3. Per-product saved calendar schedule check (only if that product has a saved schedule)
+        const prodSched = savedScheduleByProduct.get(Number(s.product_id));
+        if (prodSched) {
+          if ((prodSched.offDays && prodSched.offDays.has(d)) || (prodSched.selectedDays && !prodSched.selectedDays.has(d))) {
+            return false;
+          }
+        }
+
+        // 4. Daily delivery requirement check (skip if quantity is 0 or SKIP_DELIVERY)
         const r = reqMap.get(`${dayDate}_${s.product_id}`);
         if (r && (r.requirement_type === 'SKIP_DELIVERY' || Number(r.required_quantity) === 0 || Number(r.effective_quantity) === 0)) {
           return false;

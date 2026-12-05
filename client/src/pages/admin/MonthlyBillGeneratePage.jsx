@@ -50,7 +50,7 @@ export const parseCustomDays = (customDays) => {
     try {
       const parsed = JSON.parse(customDays);
       if (Array.isArray(parsed)) return parsed.map(Number).filter(n => !isNaN(n));
-    } catch (e) {}
+    } catch (e) { }
 
     const parts = customDays.split(',').map(s => s.trim().toUpperCase());
     const dayMap = {
@@ -172,7 +172,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
           }));
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   };
 
   const getDaysArray = (count, start = 1) => {
@@ -428,7 +428,29 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
                       dayQuantities: itemDayQtys
                     };
                   });
-                  setItems(mappedFromBill);
+                  // Preserve newly added active subscriptions not yet present in the saved bill's items_json
+                  const savedProdIds = new Set(mappedFromBill.map(m => String(m.productId)));
+                  const extraNewSubs = (cust.subscriptions || []).filter(s => !savedProdIds.has(String(s.product_id))).map(s => {
+                    const prod = prodList.find(p => p.id === s.product_id) || {};
+                    const itemDayInfo = calculateSubscriptionDaysForMonth(s, targetMonth);
+                    return {
+                      productId: s.product_id,
+                      productName: s.product_name || prod.name || 'Milk Product',
+                      variantLabel: s.variant_label || prod.variant_label || 'Pkt',
+                      unitVolumeLitres: Number(prod.unit_volume_litres || s.unit_volume_litres) || 0.5,
+                      unitPrice: Number(s.selling_price ?? prod.selling_price) || 0,
+                      quantity: Number(s.quantity) || 1,
+                      category: s.category || prod.category || 'Milk',
+                      deliveryChargeType: s.delivery_charge_type || prod.delivery_charge_type || 'MILK_RULE',
+                      fixedDeliveryCharge: s.fixed_delivery_charge !== undefined ? (Number(s.fixed_delivery_charge) || 0) : (Number(prod.fixed_delivery_charge) || 0),
+                      days: itemDayInfo.days,
+                      startDate: itemDayInfo.startDate,
+                      endDate: itemDayInfo.endDate,
+                      selectedDays: itemDayInfo.selectedDays,
+                      dayQuantities: {}
+                    };
+                  });
+                  setItems([...mappedFromBill, ...extraNewSubs]);
                 }
               } else if (parsed.selected_days && Array.isArray(parsed.selected_days)) {
                 const savedDays = parsed.selected_days.map(Number);
@@ -442,10 +464,10 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
                 })));
               }
             }
-          } catch (e) {}
+          } catch (e) { }
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   };
 
   const handleMonthChange = (newMonth) => {
@@ -544,10 +566,10 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
                   })));
                 }
               }
-            } catch (e) {}
+            } catch (e) { }
           }
         })
-        .catch(() => {});
+        .catch(() => { });
 
       // Also refresh customer's reconciled dues and surplus advance for the new month
       refreshCustomerDuesForMonth(selectedCustomerId, newMonth);
@@ -1015,10 +1037,17 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
       const dailyDeliveryCharge = itemDays > 0 ? parseFloat((deliveryChargeTotal / itemDays).toFixed(2)) : 0;
       const isCustomDaily = distinctQuantities.size > 1;
 
+      const itemOffDays = [];
+      for (let d = 1; d <= defaultMonthDays; d++) {
+        if (!activeDays.includes(d)) itemOffDays.push(d);
+      }
+
       return {
         ...item,
         itemDays,
         selectedDays: activeDays,
+        offDays: itemOffDays,
+        off_days: itemOffDays,
         totalQty,
         milkSubtotal,
         dailyDeliveryCharge,
@@ -1285,7 +1314,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
 
     const targetDays = applyToDow
       ? Array.from({ length: defaultMonthDays }, (_, i) => i + 1)
-          .filter(d => new Date(y, m - 1, d).getDay() === targetDow)
+        .filter(d => new Date(y, m - 1, d).getDay() === targetDow)
       : [editingDayNum];
 
     setItems(prevItems => {
@@ -1646,11 +1675,45 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     return blob;
   };
 
+  // Pre-render invoice preview to clipboard blob only during browser idle time so clicks & scrolling never freeze
   // Reset cached invoice blob whenever invoice state changes (captured on demand in ~100ms via ignoreElements)
   useEffect(() => {
     invoiceBlobRef.current = null;
     cachedInvoiceKeyRef.current = '';
     setCopiedBlob(null);
+
+    if (!selectedCustomer || items.length === 0) {
+      return;
+    }
+    let isCancelled = false;
+    let idleHandle = null;
+    const timer = setTimeout(() => {
+      const runCapture = async () => {
+        if (isCancelled) return;
+        try {
+          const blob = await getInvoiceBlob(true);
+          if (!isCancelled && blob) {
+            invoiceBlobRef.current = blob;
+            cachedInvoiceKeyRef.current = getInvoiceKey();
+          }
+        } catch (e) {
+          console.warn('Pre-capture background note:', e);
+        }
+      };
+      if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+        idleHandle = window.requestIdleCallback(runCapture, { timeout: 2000 });
+      } else {
+        runCapture();
+      }
+    }, 1100);
+
+    return () => {
+      isCancelled = true;
+      clearTimeout(timer);
+      if (idleHandle !== null && typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(idleHandle);
+      }
+    };
   }, [selectedCustomerId, items, selectedMonth, grossTotalBill, advanceAdjusted, customerPending, invoiceNumber]);
 
   const handleCopyInvoicePicture = async () => {
