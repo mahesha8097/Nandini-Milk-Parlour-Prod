@@ -11,6 +11,41 @@ function getDaysInMonth(yearMonthStr) {
 }
 
 /**
+ * Checks whether a payment note explicitly references a specific bill number without prefix/suffix collisions
+ * (e.g., prevents 'NB-202612-0730' from matching 'NB-202612-0730-2').
+ */
+function doesNoteMatchBillNumber(notes, billNumber) {
+  if (!notes || !billNumber) return false;
+  const escaped = String(billNumber).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?:^|[^0-9A-Za-z-])${escaped}(?![0-9A-Za-z-])`, 'i');
+  return re.test(String(notes));
+}
+
+/**
+ * Sums non-deleted settling payments for a bill by explicit bill_id, exact bill_number reference in notes,
+ * or (when includeUpToDate is provided) payment_date <= includeUpToDate.
+ */
+async function sumBillPayments(customerId, bill, { includeUpToDate = null } = {}) {
+  const rows = await db.prepare(`
+    SELECT id, bill_id, amount, payment_date, notes
+    FROM payments
+    WHERE customer_id = ? AND (is_deleted = 0 OR is_deleted IS NULL)
+      AND (notes IS NULL OR LOWER(notes) NOT LIKE '%coupon book%')
+  `).all(customerId);
+
+  let total = 0;
+  for (const p of (rows || [])) {
+    const matchesBillId = p.bill_id && Number(p.bill_id) === Number(bill.id);
+    const matchesNote = !p.bill_id && bill.bill_number && doesNoteMatchBillNumber(p.notes, bill.bill_number);
+    const matchesDate = includeUpToDate && p.payment_date && p.payment_date <= includeUpToDate;
+    if (matchesBillId || matchesNote || matchesDate) {
+      total += Number(p.amount || 0);
+    }
+  }
+  return parseFloat(total.toFixed(2));
+}
+
+/**
  * Extracts distinct product IDs from a bill's items_json payload.
  */
 function extractProductIdsFromBill(bill) {
@@ -264,14 +299,14 @@ function computePeriodBalance(billsList, paymentsList, initAdvance = 0) {
       recordedBillIds.add(p.bill_id);
       matched = true;
     }
-    if (p.notes) {
-      for (const b of billsList) {
-        if (b.bill_number && p.notes.includes(b.bill_number)) {
-          recordedBillIds.add(b.id);
-          matched = true;
+        if (p.notes) {
+          for (const b of billsList) {
+            if (b.bill_number && doesNoteMatchBillNumber(p.notes, b.bill_number)) {
+              recordedBillIds.add(b.id);
+              matched = true;
+            }
+          }
         }
-      }
-    }
     if (!matched) {
       unlinkedPayments += amt;
     }
@@ -413,28 +448,13 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
         actualProdTotal = parseFloat(actualProdTotal.toFixed(2));
         actualDelCharge = parseFloat(actualDelCharge.toFixed(2));
 
-        // Reconcile if actual deliveries differ from bill gross or bill is still un-reconciled Monthly Advance Bill
-        if (Math.abs(actualGross - Number(b.gross_amount)) > 0.01 || b.notes?.includes('Advance Bill')) {
-          let availablePaid = Number(b.paid_amount || 0) + Number(b.advance_adjusted || 0);
-          if (!isMultiBillMonth) {
-            const pastPayments = await db.prepare(`
-              SELECT COALESCE(SUM(amount), 0) as total
-              FROM payments
-              WHERE customer_id = ? AND is_deleted = 0
-                AND (notes IS NULL OR LOWER(notes) NOT LIKE '%coupon book%')
-                AND (bill_id = ? OR payment_date <= ?)
-            `).get(customerId, b.id, `${billMonth}-31`);
-            availablePaid = Number(pastPayments?.total || 0) + Number(b.advance_adjusted || 0);
-          } else {
-            const billPayments = await db.prepare(`
-              SELECT COALESCE(SUM(amount), 0) as total
-              FROM payments
-              WHERE customer_id = ? AND is_deleted = 0
-                AND (notes IS NULL OR LOWER(notes) NOT LIKE '%coupon book%')
-                AND (bill_id = ? OR (bill_id IS NULL AND notes LIKE ?))
-            `).get(customerId, b.id, `%${b.bill_number}%`);
-            availablePaid = Math.max(Number(b.paid_amount || 0), Number(billPayments?.total || 0)) + Number(b.advance_adjusted || 0);
-          }
+        // Reconcile if actual deliveries differ from bill gross or bill is still an un-reconciled Advance Bill
+        const isStillAdvanceBill = Boolean(b.notes?.includes('Advance Bill'));
+        if (Math.abs(actualGross - Number(b.gross_amount)) > 0.01 || isStillAdvanceBill) {
+          const matchedPaymentsTotal = await sumBillPayments(customerId, b, {
+            includeUpToDate: isMultiBillMonth ? null : `${billMonth}-31`
+          });
+          const availablePaid = Math.max(Number(b.paid_amount || 0), matchedPaymentsTotal) + Number(b.advance_adjusted || 0);
           const newAdvAdj = Math.min(actualGross, availablePaid);
           const newNet = Math.max(0, parseFloat((actualGross - newAdvAdj).toFixed(2)));
           const newStatus = newNet === 0 ? 'PAID' : (newAdvAdj > 0 ? 'PARTIALLY_PAID' : 'PENDING');
@@ -487,7 +507,7 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
   const pastPayments = allPayments.filter(p => {
     if (p.payment_date && p.payment_date < dateCutoff) return true;
     if (p.bill_id && pastBillIds.has(p.bill_id)) return true;
-    if (p.notes && Array.from(pastBillNumbers).some(bn => p.notes.includes(bn))) return true;
+    if (p.notes && Array.from(pastBillNumbers).some(bn => doesNoteMatchBillNumber(p.notes, bn))) return true;
     return false;
   });
 
@@ -1660,22 +1680,25 @@ async function generateDeliveredMilkBill(customer, billingMonth, forceRegenerate
   });
   const previousDue = duesInfo.totalUnpaid;
   const freshCustomer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customer.id);
-  const currentAdvance = await resolveAvailableAdvanceForBill(customer.id, duesInfo, existing, forceRegenerate);
+  const currentAdvance = await resolveAvailableAdvanceForBill(customer.id, duesInfo, existing, forceRegenerate, billingMonth);
 
-  let advanceToAdjust = 0;
-  if (currentAdvance >= grossAmount) {
-    advanceToAdjust = grossAmount;
-  } else {
-    advanceToAdjust = currentAdvance;
+  // Preserve any recorded payment on the existing bill instead of wiping paid_amount to 0
+  let paidAmount = 0;
+  if (existing && forceRegenerate) {
+    const linkedPayTotal = await sumBillPayments(customer.id, existing);
+    paidAmount = parseFloat(Math.max(Number(existing.paid_amount || 0), linkedPayTotal).toFixed(2));
   }
 
+  const remainingToCover = Math.max(0, parseFloat((grossAmount - paidAmount).toFixed(2)));
+  let advanceToAdjust = Math.min(currentAdvance, remainingToCover);
+
   const netPayable = parseFloat((grossAmount - advanceToAdjust).toFixed(2));
-  const paidAmount = 0;
+  const unpaidAfterPaid = Math.max(0, parseFloat((netPayable - paidAmount).toFixed(2)));
 
   let billStatus = 'GENERATED';
-  if (netPayable === 0) {
-    billStatus = advanceToAdjust > 0 ? 'ADVANCE_PAID' : 'PAID';
-  } else if (advanceToAdjust > 0) {
+  if (unpaidAfterPaid === 0) {
+    billStatus = paidAmount > 0 ? 'PAID' : (advanceToAdjust > 0 ? 'ADVANCE_PAID' : 'PAID');
+  } else if (advanceToAdjust > 0 || paidAmount > 0) {
     billStatus = 'PARTIALLY_PAID';
   } else {
     billStatus = 'PENDING';
@@ -1781,16 +1804,15 @@ async function generateDeliveredMilkBill(customer, billingMonth, forceRegenerate
     }
   }
 
-  // Update customer balances: Advance is MINUSED by delivered amount!
-  const newAdvance = parseFloat((currentAdvance - advanceToAdjust).toFixed(2));
-  const newPending = parseFloat((previousDue + netPayable).toFixed(2));
+  // Update customer balances: Advance is MINUSED by delivered amount & pending synced across all active bills!
+  const newAdvance = Math.max(0, parseFloat((currentAdvance - advanceToAdjust).toFixed(2)));
 
   await db.prepare(`
     UPDATE customers
-    SET advance_balance = ?, pending_balance = ?, updated_at = datetime('now', 'localtime')
+    SET advance_balance = ?, updated_at = datetime('now', 'localtime')
     WHERE id = ?
-
-  `).run(newAdvance, newPending, customer.id);
+  `).run(newAdvance, customer.id);
+  const newPending = await syncCustomerTotalPendingBalance(customer.id);
 
   // Record or update in Customer Ledger (idempotent - no duplicate entries)
   await upsertBillLedgerEntry({
@@ -2123,22 +2145,25 @@ async function generateWeeklyBillForCustomer(customer, startDate, endDate, optio
   });
   const previousDue = duesInfo.totalUnpaid;
   const freshCustomer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customer.id);
-  const currentAdvance = await resolveAvailableAdvanceForBill(customer.id, duesInfo, existing, forceRegenerate);
+  const currentAdvance = await resolveAvailableAdvanceForBill(customer.id, duesInfo, existing, forceRegenerate, startDate ? startDate.slice(0, 7) : null);
 
-  let advanceToAdjust = 0;
-  if (currentAdvance >= grossAmount) {
-    advanceToAdjust = grossAmount;
-  } else {
-    advanceToAdjust = currentAdvance;
+  // Preserve any recorded payment on the existing bill instead of wiping paid_amount to 0
+  let paidAmount = 0;
+  if (existing && forceRegenerate) {
+    const linkedPayTotal = await sumBillPayments(customer.id, existing);
+    paidAmount = parseFloat(Math.max(Number(existing.paid_amount || 0), linkedPayTotal).toFixed(2));
   }
 
+  const remainingToCover = Math.max(0, parseFloat((grossAmount - paidAmount).toFixed(2)));
+  let advanceToAdjust = Math.min(currentAdvance, remainingToCover);
+
   const netPayable = parseFloat((grossAmount - advanceToAdjust).toFixed(2));
-  const paidAmount = 0;
+  const unpaidAfterPaid = Math.max(0, parseFloat((netPayable - paidAmount).toFixed(2)));
 
   let billStatus = 'GENERATED';
-  if (netPayable === 0) {
-    billStatus = advanceToAdjust > 0 ? 'ADVANCE_PAID' : 'PAID';
-  } else if (advanceToAdjust > 0) {
+  if (unpaidAfterPaid === 0) {
+    billStatus = paidAmount > 0 ? 'PAID' : (advanceToAdjust > 0 ? 'ADVANCE_PAID' : 'PAID');
+  } else if (advanceToAdjust > 0 || paidAmount > 0) {
     billStatus = 'PARTIALLY_PAID';
   } else {
     billStatus = 'PENDING';

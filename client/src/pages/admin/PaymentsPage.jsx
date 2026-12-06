@@ -156,8 +156,8 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
     fetchPendingCustomers();
   }, []);
 
-  const handleCustomerChange = async (id, overrideAmount = null) => {
-    setFormData((prev) => ({ ...prev, customer_id: id, bill_id: null }));
+  const handleCustomerChange = async (id, overrideAmount = null, overrideBillId = null) => {
+    setFormData((prev) => ({ ...prev, customer_id: id, bill_id: overrideBillId }));
     if (!id) {
       setSelectedCustomerDues(null);
       return;
@@ -168,16 +168,22 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
       const res = await api.get(`/customers/${id}/dues`);
       setSelectedCustomerDues(res);
 
-      // Intelligently default payment type and amount
+      const singleUnpaidBill = res?.unpaid_bills?.length === 1 ? res.unpaid_bills[0] : null;
+      const targetBillId = overrideBillId !== null ? overrideBillId : (singleUnpaidBill ? singleUnpaidBill.id : null);
+
+      // Intelligently default payment type, bill link, and amount
       if (res && res.pending_balance > 0) {
         setFormData((prev) => ({
           ...prev,
+          bill_id: targetBillId,
           payment_type: 'POSTPAID_BILL_PAYMENT',
-          amount: overrideAmount !== null ? String(overrideAmount) : (prev.amount || String(res.pending_balance))
+          amount: overrideAmount !== null ? String(overrideAmount) : (prev.amount || String(res.pending_balance)),
+          notes: prev.notes || (singleUnpaidBill ? `Settling Bill ${singleUnpaidBill.bill_number}` : '')
         }));
       } else {
         setFormData((prev) => ({
           ...prev,
+          bill_id: targetBillId,
           payment_type: 'ADVANCE_PAYMENT',
           amount: overrideAmount !== null ? String(overrideAmount) : prev.amount
         }));
@@ -223,7 +229,7 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
       notes: firstBill ? `Settling Bill ${firstBill.bill_number}` : ''
     });
     setIsModalOpen(true);
-    await handleCustomerChange(cust.id, dueAmount > 0 ? dueAmount : null);
+    await handleCustomerChange(cust.id, dueAmount > 0 ? dueAmount : null, firstBill ? firstBill.id : null);
   };
 
   const handleSharePaymentWhatsApp = (payment) => {

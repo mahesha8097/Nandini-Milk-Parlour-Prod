@@ -6,7 +6,9 @@ const db = require('../config/db');
 const {
   syncCustomerBillingAfterSubscriptionChange,
   recalculateSingleBill,
-  recordPaymentTransaction
+  recordPaymentTransaction,
+  generateAdvanceBillForPrepaidCustomer,
+  generateDeliveredMilkBill
 } = require('../services/billingService');
 
 async function runTests() {
@@ -113,6 +115,83 @@ async function runTests() {
     assert.strictEqual(Number(recalcAddon.gross_amount), 884, 'Recalculating add-on bill must keep Curd only (₹884)');
     assert.strictEqual(Number(recalcAddon.net_payable), 884);
     console.log('[TEST 3] recalculateSingleBill preserves separate Primary Milk (₹2077 PAID) and Add-on Curd (₹884 PENDING) ✓');
+
+    // [TEST 4] Post-month payment (Dec 2 settling Nov bill with bill_id = NULL) is preserved across Dec Advance Bill & Delivered Milk Bill regeneration
+    let novCustId = null;
+    try {
+      const novCustRes = db.prepare(`
+        INSERT INTO customers (name, phone, address, customer_category, billing_type, status, advance_balance, pending_balance, agent_id, created_at, updated_at)
+        VALUES ('Test Post-Month Settler', '9999977771', 'Test Apt', 'HOUSE', 'PREPAID', 'ACTIVE', 0, 0, 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
+      `).run();
+      novCustId = novCustRes.lastInsertRowid;
+
+      // Record 2 Nov deliveries (2 * ₹67 = ₹134)
+      for (const dayStr of ['2098-11-01', '2098-11-02']) {
+        db.prepare(`
+          INSERT INTO deliveries (
+            customer_id, delivery_date, product_id, product_name_snapshot, category_snapshot,
+            variant_snapshot, unit_volume_litres_snapshot, quantity, unit_price_snapshot,
+            total_product_amount, delivery_charge_snapshot, total_amount, status, created_at, updated_at
+          ) VALUES (
+            ?, ?, ?, 'Test Shubham Milk', 'Milk', '500 ml', 0.5, 2, 32, 64, 3, 67, 'DELIVERED',
+            datetime('now', 'localtime'), datetime('now', 'localtime')
+          )
+        `).run(novCustId, dayStr, milkId);
+      }
+
+      const novBillRes = db.prepare(`
+        INSERT INTO bills (
+          customer_id, billing_month, bill_number, gross_amount, product_subtotal, delivery_charges_total,
+          net_payable, advance_adjusted, paid_amount, status, billing_type, bill_date, due_date, notes, agent_id, created_at, updated_at
+        ) VALUES (
+          ?, '2098-11', 'NB-209811-TEST4', 134, 128, 6,
+          134, 0, 134, 'PAID', 'PREPAID', '2098-11-30', '2098-12-05', 'Monthly Advance Bill (2098-11, 2 days)', 1,
+          datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `).run(novCustId);
+      const novBillId = novBillRes.lastInsertRowid;
+
+      // Record post-month payment on Dec 2 with bill_id = NULL & Settling Bill note
+      db.prepare(`
+        INSERT INTO payments (
+          receipt_number, customer_id, bill_id, payment_date, amount, payment_type, payment_method, notes, is_deleted, agent_id, created_at
+        ) VALUES (
+          'RCT-TEST-NOV4', ?, NULL, '2098-12-02', 134, 'POSTPAID_BILL_PAYMENT', 'UPI', 'Settling Bill NB-209811-TEST4', 0, 1, datetime('now', 'localtime')
+        )
+      `).run(novCustId);
+
+      // Customer starts Dec subscription from Dec 7
+      db.prepare(`
+        INSERT INTO subscriptions (customer_id, product_id, quantity, frequency, start_date, is_active, created_at, updated_at)
+        VALUES (?, ?, 2, 'DAILY', '2098-12-07', 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
+      `).run(novCustId, milkId);
+
+      const novCustRow = db.prepare('SELECT * FROM customers WHERE id = ?').get(novCustId);
+      const decAdvanceBill = await generateAdvanceBillForPrepaidCustomer(novCustRow, '2098-12', true);
+      assert.ok(decAdvanceBill, 'Dec advance bill must be generated');
+      assert.strictEqual(Number(decAdvanceBill.previous_due), 0, 'Dec previous_due must be ₹0 since Nov bill was settled on Dec 2');
+
+      const novAfterDecGen = db.prepare('SELECT * FROM bills WHERE id = ?').get(novBillId);
+      assert.strictEqual(novAfterDecGen.status, 'PAID', 'Nov bill must stay PAID after Dec advance bill generation');
+
+      // Also verify generateDeliveredMilkBill preserves paid_amount on Nov bill
+      const novDeliveredRecalc = await generateDeliveredMilkBill(novCustRow, '2098-11', true);
+      assert.strictEqual(novDeliveredRecalc.status, 'PAID', 'Delivered milk recalc must keep paid Nov bill PAID');
+      assert.strictEqual(Number(novDeliveredRecalc.paid_amount), 134, 'Delivered milk recalc must preserve paid_amount = 134');
+
+      const novCustAfter = db.prepare('SELECT pending_balance FROM customers WHERE id = ?').get(novCustId);
+      assert.strictEqual(Number(novCustAfter.pending_balance), Number(decAdvanceBill.net_payable), 'Customer pending_balance must strictly match Dec advance bill only');
+      console.log('[TEST 4] Post-month payment (Dec 2 settling Nov bill) stays PAID across Dec generation & Delivered recalc ✓');
+    } finally {
+      if (novCustId) {
+        db.prepare('DELETE FROM customer_ledger WHERE customer_id = ?').run(novCustId);
+        db.prepare('DELETE FROM payments WHERE customer_id = ?').run(novCustId);
+        db.prepare('DELETE FROM bills WHERE customer_id = ?').run(novCustId);
+        db.prepare('DELETE FROM deliveries WHERE customer_id = ?').run(novCustId);
+        db.prepare('DELETE FROM subscriptions WHERE customer_id = ?').run(novCustId);
+        db.prepare('DELETE FROM customers WHERE id = ?').run(novCustId);
+      }
+    }
 
     console.log('\n================================================================');
     console.log(' ALL ADD-ON ADVANCE BILL TESTS PASSED! ✓');
