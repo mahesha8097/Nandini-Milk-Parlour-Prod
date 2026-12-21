@@ -301,6 +301,18 @@ function buildWhatsAppBillingMessage({
 }
 
 /**
+ * Returns false for DAILY payment customers (automatic/bill WhatsApp messages disabled),
+ * while preserving WhatsApp for WEEKLY, PREPAID, POSTPAID, COUPON, and all other schemes.
+ */
+function isWhatsAppAllowedForCustomer(customerOrScheme) {
+  if (!customerOrScheme) return true;
+  const rawType = typeof customerOrScheme === 'string'
+    ? customerOrScheme
+    : (customerOrScheme.billing_type || customerOrScheme.customer_billing_type || customerOrScheme.billingScheme || '');
+  return String(rawType).trim().toUpperCase() !== 'DAILY';
+}
+
+/**
  * Helper to build the direct WhatsApp click URL (e.g. for desktop or wa.me redirection).
  */
 function buildWhatsAppUrl(phone, message) {
@@ -315,6 +327,7 @@ module.exports = {
   formatMonthName,
   formatShortDate,
   formatCustomerFlat,
+  isWhatsAppAllowedForCustomer,
   buildWhatsAppBillingMessage,
   buildWhatsAppUrl
 };

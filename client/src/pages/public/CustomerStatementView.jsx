@@ -2,9 +2,13 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   ArrowLeft, ChevronRight, ChevronDown, ChevronUp, Download, Printer, 
   CheckCircle2, Clock, AlertCircle, Calendar, CreditCard, 
-  Smartphone, Milk, MapPin, Phone, FileText, Copy, QrCode, Check
+  Smartphone, Milk, MapPin, Phone, FileText, Copy, QrCode, Check,
+  Home, Sliders, X
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
+import { downloadElementAsPdf } from '../../utils/invoicePdfHelper';
+import { PortalOverviewTab, PortalManagePlanTab } from './portal/PortalOverviewAndManage';
+import PortalCalendarTab from './portal/PortalCalendarTab';
 
 export default function CustomerStatementView() {
   const [data, setData] = useState(null);
@@ -12,8 +16,13 @@ export default function CustomerStatementView() {
   const [error, setError] = useState(null);
   const [expandedDates, setExpandedDates] = useState({});
   const [capturing, setCapturing] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState('');
-  const [activeTab, setActiveTab] = useState('history'); // 'history' | 'upcoming'
+  const [activeTab, setActiveTab] = useState('history'); // legacy: 'history' | 'upcoming'
+  const [portalTab, setPortalTab] = useState('overview'); // portal: 'overview' | 'calendar' | 'manage' | 'bills'
+  const [portalToken, setPortalToken] = useState('');
+  const [portalCalMonth, setPortalCalMonth] = useState('');
+  const [actionFeedback, setActionFeedback] = useState(null);
   const [copiedText, setCopiedText] = useState('');
   const [showQrModal, setShowQrModal] = useState(false);
   const [prefersDark, setPrefersDark] = useState(() => {
@@ -41,6 +50,7 @@ export default function CustomerStatementView() {
 
   const t = prefersDark
     ? {
+        isDark: true,
         pageBg: '#000000',
         cardBg: '#0a0a0a',
         subCardBg: '#141414',
@@ -73,6 +83,7 @@ export default function CustomerStatementView() {
         warnBg: 'rgba(234, 179, 8, 0.12)',
         warnBorder: 'rgba(234, 179, 8, 0.25)',
         dangerText: '#f87171',
+        dangerBorder: 'rgba(248, 113, 113, 0.35)',
         priceMuted: '#cbd5e1',
         skipBg: '#050505',
         skipBadgeBg: '#27272a',
@@ -98,6 +109,7 @@ export default function CustomerStatementView() {
         shadow: '0 4px 20px rgba(0,0,0,0.5)'
       }
     : {
+        isDark: false,
         pageBg: '#f8fafc',
         cardBg: '#ffffff',
         subCardBg: '#f1f5f9',
@@ -130,6 +142,7 @@ export default function CustomerStatementView() {
         warnBg: '#fef3c7',
         warnBorder: '#fde68a',
         dangerText: '#dc2626',
+        dangerBorder: '#fecaca',
         priceMuted: '#334155',
         skipBg: '#f8fafc',
         skipBadgeBg: '#e2e8f0',
@@ -156,7 +169,7 @@ export default function CustomerStatementView() {
       };
 
   // Parse URL hash or query params
-  // E.g. #statement?c=12&m=2026-10 or #orders?c=12&m=2026-10
+  // E.g. #orders?t=<token>&m=2026-12&inv=NB-... or legacy #statement?c=12&m=2026-10
   const getParams = () => {
     let hash = window.location.hash || '';
     if (hash.includes('?')) {
@@ -166,26 +179,44 @@ export default function CustomerStatementView() {
     }
     const params = new URLSearchParams(hash);
     return {
+      token: params.get('t') || params.get('token') || '',
+      inv: params.get('inv') || '',
       customerId: params.get('c') || params.get('customer_id') || '',
       month: params.get('m') || params.get('month') || '',
-      billId: params.get('b') || params.get('bill_id') || ''
+      billId: params.get('b') || params.get('bill_id') || '',
+      tab: params.get('tab') || ''
     };
   };
 
-  const fetchStatement = async (cId, mStr, bId) => {
+  const fetchStatement = async (cIdOrOpts, mStr, bId) => {
+    const opts = (typeof cIdOrOpts === 'object' && cIdOrOpts !== null)
+      ? cIdOrOpts
+      : { customerId: cIdOrOpts, month: mStr, billId: bId };
+
+    const activeTok = opts.token !== undefined ? opts.token : portalToken;
+    const activeMonth = opts.month ?? '';
+    const activeInv = opts.inv ?? '';
+    const activeCalMonth = opts.calMonth !== undefined ? opts.calMonth : portalCalMonth;
+
     try {
       setLoading(true);
       setError(null);
-      const url = `/api/public/statement?c=${encodeURIComponent(cId || '')}&m=${encodeURIComponent(mStr || '')}&b=${encodeURIComponent(bId || '')}`;
+      const url = activeTok
+        ? `/api/public/portal?t=${encodeURIComponent(activeTok)}&m=${encodeURIComponent(activeMonth)}&inv=${encodeURIComponent(activeInv)}&calMonth=${encodeURIComponent(activeCalMonth || '')}`
+        : `/api/public/statement?c=${encodeURIComponent(opts.customerId || '')}&m=${encodeURIComponent(activeMonth)}&b=${encodeURIComponent(opts.billId || '')}`;
+
       const res = await fetch(url);
       const json = await res.json();
       if (!res.ok) {
-        throw new Error(json.error || 'Failed to load delivery statement');
+        throw new Error(json.error || 'Failed to load customer portal');
       }
       setData(json);
-      setSelectedMonth(json.month);
+      setSelectedMonth(json.month || '');
+      if (json.portal?.calendarMonth) {
+        setPortalCalMonth(json.portal.calendarMonth);
+      }
     } catch (err) {
-      console.error('Fetch statement error:', err);
+      console.error('Fetch statement/portal error:', err);
       setError(err.message);
     } finally {
       setLoading(false);
@@ -193,20 +224,131 @@ export default function CustomerStatementView() {
   };
 
   useEffect(() => {
-    const { customerId, month, billId } = getParams();
-    if (!customerId && !billId) {
-      setError('Invalid or incomplete statement link. Please use the link provided on WhatsApp.');
+    const { token, inv, customerId, month, billId, tab } = getParams();
+    if (!token && !customerId && !billId) {
+      setError('Invalid or incomplete portal link. Please use the link sent on WhatsApp or SMS.');
       setLoading(false);
       return;
     }
-    fetchStatement(customerId, month, billId);
+    if (token) {
+      setPortalToken(token);
+      if (tab && ['overview', 'calendar', 'manage', 'bills'].includes(tab)) {
+        setPortalTab(tab);
+      }
+      fetchStatement({ token, month, inv });
+    } else {
+      fetchStatement({ customerId, month, billId });
+    }
   }, []);
 
   const handleMonthChange = (e) => {
     const newMonth = e.target.value;
     setSelectedMonth(newMonth);
-    const { customerId } = getParams();
-    fetchStatement(customerId, newMonth, '');
+    if (portalToken) {
+      fetchStatement({ token: portalToken, month: newMonth, inv: '', calMonth: newMonth });
+    } else {
+      const { customerId } = getParams();
+      fetchStatement({ customerId, month: newMonth, billId: '' });
+    }
+  };
+
+  const refreshPortalAfterMutation = async (feedbackPayload) => {
+    setActionFeedback(feedbackPayload);
+    const { inv } = getParams();
+    await fetchStatement({
+      token: portalToken,
+      month: selectedMonth,
+      inv: data?.bill?.billNumber || inv,
+      calMonth: portalCalMonth
+    });
+  };
+
+  const handlePortalPause = async (body) => {
+    try {
+      const res = await fetch('/api/public/portal/pause', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-portal-token': portalToken },
+        body: JSON.stringify({ ...body, token: portalToken })
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to pause deliveries');
+      await refreshPortalAfterMutation({
+        type: json.appliedDirectly ? 'success' : 'pending',
+        title: json.appliedDirectly ? 'Deliveries Paused ✓' : 'Pause Request Submitted',
+        message: json.message,
+        effectiveDate: json.effectiveDate
+      });
+    } catch (err) {
+      setActionFeedback({ type: 'error', title: 'Could not pause deliveries', message: err.message });
+    }
+  };
+
+  const handlePortalResume = async (body) => {
+    try {
+      const res = await fetch('/api/public/portal/resume', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-portal-token': portalToken },
+        body: JSON.stringify({ ...body, token: portalToken })
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to resume deliveries');
+      await refreshPortalAfterMutation({
+        type: json.appliedDirectly ? 'success' : 'pending',
+        title: json.appliedDirectly ? 'Milk Delivery Resumed ✓' : 'Resume Request Submitted',
+        message: json.message,
+        effectiveDate: json.effectiveDate
+      });
+    } catch (err) {
+      setActionFeedback({ type: 'error', title: 'Could not resume deliveries', message: err.message });
+    }
+  };
+
+  const handlePortalSubscriptionChange = async (body) => {
+    try {
+      const res = await fetch('/api/public/portal/subscription-change', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-portal-token': portalToken },
+        body: JSON.stringify({ ...body, token: portalToken })
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to submit subscription change');
+      await refreshPortalAfterMutation({
+        type: json.appliedDirectly ? 'success' : 'pending',
+        title: json.appliedDirectly ? 'Subscription Updated ✓' : 'Subscription Change Requested',
+        message: json.message,
+        effectiveDate: json.effectiveDate
+      });
+    } catch (err) {
+      setActionFeedback({ type: 'error', title: 'Could not update subscription', message: err.message });
+    }
+  };
+
+  const handleCancelPortalRequest = async (reqId) => {
+    try {
+      const res = await fetch(`/api/public/portal/requests/${reqId}`, {
+        method: 'DELETE',
+        headers: { 'x-portal-token': portalToken }
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to cancel request');
+      await refreshPortalAfterMutation({
+        type: 'success',
+        title: 'Request Withdrawn',
+        message: json.message || 'Pending request cancelled.'
+      });
+    } catch (err) {
+      setActionFeedback({ type: 'error', title: 'Action failed', message: err.message });
+    }
+  };
+
+  const handleCalMonthChange = (nextYm) => {
+    setPortalCalMonth(nextYm);
+    fetchStatement({
+      token: portalToken,
+      month: selectedMonth,
+      inv: data?.bill?.billNumber || '',
+      calMonth: nextYm
+    });
   };
 
   const toggleDate = (dateStr) => {
@@ -249,6 +391,25 @@ export default function CustomerStatementView() {
       alert('Could not download invoice: ' + err.message);
     } finally {
       setCapturing(false);
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    const targetElement = monthlyInvoiceRef.current || document.getElementById('official-full-monthly-invoice');
+    if (!targetElement || downloadingPdf) return;
+    try {
+      setDownloadingPdf(true);
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const invPart = (invoiceNumberStr || '').replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const customerClean = (customer?.name || 'Customer').replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const periodClean = (data?.periodLabel || bill?.billingMonth || selectedMonth || 'Invoice').replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const fileName = invPart ? `Invoice_${invPart}_${customerClean}.pdf` : `Invoice_${customerClean}_${periodClean}.pdf`;
+      await downloadElementAsPdf({ element: targetElement, fileName, width: 720, windowWidth: 1200, scale: 1.8 });
+    } catch (err) {
+      console.error('Download PDF error:', err);
+      alert('Could not download PDF: ' + err.message);
+    } finally {
+      setDownloadingPdf(false);
     }
   };
 
@@ -461,20 +622,27 @@ export default function CustomerStatementView() {
   const isWeekly = Boolean(data.isWeekly || (bill && bill.billingType === 'WEEKLY') || customer?.billingType === 'WEEKLY');
   const monthBillValue = (bill ? Number(bill.grossAmount) : Number(summary.monthBillGross || summary.totalDeliveryAmount || 0));
   const advanceSettledValue = (bill ? Number(bill.advanceAdjusted) : Number(summary.advanceAdjusted || 0));
-  const billPaidValue = (bill ? Number(bill.paidAmount || 0) : 0);
-  const thisMonthNet = Math.max(0, parseFloat((monthBillValue - advanceSettledValue - billPaidValue).toFixed(2)));
-  const rawPrevDue = Number(bill?.previousDue !== undefined ? bill.previousDue : (summary?.previousDue || 0));
+  const billPaidValue = (bill ? Number(bill.paidAmount || 0) : Number(summary?.paidAmount || 0));
   const custPending = Number(customer?.pendingBalance || 0);
-  const previousDueValue = (bill && bill.previousDue !== undefined)
-    ? rawPrevDue
-    : Math.max(0, parseFloat((custPending - thisMonthNet).toFixed(2)));
-  const billUnpaidBase = bill?.netPayable !== undefined ? Math.max(0, parseFloat((Number(bill.netPayable) - billPaidValue).toFixed(2))) : thisMonthNet;
-  const totalAmountToPay = (billUnpaidBase > thisMonthNet)
-    ? billUnpaidBase
-    : parseFloat((thisMonthNet + previousDueValue).toFixed(2));
+  const billNetBeforePaid = (bill && bill.netPayable !== undefined && bill.netPayable !== null)
+    ? Number(bill.netPayable)
+    : Math.max(0, parseFloat((monthBillValue - advanceSettledValue).toFixed(2)));
+  const thisMonthNet = (bill && bill.totalAmountToPay !== undefined && bill.totalAmountToPay !== null && bill.previousDue !== undefined && bill.previousDue !== null)
+    ? Math.max(0, parseFloat((Number(bill.totalAmountToPay) - Number(bill.previousDue || 0)).toFixed(2)))
+    : Math.max(0, parseFloat((billNetBeforePaid - billPaidValue).toFixed(2)));
+  const previousDueValue = (bill && bill.previousDue !== undefined && bill.previousDue !== null)
+    ? Math.max(0, Number(bill.previousDue))
+    : (summary?.previousDue !== undefined && summary?.previousDue !== null
+        ? Math.max(0, Number(summary.previousDue))
+        : Math.max(0, parseFloat((custPending - thisMonthNet).toFixed(2))));
+  const totalAmountToPay = (bill && bill.totalAmountToPay !== undefined && bill.totalAmountToPay !== null)
+    ? Math.max(0, Number(bill.totalAmountToPay))
+    : (summary?.totalAmountToPay !== undefined && summary?.totalAmountToPay !== null
+        ? Math.max(0, Number(summary.totalAmountToPay))
+        : parseFloat((thisMonthNet + previousDueValue).toFixed(2)));
   const netPayableValue = totalAmountToPay;
   const isPaid = (netPayableValue === 0 && (bill ? true : custPending === 0)) ||
-                 (bill && (bill.status === 'PAID' || bill.status === 'ADVANCE_PAID') && billUnpaidBase === 0 && rawPrevDue === 0);
+                 (bill && (bill.status === 'PAID' || bill.status === 'ADVANCE_PAID') && totalAmountToPay === 0);
 
   const handleCopy = (text, label) => {
     if (navigator.clipboard) {
@@ -607,6 +775,17 @@ export default function CustomerStatementView() {
         .customer-statement-root .statement-smooth-card {
           transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease;
         }
+        .portal-mobile-bottom-nav {
+          display: none;
+        }
+        @media (max-width: 640px) {
+          .portal-mobile-bottom-nav {
+            display: grid !important;
+          }
+          .portal-desktop-tab-hint {
+            display: none;
+          }
+        }
         @media screen {
           .offscreen-invoice-section {
             position: fixed;
@@ -711,12 +890,12 @@ export default function CustomerStatementView() {
           </button>
           <h1 style={{
             margin: 0,
-            fontSize: '1.25rem',
+            fontSize: '1.1rem',
             fontWeight: 800,
             letterSpacing: '-0.02em',
             color: t.textPrimary
           }}>
-            My Orders
+            {portalToken ? 'Nandini Portal' : 'My Orders'}
           </h1>
         </div>
 
@@ -724,12 +903,16 @@ export default function CustomerStatementView() {
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           {availableBills && availableBills.length > 1 ? (
             <select
-              value={bill ? bill.id : ''}
+              value={portalToken ? (bill?.billNumber || '') : (bill?.id || '')}
               onChange={(e) => {
-                const bId = e.target.value;
-                const chosen = availableBills.find(x => String(x.id) === String(bId));
+                const key = e.target.value;
+                const chosen = availableBills.find(x => String(portalToken ? x.billNumber : x.id) === String(key));
                 if (chosen) {
-                  fetchStatement(customer.id, chosen.period || chosen.billingMonth, chosen.id);
+                  if (portalToken) {
+                    fetchStatement({ token: portalToken, month: chosen.billingMonth || chosen.period, inv: chosen.billNumber });
+                  } else {
+                    fetchStatement({ customerId: customer.id, month: chosen.period || chosen.billingMonth, billId: chosen.id });
+                  }
                 }
               }}
               style={{
@@ -745,7 +928,7 @@ export default function CustomerStatementView() {
               }}
             >
               {availableBills.map(b => (
-                <option key={b.id} value={b.id}>
+                <option key={b.billNumber || b.id} value={portalToken ? b.billNumber : b.id}>
                   {b.period || b.billNumber} ({b.status === 'PAID' ? '✓ Paid' : `₹${b.netPayable}`})
                 </option>
               ))}
@@ -771,8 +954,149 @@ export default function CustomerStatementView() {
       </header>
 
       {/* Main Container */}
-      <main style={{ maxWidth: '680px', margin: '0 auto', padding: '16px' }}>
-        
+      <main style={{ maxWidth: '680px', margin: '0 auto', padding: portalToken ? '14px 14px 86px 14px' : '16px' }}>
+
+        {/* PORTAL TOP TABS & ACTION FEEDBACK BANNER (Token-Authenticated Customer Portal) */}
+        {portalToken && (
+          <>
+            <div className="no-print" style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(4, 1fr)',
+              gap: '6px',
+              backgroundColor: t.cardBg,
+              border: `1px solid ${t.border}`,
+              borderRadius: '14px',
+              padding: '5px',
+              marginBottom: '14px',
+              boxShadow: t.shadow
+            }}>
+              {[
+                { id: 'overview', label: 'Overview', icon: Home },
+                { id: 'calendar', label: 'Calendar', icon: Calendar },
+                { id: 'manage', label: 'Manage Plan', icon: Sliders },
+                { id: 'bills', label: 'Bills & Pay', icon: CreditCard }
+              ].map(tabItem => {
+                const TabIcon = tabItem.icon;
+                const isActive = portalTab === tabItem.id;
+                return (
+                  <button
+                    key={tabItem.id}
+                    type="button"
+                    onClick={() => setPortalTab(tabItem.id)}
+                    style={{
+                      padding: '8px 6px',
+                      borderRadius: '10px',
+                      border: 'none',
+                      backgroundColor: isActive ? '#0284c7' : 'transparent',
+                      color: isActive ? '#ffffff' : t.textSecondary,
+                      fontSize: '0.76rem',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '5px',
+                      transition: 'all 0.15s ease'
+                    }}
+                  >
+                    <TabIcon size={15} />
+                    <span>{tabItem.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {actionFeedback && (
+              <div className="no-print" style={{
+                marginBottom: '14px',
+                padding: '12px 14px',
+                borderRadius: '12px',
+                border: `1.5px solid ${
+                  actionFeedback.type === 'error'
+                    ? t.dangerBorder
+                    : (actionFeedback.type === 'pending' ? t.warnBorder : t.successBorder)
+                }`,
+                backgroundColor: actionFeedback.type === 'error'
+                  ? t.errorCircleBg
+                  : (actionFeedback.type === 'pending' ? t.warnBg : t.successBg),
+                display: 'flex',
+                alignItems: 'flex-start',
+                justifyContent: 'space-between',
+                gap: '10px'
+              }}>
+                <div style={{ fontSize: '0.82rem' }}>
+                  <div style={{
+                    fontWeight: 900,
+                    color: actionFeedback.type === 'error'
+                      ? t.dangerText
+                      : (actionFeedback.type === 'pending' ? t.warnText : t.successText)
+                  }}>
+                    {actionFeedback.title}
+                  </div>
+                  <div style={{ color: t.textPrimary, marginTop: '2px' }}>
+                    {actionFeedback.message}
+                  </div>
+                  {actionFeedback.effectiveDate && (
+                    <div style={{ fontSize: '0.75rem', fontWeight: 700, color: t.accent, marginTop: '3px' }}>
+                      Effective Date: {actionFeedback.effectiveDate}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActionFeedback(null)}
+                  style={{ background: 'none', border: 'none', color: t.textMuted, cursor: 'pointer', padding: '2px' }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            )}
+
+            {portalTab === 'overview' && (
+              <PortalOverviewTab
+                t={t}
+                customer={customer}
+                subscriptions={subscriptions}
+                summary={summary}
+                portal={data.portal}
+                onNavigateTab={setPortalTab}
+                onQuickResume={(vac) => handlePortalResume({ resumeDate: data.portal?.cutoff?.earliestEffectiveDate, vacationId: vac?.id })}
+              />
+            )}
+
+            {portalTab === 'calendar' && (
+              <PortalCalendarTab
+                t={t}
+                todayStr={todayStr}
+                calendarMonth={portalCalMonth || data.portal?.calendarMonth || todayStr.slice(0, 7)}
+                calendarDays={data.portal?.calendarDays || days}
+                historyDays={historyDays}
+                upcomingDays={data.portal?.upcomingDays || upcomingDays}
+                earliestEffectiveDate={data.portal?.cutoff?.earliestEffectiveDate}
+                onChangeCalMonth={handleCalMonthChange}
+                onPauseDate={handlePortalPause}
+                onResumeDate={handlePortalResume}
+              />
+            )}
+
+            {portalTab === 'manage' && (
+              <PortalManagePlanTab
+                t={t}
+                customer={customer}
+                subscriptions={subscriptions}
+                portal={data.portal}
+                onPauseSubmit={handlePortalPause}
+                onResumeSubmit={handlePortalResume}
+                onSubscriptionChangeSubmit={handlePortalSubscriptionChange}
+                onCancelPendingRequest={handleCancelPortalRequest}
+              />
+            )}
+          </>
+        )}
+
+        {/* INVOICE & PAYMENT SECTION (Visible in Legacy Mode OR Portal 'Bills & Pay' Tab) */}
+        {(!portalToken || portalTab === 'bills') && (
+        <>
         {/* Available Invoices / Weeks Pill Bar (if multiple bills available) */}
         {availableBills && availableBills.length > 1 && (
           <div className="no-print" style={{
@@ -784,12 +1108,18 @@ export default function CustomerStatementView() {
             scrollbarWidth: 'none'
           }}>
             {availableBills.map(b => {
-              const isActive = bill && bill.id === b.id;
+              const isActive = bill && (portalToken ? bill.billNumber === b.billNumber : bill.id === b.id);
               return (
                 <button
-                  key={b.id}
+                  key={b.billNumber || b.id}
                   type="button"
-                  onClick={() => fetchStatement(customer.id, b.period || b.billingMonth, b.id)}
+                  onClick={() => {
+                    if (portalToken) {
+                      fetchStatement({ token: portalToken, month: b.billingMonth || b.period, inv: b.billNumber });
+                    } else {
+                      fetchStatement({ customerId: customer.id, month: b.period || b.billingMonth, billId: b.id });
+                    }
+                  }}
                   style={{
                     padding: '6px 14px',
                     borderRadius: '20px',
@@ -1068,8 +1398,33 @@ export default function CustomerStatementView() {
           {/* Action Buttons */}
           <div className="no-print no-download" data-html2canvas-ignore="true" style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginBottom: '16px' }}>
             <button
+              onClick={handleDownloadPdf}
+              disabled={downloadingPdf || capturing}
+              style={{
+                flex: '1 1 140px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '8px',
+                padding: '10px 14px',
+                backgroundColor: '#dc2626',
+                color: '#ffffff',
+                border: '1px solid #b91c1c',
+                borderRadius: '8px',
+                fontWeight: 800,
+                fontSize: '0.85rem',
+                cursor: (downloadingPdf || capturing) ? 'not-allowed' : 'pointer',
+                opacity: (downloadingPdf || capturing) ? 0.75 : 1
+              }}
+              title="Download detailed invoice directly as PDF in 1 click"
+            >
+              <FileText size={16} color="#ffffff" />
+              <span>{downloadingPdf ? 'Downloading PDF...' : 'Download PDF'}</span>
+            </button>
+
+            <button
               onClick={handleDownloadInvoice}
-              disabled={capturing}
+              disabled={capturing || downloadingPdf}
               style={{
                 flex: '1 1 140px',
                 display: 'flex',
@@ -1087,7 +1442,7 @@ export default function CustomerStatementView() {
               }}
             >
               <Download size={16} color={t.accent} />
-              <span>{capturing ? 'Saving...' : 'Download Invoice'}</span>
+              <span>{capturing ? 'Saving...' : 'Download Picture'}</span>
             </button>
 
             <button
@@ -1437,6 +1792,8 @@ export default function CustomerStatementView() {
             </div>
           </div>
         </div>
+        </>
+        )}
 
         {/* ========================================================================= */}
         {/* OFF-SCREEN INVOICE TEMPLATE (FOR NORMAL PNG DOWNLOAD & DETAILED PDF PRINT) */}
@@ -1541,11 +1898,11 @@ export default function CustomerStatementView() {
                     borderRadius: '4px',
                     fontSize: '0.68rem',
                     fontWeight: 800,
-                    background: isPaid ? '#dcfce7' : (advanceSettledValue > 0 && netPayableValue > 0 ? '#fffbeb' : '#fee2e2'),
-                    color: isPaid ? '#15803d' : (advanceSettledValue > 0 && netPayableValue > 0 ? '#d97706' : '#b91c1c'),
-                    border: `1px solid ${isPaid ? '#86efac' : (advanceSettledValue > 0 && netPayableValue > 0 ? '#fde68a' : '#fca5a5')}`
+                    background: isPaid ? '#dcfce7' : (((billPaidValue > 0 || advanceSettledValue > 0) && netPayableValue > 0) ? '#fffbeb' : '#fee2e2'),
+                    color: isPaid ? '#15803d' : (((billPaidValue > 0 || advanceSettledValue > 0) && netPayableValue > 0) ? '#d97706' : '#b91c1c'),
+                    border: `1px solid ${isPaid ? '#86efac' : (((billPaidValue > 0 || advanceSettledValue > 0) && netPayableValue > 0) ? '#fde68a' : '#fca5a5')}`
                   }}>
-                    {isPaid ? (bill?.status === 'ADVANCE_PAID' ? 'ADVANCE_PAID' : 'PAID') : (advanceSettledValue > 0 && netPayableValue > 0 ? 'PARTIALLY_PAID' : 'PENDING')}
+                    {isPaid ? (bill?.status === 'ADVANCE_PAID' ? 'ADVANCE_PAID' : 'PAID') : (((billPaidValue > 0 || advanceSettledValue > 0) && netPayableValue > 0) ? 'PARTIALLY_PAID' : 'PENDING')}
                   </span>
                 </div>
               </div>
@@ -1857,7 +2214,7 @@ export default function CustomerStatementView() {
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', color: '#16a34a', marginBottom: '2px' }}>
                   <span>Received / Adjusted:</span>
-                  <span style={{ fontWeight: 700 }}>- ₹{Number(bill?.paidAmount || advanceSettledValue || 0).toFixed(2)}</span>
+                  <span style={{ fontWeight: 700 }}>- ₹{parseFloat((billPaidValue + advanceSettledValue).toFixed(2)).toFixed(2)}</span>
                 </div>
                 {previousDueValue > 0 && (
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.76rem', color: '#dc2626', marginBottom: '2px', fontWeight: 700 }}>
@@ -1953,6 +2310,9 @@ export default function CustomerStatementView() {
           </div>
         </section>
 
+        {/* Legacy Mode Day-Wise Schedule & Footer (Hidden in Portal Mode — Portal uses Calendar & Bills Tabs) */}
+        {!portalToken && (
+        <>
         {/* Section Heading & View Selector */}
         <div className="no-print" style={{
           display: 'flex',
@@ -2377,8 +2737,62 @@ export default function CustomerStatementView() {
             {parlour.invoiceFooter}
           </div>
         </div>
+        </>
+        )}
 
       </main>
+
+      {/* Fixed Bottom Thumb Navigation on Mobile for Portal Mode */}
+      {portalToken && (
+        <nav
+          className="no-print portal-mobile-bottom-nav"
+          style={{
+            position: 'fixed',
+            bottom: 0,
+            left: 0,
+            right: 0,
+            zIndex: 60,
+            backgroundColor: t.headerBg,
+            borderTop: `1px solid ${t.headerBorder}`,
+            gridTemplateColumns: 'repeat(4, 1fr)',
+            padding: '6px 4px',
+            boxShadow: '0 -4px 16px rgba(0,0,0,0.08)'
+          }}
+        >
+          {[
+            { id: 'overview', label: 'Overview', icon: Home },
+            { id: 'calendar', label: 'Calendar', icon: Calendar },
+            { id: 'manage', label: 'Manage', icon: Sliders },
+            { id: 'bills', label: 'Bills', icon: CreditCard }
+          ].map(item => {
+            const Icon = item.icon;
+            const active = portalTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setPortalTab(item.id)}
+                style={{
+                  border: 'none',
+                  background: 'none',
+                  padding: '4px 2px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: '2px',
+                  color: active ? t.accent : t.textMuted,
+                  fontSize: '0.68rem',
+                  fontWeight: active ? 800 : 600,
+                  cursor: 'pointer'
+                }}
+              >
+                <Icon size={18} />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
       </div> {/* End statement-web-preview */}
     </div>
   );

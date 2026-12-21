@@ -1,5 +1,6 @@
 const path = require('path');
 const fs = require('fs');
+const { AsyncLocalStorage } = require('async_hooks');
 require('dotenv').config();
 
 const isProduction = process.env.USE_LOCAL_SQLITE === 'true'
@@ -43,10 +44,13 @@ if (isProduction && process.env.DATABASE_URL) {
             const schemaCheck = await pool.query(`
               SELECT (
                 to_regclass('public.daily_indents') IS NOT NULL
+                AND to_regclass('public.customer_portal_tokens') IS NOT NULL
+                AND to_regclass('public.customer_portal_requests') IS NOT NULL
                 AND to_regclass('public.idx_deliveries_date_status') IS NOT NULL
                 AND to_regclass('public.idx_bills_cust_month') IS NOT NULL
                 AND to_regclass('public.idx_bills_primary_unique') IS NOT NULL
                 AND to_regclass('public.idx_subscriptions_active_cust') IS NOT NULL
+                AND to_regclass('public.idx_payments_idempotency_unique') IS NOT NULL
               ) AS ready
             `);
             if (schemaCheck.rows?.[0]?.ready) {
@@ -230,6 +234,7 @@ if (isProduction && process.env.DATABASE_URL) {
             ALTER TABLE payments ADD COLUMN IF NOT EXISTS updated_at TEXT;
             ALTER TABLE payments ADD COLUMN IF NOT EXISTS is_deleted INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE payments ADD COLUMN IF NOT EXISTS deleted_at TEXT;
+            ALTER TABLE payments ADD COLUMN IF NOT EXISTS idempotency_key TEXT;
           `);
         } catch (e) {
           console.warn('Postgres payments columns init note:', e.message);
@@ -386,6 +391,39 @@ if (isProduction && process.env.DATABASE_URL) {
               updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS')
             );
             CREATE INDEX IF NOT EXISTS idx_pg_daily_indent_items_indent ON daily_indent_items(indent_id);
+
+            CREATE TABLE IF NOT EXISTS customer_portal_tokens (
+              id SERIAL PRIMARY KEY,
+              customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+              token_hash TEXT UNIQUE NOT NULL,
+              token_ciphertext TEXT NOT NULL,
+              label TEXT DEFAULT 'Invoice Portal Link',
+              is_revoked INTEGER NOT NULL DEFAULT 0,
+              revoked_at TEXT,
+              last_accessed_at TEXT,
+              created_by INTEGER REFERENCES users(id),
+              created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS')
+            );
+            CREATE INDEX IF NOT EXISTS idx_pg_portal_tokens_cust ON customer_portal_tokens(customer_id, is_revoked);
+
+            CREATE TABLE IF NOT EXISTS customer_portal_requests (
+              id SERIAL PRIMARY KEY,
+              customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+              request_type TEXT NOT NULL CHECK(request_type IN ('PAUSE', 'RESUME', 'CHANGE_QUANTITY', 'ADD_PRODUCT', 'REMOVE_PRODUCT')),
+              status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'APPLIED', 'APPROVED', 'REJECTED', 'CANCELLED')),
+              effective_date TEXT,
+              end_date TEXT,
+              payload_json TEXT,
+              estimated_monthly_amount NUMERIC(10,2),
+              customer_note TEXT,
+              admin_note TEXT,
+              reviewed_by INTEGER REFERENCES users(id),
+              reviewed_at TEXT,
+              created_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS'),
+              updated_at TEXT NOT NULL DEFAULT TO_CHAR(NOW() AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD HH24:MI:SS')
+            );
+            CREATE INDEX IF NOT EXISTS idx_pg_portal_req_cust ON customer_portal_requests(customer_id, status);
+            CREATE INDEX IF NOT EXISTS idx_pg_portal_req_status ON customer_portal_requests(status, created_at);
           `);
         } catch (e) {
           console.warn('Postgres delivery_corrections / vacations / email_logs / audit_logs init note:', e.message);
@@ -447,7 +485,9 @@ if (isProduction && process.env.DATABASE_URL) {
             CREATE INDEX IF NOT EXISTS idx_bills_cust ON bills(customer_id);
             CREATE INDEX IF NOT EXISTS idx_bills_cust_month ON bills(customer_id, billing_month);
             CREATE INDEX IF NOT EXISTS idx_payments_cust ON payments(customer_id);
+            CREATE INDEX IF NOT EXISTS idx_payments_bill_id ON payments(bill_id);
             CREATE INDEX IF NOT EXISTS idx_payments_date_agent ON payments(payment_date, agent_id);
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_idempotency_unique ON payments(agent_id, idempotency_key) WHERE idempotency_key IS NOT NULL AND is_deleted = 0;
             CREATE INDEX IF NOT EXISTS idx_coupon_books_cust_status ON coupon_books(customer_id, status);
             CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(expense_date);
           `);
@@ -474,6 +514,9 @@ if (isProduction && process.env.DATABASE_URL) {
     return translated.replace(/\?/g, () => `$${++paramIndex}`);
   }
 
+  const txStorage = new AsyncLocalStorage();
+  const getExecutor = () => txStorage.getStore() || pool;
+
   db = {
     isPostgres: true,
     pool,
@@ -486,17 +529,17 @@ if (isProduction && process.env.DATABASE_URL) {
       return {
         async get(...params) {
           const flatParams = params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
-          const res = await pool.query(translatedSql, flatParams);
+          const res = await getExecutor().query(translatedSql, flatParams);
           return res.rows[0] || null;
         },
         async all(...params) {
           const flatParams = params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
-          const res = await pool.query(translatedSql, flatParams);
+          const res = await getExecutor().query(translatedSql, flatParams);
           return res.rows || [];
         },
         async run(...params) {
           const flatParams = params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
-          const res = await pool.query(insertSql, flatParams);
+          const res = await getExecutor().query(insertSql, flatParams);
           return {
             changes: res.rowCount,
             rowCount: res.rowCount,
@@ -506,18 +549,22 @@ if (isProduction && process.env.DATABASE_URL) {
       };
     },
     async exec(sql) {
-      return await pool.query(sql);
+      return await getExecutor().query(sql);
     },
     async query(sql, params = []) {
       const translated = translateSql(sql);
-      return await pool.query(translated, params);
+      return await getExecutor().query(translated, params);
     },
     transaction(fn) {
       return async (...args) => {
+        const existingClient = txStorage.getStore();
+        if (existingClient) {
+          return await fn(...args);
+        }
         const client = await pool.connect();
         try {
           await client.query('BEGIN');
-          const result = await fn(...args);
+          const result = await txStorage.run(client, () => fn(...args));
           await client.query('COMMIT');
           return result;
         } catch (err) {
@@ -527,6 +574,10 @@ if (isProduction && process.env.DATABASE_URL) {
           client.release();
         }
       };
+    },
+    async runInTransaction(fn) {
+      const wrapped = db.transaction(fn);
+      return await wrapped();
     },
     initPostgres: ensurePgInit
   };
@@ -774,7 +825,8 @@ if (isProduction && process.env.DATABASE_URL) {
         updated_at TEXT,
         recorded_by_user_id INTEGER REFERENCES users(id),
         is_deleted INTEGER NOT NULL DEFAULT 0,
-        deleted_at TEXT
+        deleted_at TEXT,
+        idempotency_key TEXT
       );
 
       -- Continuous Customer Ledger
@@ -999,6 +1051,39 @@ if (isProduction && process.env.DATABASE_URL) {
       CREATE INDEX IF NOT EXISTS idx_routes_dboy ON routes(delivery_boy_id);
       CREATE INDEX IF NOT EXISTS idx_zones_route ON zones(route_id);
       CREATE INDEX IF NOT EXISTS idx_daily_indents_agent_date ON daily_indents(agent_id, indent_date);
+
+      CREATE TABLE IF NOT EXISTS customer_portal_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+        token_hash TEXT UNIQUE NOT NULL,
+        token_ciphertext TEXT NOT NULL,
+        label TEXT DEFAULT 'Invoice Portal Link',
+        is_revoked INTEGER NOT NULL DEFAULT 0,
+        revoked_at TEXT,
+        last_accessed_at TEXT,
+        created_by INTEGER REFERENCES users(id),
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_portal_tokens_cust ON customer_portal_tokens(customer_id, is_revoked);
+
+      CREATE TABLE IF NOT EXISTS customer_portal_requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+        request_type TEXT NOT NULL CHECK(request_type IN ('PAUSE', 'RESUME', 'CHANGE_QUANTITY', 'ADD_PRODUCT', 'REMOVE_PRODUCT')),
+        status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'APPLIED', 'APPROVED', 'REJECTED', 'CANCELLED')),
+        effective_date TEXT,
+        end_date TEXT,
+        payload_json TEXT,
+        estimated_monthly_amount REAL,
+        customer_note TEXT,
+        admin_note TEXT,
+        reviewed_by INTEGER REFERENCES users(id),
+        reviewed_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_portal_req_cust ON customer_portal_requests(customer_id, status);
+      CREATE INDEX IF NOT EXISTS idx_portal_req_status ON customer_portal_requests(status, created_at);
     `);
 
     // Ensure upi_phone column exists on business_profile
@@ -1382,6 +1467,9 @@ if (isProduction && process.env.DATABASE_URL) {
       if (!pCols.some(c => c.name === 'deleted_at')) {
         db.prepare('ALTER TABLE payments ADD COLUMN deleted_at TEXT').run();
       }
+      if (!pCols.some(c => c.name === 'idempotency_key')) {
+        db.prepare('ALTER TABLE payments ADD COLUMN idempotency_key TEXT').run();
+      }
     } catch (pErr) {
       console.warn('Migration note for SQLite payments columns:', pErr.message);
     }
@@ -1461,6 +1549,8 @@ if (isProduction && process.env.DATABASE_URL) {
         CREATE INDEX IF NOT EXISTS idx_products_agent ON products(agent_id);
         CREATE INDEX IF NOT EXISTS idx_users_agent ON users(agent_id);
         CREATE INDEX IF NOT EXISTS idx_payments_agent ON payments(agent_id);
+        CREATE INDEX IF NOT EXISTS idx_payments_bill_id ON payments(bill_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_idempotency_unique ON payments(agent_id, idempotency_key) WHERE idempotency_key IS NOT NULL AND is_deleted = 0;
         CREATE INDEX IF NOT EXISTS idx_expenses_agent ON expenses(agent_id);
       `);
     } catch (idxErr) {
@@ -1483,6 +1573,33 @@ if (isProduction && process.env.DATABASE_URL) {
   }
 
   initSchema();
+
+  // Serialized async transaction runner for SQLite so concurrent async service calls execute atomically
+  let sqliteTxQueue = Promise.resolve();
+  let sqliteInTx = false;
+  db.runInTransaction = function (fn) {
+    if (sqliteInTx) {
+      return Promise.resolve().then(() => fn());
+    }
+    const run = sqliteTxQueue.then(async () => {
+      sqliteInTx = true;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const result = await fn();
+        db.exec('COMMIT');
+        return result;
+      } catch (err) {
+        try {
+          db.exec('ROLLBACK');
+        } catch (rbErr) {}
+        throw err;
+      } finally {
+        sqliteInTx = false;
+      }
+    });
+    sqliteTxQueue = run.catch(() => {});
+    return run;
+  };
 }
 
 module.exports = db;

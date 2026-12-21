@@ -24,7 +24,8 @@ import {
   X,
   Sun,
   Moon,
-  Monitor
+  Monitor,
+  Smartphone
 } from 'lucide-react';
 
 export default function Sidebar({ currentTab, setCurrentTab, isOpen, onClose }) {
@@ -49,6 +50,7 @@ export default function Sidebar({ currentTab, setCurrentTab, isOpen, onClose }) 
     { id: 'payments', label: 'Payments', icon: CreditCard },
     { id: 'expenses', label: 'Expenses', icon: Wallet },
     { id: 'products', label: 'Products', icon: ShoppingBag },
+    { id: 'portal-requests', label: 'Portal Requests', icon: Smartphone },
     { id: 'reports', label: 'Reports', icon: FileBarChart },
     { id: 'profile', label: 'Profile', icon: UserCheck },
     { id: 'settings', label: 'Settings', icon: Settings }

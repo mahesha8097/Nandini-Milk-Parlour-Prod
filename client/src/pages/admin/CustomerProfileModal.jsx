@@ -33,7 +33,10 @@ import {
   Ticket,
   Info,
   Zap,
-  Power
+  Power,
+  Smartphone,
+  Copy,
+  Shield
 } from 'lucide-react';
 import { getLocalDateString } from '../../utils/dateUtils';
 
@@ -54,12 +57,64 @@ export default function CustomerProfileModal({
   const [activeTab, setActiveTab] = useState(initialTab || 'overview'); // 'overview' | 'subscriptions' | 'coupons' | 'deliveries' | 'bills' | 'payments' | 'ledger'
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [portalTokenOverride, setPortalTokenOverride] = useState('');
+  const [portalLinkBusy, setPortalLinkBusy] = useState(false);
+  const [portalCopyMsg, setPortalCopyMsg] = useState('');
 
   useEffect(() => {
     if (isOpen) {
       setActiveTab(initialTab || 'overview');
+      setPortalTokenOverride('');
+      setPortalCopyMsg('');
     }
   }, [isOpen, initialTab]);
+
+  const activePortalToken = portalTokenOverride || profile?.customer?.portal_token || '';
+  const activePortalUrl = activePortalToken
+    ? `${window.location.origin}/#orders?t=${encodeURIComponent(activePortalToken)}`
+    : '';
+
+  const handleCopyPortalLink = async () => {
+    try {
+      let url = activePortalUrl;
+      if (!url) {
+        setPortalLinkBusy(true);
+        const res = await api.get(`/customers/${customerId}/portal-link`);
+        if (res?.portal_token) {
+          setPortalTokenOverride(res.portal_token);
+          url = `${window.location.origin}/#orders?t=${encodeURIComponent(res.portal_token)}`;
+        }
+      }
+      if (url && navigator.clipboard) {
+        await navigator.clipboard.writeText(url);
+        setPortalCopyMsg('Portal link copied!');
+        setTimeout(() => setPortalCopyMsg(''), 2500);
+      }
+    } catch (err) {
+      alert('Failed to get portal link: ' + err.message);
+    } finally {
+      setPortalLinkBusy(false);
+    }
+  };
+
+  const handleRevokePortalLink = async () => {
+    if (!window.confirm('Revoke existing Customer Portal link and generate a fresh one? Older links will stop working immediately.')) {
+      return;
+    }
+    try {
+      setPortalLinkBusy(true);
+      const res = await api.post(`/customers/${customerId}/portal-link/revoke`, {});
+      if (res?.portal_token) {
+        setPortalTokenOverride(res.portal_token);
+        setPortalCopyMsg('Previous link revoked — new secure link ready.');
+        setTimeout(() => setPortalCopyMsg(''), 3500);
+      }
+    } catch (err) {
+      alert('Failed to revoke link: ' + err.message);
+    } finally {
+      setPortalLinkBusy(false);
+    }
+  };
 
   // Default start date to 1st of current month
   const todayStr = getLocalDateString();
@@ -882,6 +937,68 @@ export default function CustomerProfileModal({
           {/* TAB: OVERVIEW */}
           {activeTab === 'overview' && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div className="card" style={{ padding: '16px', borderColor: '#bae6fd', background: 'rgba(2, 132, 199, 0.04)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '8px' }}>
+                  <h4 style={{ fontSize: '0.9rem', margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Smartphone size={15} color="var(--primary)" />
+                    Customer Self-Service Portal Link (Tokenized)
+                  </h4>
+                  {portalCopyMsg && (
+                    <span className="badge badge-success" style={{ fontSize: '0.72rem' }}>{portalCopyMsg}</span>
+                  )}
+                </div>
+                <p style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', margin: '0 0 10px 0' }}>
+                  Share this secure personal link so the customer can view balances, calendar, pause/resume deliveries, and download invoices without logging in or exposing customer IDs.
+                </p>
+                {activePortalUrl && (
+                  <div style={{
+                    fontSize: '0.74rem',
+                    fontFamily: 'monospace',
+                    padding: '6px 10px',
+                    borderRadius: '6px',
+                    background: 'var(--bg-secondary)',
+                    border: '1px solid var(--border-color)',
+                    marginBottom: '10px',
+                    wordBreak: 'break-all',
+                    color: 'var(--text-secondary)'
+                  }}>
+                    {activePortalUrl}
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={portalLinkBusy}
+                    onClick={handleCopyPortalLink}
+                  >
+                    <Copy size={13} />
+                    {activePortalUrl ? 'Copy Secure Portal Link' : 'Generate & Copy Link'}
+                  </button>
+                  {activePortalUrl && (
+                    <a
+                      href={activePortalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-sm btn-outline"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      <Eye size={13} />
+                      Preview Portal
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline"
+                    disabled={portalLinkBusy}
+                    onClick={handleRevokePortalLink}
+                    style={{ color: '#dc2626', borderColor: '#dc2626' }}
+                  >
+                    <Shield size={13} />
+                    Revoke & Regenerate
+                  </button>
+                </div>
+              </div>
               <div className="card" style={{ padding: '16px' }}>
                 <h4 style={{ fontSize: '0.9rem', marginBottom: '8px' }}>Delivery Address</h4>
                 <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)' }}>{customer.address}</p>

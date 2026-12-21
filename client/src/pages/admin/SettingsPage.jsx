@@ -9,7 +9,13 @@ export default function SettingsPage() {
     auto_advance_bill_generation: 'true',
     default_delivery_due_days: '5',
     allow_delivery_boy_adhoc: 'false',
-    sms_alerts_enabled: 'false'
+    sms_alerts_enabled: 'false',
+    portal_allow_direct_pause: 'true',
+    portal_allow_direct_resume: 'true',
+    portal_allow_direct_qty_change: 'false',
+    portal_allow_direct_product_add_remove: 'false',
+    portal_change_cutoff_hour: '21',
+    portal_allow_legacy_id_links: 'false'
   });
   const [loading, setLoading] = useState(true);
   const [success, setSuccess] = useState('');
@@ -217,6 +223,100 @@ export default function SettingsPage() {
               value="SQLite WAL (Write-Ahead Logging) Single Source of Truth"
               disabled
             />
+          </div>
+
+          <hr style={{ margin: '24px 0', border: 'none', borderTop: '1px solid var(--border-color)' }} />
+
+          <h3 style={{ marginBottom: '12px', fontSize: '1rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <Shield size={18} color="var(--primary)" />
+            Customer Self-Service Portal Controls
+          </h3>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px' }}>
+            <div className="form-group">
+              <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={settings.portal_allow_direct_pause === 'true'}
+                  onChange={(e) => setSettings({ ...settings, portal_allow_direct_pause: e.target.checked ? 'true' : 'false' })}
+                />
+                Allow Customers to Pause Milk Directly
+              </label>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                When unchecked, pause actions go to Admin Approval queue instead of applying automatically.
+              </span>
+            </div>
+
+            <div className="form-group">
+              <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={settings.portal_allow_direct_resume === 'true'}
+                  onChange={(e) => setSettings({ ...settings, portal_allow_direct_resume: e.target.checked ? 'true' : 'false' })}
+                />
+                Allow Customers to Resume Milk Directly
+              </label>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                Lets customers resume future deliveries from their portal token link.
+              </span>
+            </div>
+
+            <div className="form-group">
+              <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={settings.portal_allow_direct_qty_change === 'true'}
+                  onChange={(e) => setSettings({ ...settings, portal_allow_direct_qty_change: e.target.checked ? 'true' : 'false' })}
+                />
+                Allow Direct Quantity Changes Without Approval
+              </label>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                Keep unchecked to review packet quantity changes in the Admin queue before updating subscriptions.
+              </span>
+            </div>
+
+            <div className="form-group">
+              <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={settings.portal_allow_direct_product_add_remove === 'true'}
+                  onChange={(e) => setSettings({ ...settings, portal_allow_direct_product_add_remove: e.target.checked ? 'true' : 'false' })}
+                />
+                Allow Direct Product Additions & Removals
+              </label>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                Keep unchecked so new product additions or cancellations require Admin approval.
+              </span>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">Same-Night Change Cutoff Hour (0–23 IST)</label>
+              <input
+                type="number"
+                min="0"
+                max="23"
+                className="form-input"
+                value={settings.portal_change_cutoff_hour}
+                onChange={(e) => setSettings({ ...settings, portal_change_cutoff_hour: e.target.value })}
+              />
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                Default 21 (9:00 PM IST). Requests submitted after this hour apply from day-after-tomorrow.
+              </span>
+            </div>
+
+            <div className="form-group">
+              <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={settings.portal_allow_legacy_id_links === 'true'}
+                  onChange={(e) => setSettings({ ...settings, portal_allow_legacy_id_links: e.target.checked ? 'true' : 'false' })}
+                />
+                Allow Legacy Numeric Statement Links (?c=&b=)
+              </label>
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                Recommended OFF for privacy. Only enable temporarily if older WhatsApp links must stay readable.
+              </span>
+            </div>
           </div>
 
           <button type="submit" className="btn btn-primary" style={{ marginTop: '20px' }} disabled={saving}>

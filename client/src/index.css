@@ -1,5 +1,9 @@
 /* Typography font-family loaded via preconnect in index.html for zero render blocking */
 
+button, a, [role="button"], input, select {
+  touch-action: manipulation;
+}
+
 @keyframes slideUp {
   from { opacity: 0; transform: translateX(-50%) translateY(20px); }
   to   { opacity: 1; transform: translateX(-50%) translateY(0); }

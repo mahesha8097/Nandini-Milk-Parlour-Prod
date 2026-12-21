@@ -2724,7 +2724,8 @@ async function recalculateSingleBill(billId, billingBasis = 'AUTO') {
 
 /**
  * Records a payment against customer and optionally a bill.
- * Automatically handles ledger, advance carry-forward, and pending amount settlement.
+ * Runs inside an atomic database transaction with row locking and idempotency support.
+ * Only explicit ADVANCE_PAYMENT transactions may credit customer.advance_balance.
  */
 async function recordPaymentTransaction({
   customerId,
@@ -2735,160 +2736,251 @@ async function recordPaymentTransaction({
   paymentMethod,
   referenceNumber = '',
   notes = '',
-  recordedByUserId = null
+  recordedByUserId = null,
+  idempotencyKey = null
 }) {
-  const customer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId);
-  if (!customer) {
-    throw new Error('Customer not found');
-  }
+  const cleanIdempotencyKey = (idempotencyKey !== null && idempotencyKey !== undefined && String(idempotencyKey).trim() !== '')
+    ? String(idempotencyKey).trim()
+    : null;
 
-  const numAmount = parseFloat(amount);
-  if (isNaN(numAmount) || numAmount <= 0) {
-    throw new Error('Invalid payment amount');
-  }
-
-  // Generate sequential unique Receipt Number
-  const currentYear = new Date().getFullYear();
-  const prefix = `RCT-${currentYear}-`;
-  const maxRow = await db.prepare(`SELECT receipt_number FROM payments WHERE receipt_number LIKE ? ORDER BY id DESC LIMIT 1`).get(`${prefix}%`);
-  let nextSeq = 1;
-  if (maxRow && maxRow.receipt_number) {
-    const parts = maxRow.receipt_number.split('-');
-    const lastNum = parseInt(parts[parts.length - 1], 10);
-    if (!isNaN(lastNum)) {
-      nextSeq = lastNum + 1;
+  return await db.runInTransaction(async () => {
+    const customerSql = db.isPostgres
+      ? 'SELECT * FROM customers WHERE id = ? FOR UPDATE'
+      : 'SELECT * FROM customers WHERE id = ?';
+    const customer = await db.prepare(customerSql).get(customerId);
+    if (!customer) {
+      throw new Error('Customer not found');
     }
-  }
-  let receiptNumber = `${prefix}${nextSeq.toString().padStart(5, '0')}`;
-  let exists = await db.prepare('SELECT id FROM payments WHERE receipt_number = ?').get(receiptNumber);
-  while (exists) {
-    nextSeq++;
-    receiptNumber = `${prefix}${nextSeq.toString().padStart(5, '0')}`;
-    exists = await db.prepare('SELECT id FROM payments WHERE receipt_number = ?').get(receiptNumber);
-  }
 
-  const insertPayment = db.prepare(`
-    INSERT INTO payments (
-      receipt_number, customer_id, bill_id, payment_type, amount, payment_date,
-      payment_method, reference_number, notes, agent_id, created_at, recorded_by_user_id
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), ?)
-  `);
+    const agentId = customer.agent_id || 1;
 
-  const pResult = await insertPayment.run(
-    receiptNumber, customerId, billId, paymentType, numAmount, paymentDate,
-    paymentMethod, referenceNumber, notes, customer.agent_id || 1, recordedByUserId
-  );
-  const paymentId = pResult.lastInsertRowid;
-
-  let remainingPayment = numAmount;
-  let currentAdvance = customer.advance_balance || 0;
-
-  // 1. If a specific bill was selected, settle it first
-  if (billId) {
-    const bill = await db.prepare('SELECT * FROM bills WHERE id = ?').get(billId);
-    if (bill) {
-      const billUnpaid = Math.max(0, bill.net_payable - bill.paid_amount);
-      const settleAmount = Math.min(billUnpaid, remainingPayment);
-      const newBillPaid = parseFloat((bill.paid_amount + settleAmount).toFixed(2));
-      const newBillStatus = newBillPaid >= bill.net_payable ? 'PAID' : 'PARTIALLY_PAID';
-
-      await db.prepare(`
-        UPDATE bills
-        SET paid_amount = ?, status = ?, updated_at = datetime('now', 'localtime')
-        WHERE id = ?
-      `).run(newBillPaid, newBillStatus, billId);
-
-      remainingPayment = parseFloat((remainingPayment - settleAmount).toFixed(2));
+    // 0. Idempotency check: if this submission key was already processed, return the existing payment without mutating state
+    if (cleanIdempotencyKey) {
+      const existingByKey = await db.prepare(`
+        SELECT * FROM payments
+        WHERE agent_id = ? AND idempotency_key = ? AND (is_deleted = 0 OR is_deleted IS NULL)
+        ORDER BY id DESC LIMIT 1
+      `).get(agentId, cleanIdempotencyKey);
+      if (existingByKey) {
+        return { ...existingByKey, duplicate: true };
+      }
     }
-  }
 
-  // 2. Settle remaining unpaid bills in chronological order (oldest first)
-  // This reduces prior bills ("make previous bill less")
-  if (remainingPayment > 0) {
-    const pendingBills = await db.prepare(`
-      SELECT * FROM bills 
-      WHERE customer_id = ? AND status != 'CANCELLED' AND (net_payable - paid_amount) > 0
+    const numAmount = parseFloat(amount);
+    if (isNaN(numAmount) || numAmount <= 0) {
+      throw new Error('Invalid payment amount');
+    }
+
+    const isExplicitAdvance = paymentType === 'ADVANCE_PAYMENT';
+    const isSpotDirect = paymentType === 'DIRECT_PAYMENT';
+
+    // Load all non-cancelled bills for validation and deterministic settlement
+    const openBills = await db.prepare(`
+      SELECT * FROM bills
+      WHERE customer_id = ? AND status != 'CANCELLED' AND (net_payable - COALESCE(paid_amount, 0)) > 0
       ORDER BY bill_date ASC, id ASC
     `).all(customerId);
 
-    for (const b of pendingBills) {
-      if (remainingPayment <= 0) break;
-      if (billId && b.id === parseInt(billId)) continue; // already settled above
+    const totalOpenBillsDue = parseFloat(
+      openBills.reduce((s, b) => s + Math.max(0, Number(b.net_payable || 0) - Number(b.paid_amount || 0)), 0).toFixed(2)
+    );
+    const effectiveOpenDue = parseFloat(
+      Math.max(totalOpenBillsDue, Number(customer.pending_balance || 0)).toFixed(2)
+    );
 
-      const bUnpaid = Math.max(0, b.net_payable - b.paid_amount);
-      const applyToB = Math.min(bUnpaid, remainingPayment);
-      const bNewPaid = parseFloat((b.paid_amount + applyToB).toFixed(2));
-      const bNewStatus = bNewPaid >= b.net_payable ? 'PAID' : 'PARTIALLY_PAID';
+    let effectiveBillId = billId ? parseInt(billId, 10) : null;
+
+    if (effectiveBillId) {
+      const targetBillSql = db.isPostgres
+        ? 'SELECT * FROM bills WHERE id = ? AND customer_id = ? FOR UPDATE'
+        : 'SELECT * FROM bills WHERE id = ? AND customer_id = ?';
+      const targetBill = await db.prepare(targetBillSql).get(effectiveBillId, customerId);
+      if (!targetBill || targetBill.status === 'CANCELLED') {
+        throw new Error('Selected bill not found or cancelled');
+      }
+      const billUnpaid = Math.max(0, parseFloat((Number(targetBill.net_payable || 0) - Number(targetBill.paid_amount || 0)).toFixed(2)));
+      if (billUnpaid <= 0 || targetBill.status === 'PAID') {
+        throw new Error(`Bill ${targetBill.bill_number} is already fully PAID. Cannot record another bill payment against a settled bill.`);
+      }
+      if (!isExplicitAdvance && numAmount > effectiveOpenDue + 0.01) {
+        throw new Error(`Payment amount (₹${numAmount.toFixed(2)}) exceeds unpaid bill balance (₹${effectiveOpenDue.toFixed(2)}). To record an advance deposit, choose "Advance Deposit (Prepaid)".`);
+      }
+    } else if (!isExplicitAdvance && !isSpotDirect) {
+      // POSTPAID_BILL_PAYMENT without explicit billId: never silently convert excess/no-due payment into advance
+      if (effectiveOpenDue <= 0) {
+        throw new Error('Customer has no unpaid bills or pending dues. Choose "Advance Deposit (Prepaid)" to record an advance payment.');
+      }
+      if (numAmount > effectiveOpenDue + 0.01) {
+        throw new Error(`Payment amount (₹${numAmount.toFixed(2)}) exceeds unpaid balance (₹${effectiveOpenDue.toFixed(2)}). Choose "Advance Deposit (Prepaid)" to record an advance deposit.`);
+      }
+      // If there is exactly one open bill (or the payment settles the oldest bill cleanly), associate it directly
+      if (openBills.length === 1) {
+        effectiveBillId = openBills[0].id;
+      }
+    }
+
+    // Generate sequential unique Receipt Number (atomic inside transaction)
+    const currentYear = new Date().getFullYear();
+    const prefix = `RCT-${currentYear}-`;
+    const maxRow = await db.prepare(`SELECT receipt_number FROM payments WHERE receipt_number LIKE ? ORDER BY id DESC LIMIT 1`).get(`${prefix}%`);
+    let nextSeq = 1;
+    if (maxRow && maxRow.receipt_number) {
+      const parts = maxRow.receipt_number.split('-');
+      const lastNum = parseInt(parts[parts.length - 1], 10);
+      if (!isNaN(lastNum)) {
+        nextSeq = lastNum + 1;
+      }
+    }
+    let receiptNumber = `${prefix}${nextSeq.toString().padStart(5, '0')}`;
+    let exists = await db.prepare('SELECT id FROM payments WHERE receipt_number = ?').get(receiptNumber);
+    while (exists) {
+      nextSeq++;
+      receiptNumber = `${prefix}${nextSeq.toString().padStart(5, '0')}`;
+      exists = await db.prepare('SELECT id FROM payments WHERE receipt_number = ?').get(receiptNumber);
+    }
+
+    let paymentId;
+    try {
+      const pResult = await db.prepare(`
+        INSERT INTO payments (
+          receipt_number, customer_id, bill_id, payment_type, amount, payment_date,
+          payment_method, reference_number, notes, agent_id, created_at, recorded_by_user_id, idempotency_key
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'), ?, ?)
+      `).run(
+        receiptNumber, customerId, effectiveBillId, paymentType, numAmount, paymentDate,
+        paymentMethod, referenceNumber, notes, agentId, recordedByUserId, cleanIdempotencyKey
+      );
+      paymentId = pResult.lastInsertRowid;
+    } catch (insertErr) {
+      // Handle race on idempotency_key unique index
+      const msg = String(insertErr?.message || '');
+      if (cleanIdempotencyKey && (insertErr?.code === '23505' || msg.includes('UNIQUE constraint') || msg.includes('idx_payments_idempotency_unique'))) {
+        const existingByKey = await db.prepare(`
+          SELECT * FROM payments
+          WHERE agent_id = ? AND idempotency_key = ? AND (is_deleted = 0 OR is_deleted IS NULL)
+          ORDER BY id DESC LIMIT 1
+        `).get(agentId, cleanIdempotencyKey);
+        if (existingByKey) {
+          return { ...existingByKey, duplicate: true };
+        }
+      }
+      throw insertErr;
+    }
+
+    let remainingPayment = numAmount;
+    let currentAdvance = Number(customer.advance_balance || 0);
+
+    // 1. If a specific bill was selected/matched, settle it first
+    if (effectiveBillId) {
+      const bill = await db.prepare('SELECT * FROM bills WHERE id = ?').get(effectiveBillId);
+      if (bill) {
+        const billUnpaid = Math.max(0, Number(bill.net_payable || 0) - Number(bill.paid_amount || 0));
+        const settleAmount = Math.min(billUnpaid, remainingPayment);
+        const newBillPaid = parseFloat((Number(bill.paid_amount || 0) + settleAmount).toFixed(2));
+        const newBillStatus = newBillPaid >= Number(bill.net_payable || 0) ? 'PAID' : 'PARTIALLY_PAID';
+
+        await db.prepare(`
+          UPDATE bills
+          SET paid_amount = ?, status = ?, updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `).run(newBillPaid, newBillStatus, effectiveBillId);
+
+        remainingPayment = parseFloat((remainingPayment - settleAmount).toFixed(2));
+      }
+    }
+
+    // 2. Settle any remaining open unpaid bills in chronological order (oldest first)
+    if (remainingPayment > 0) {
+      const pendingBills = await db.prepare(`
+        SELECT * FROM bills 
+        WHERE customer_id = ? AND status != 'CANCELLED' AND (net_payable - COALESCE(paid_amount, 0)) > 0
+        ORDER BY bill_date ASC, id ASC
+      `).all(customerId);
+
+      for (const b of pendingBills) {
+        if (remainingPayment <= 0) break;
+        if (effectiveBillId && Number(b.id) === Number(effectiveBillId)) continue;
+
+        const bUnpaid = Math.max(0, Number(b.net_payable || 0) - Number(b.paid_amount || 0));
+        const applyToB = Math.min(bUnpaid, remainingPayment);
+        const bNewPaid = parseFloat((Number(b.paid_amount || 0) + applyToB).toFixed(2));
+        const bNewStatus = bNewPaid >= Number(b.net_payable || 0) ? 'PAID' : 'PARTIALLY_PAID';
+
+        await db.prepare(`
+          UPDATE bills
+          SET paid_amount = ?, status = ?, updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `).run(bNewPaid, bNewStatus, b.id);
+
+        remainingPayment = parseFloat((remainingPayment - applyToB).toFixed(2));
+      }
+    }
+
+    // 3. ONLY explicitly recorded ADVANCE_PAYMENT transactions may credit remaining surplus to advance_balance
+    if (remainingPayment > 0 && isExplicitAdvance) {
+      currentAdvance = parseFloat((currentAdvance + remainingPayment).toFixed(2));
+    }
+
+    // 4. Synchronize subsequent bills' previous_due to reflect reduced or cleared dues
+    const allCustomerBills = await db.prepare(`
+      SELECT id, bill_date, net_payable, paid_amount
+      FROM bills
+      WHERE customer_id = ? AND status != 'CANCELLED'
+      ORDER BY bill_date ASC, id ASC
+    `).all(customerId);
+
+    for (let i = 0; i < allCustomerBills.length; i++) {
+      const currentB = allCustomerBills[i];
+      let earlierUnpaidSum = 0;
+      for (let j = 0; j < i; j++) {
+        const priorB = allCustomerBills[j];
+        const unpaid = Math.max(0, Number(priorB.net_payable || 0) - Number(priorB.paid_amount || 0));
+        earlierUnpaidSum += unpaid;
+      }
+      earlierUnpaidSum = parseFloat(earlierUnpaidSum.toFixed(2));
 
       await db.prepare(`
-        UPDATE bills
-        SET paid_amount = ?, status = ?, updated_at = datetime('now', 'localtime')
-        WHERE id = ?
-      `).run(bNewPaid, bNewStatus, b.id);
-
-      remainingPayment = parseFloat((remainingPayment - applyToB).toFixed(2));
+        UPDATE bills SET previous_due = ? WHERE id = ?
+      `).run(earlierUnpaidSum, currentB.id);
     }
-  }
 
-  // 3. Any excess payment after all unpaid bills are cleared is credited directly to advance_balance!
-  if (remainingPayment > 0) {
-    currentAdvance = parseFloat((currentAdvance + remainingPayment).toFixed(2));
-  }
-
-  // 4. Synchronize subsequent bills' previous_due to reflect reduced or cleared dues:
-  const allCustomerBills = await db.prepare(`
-    SELECT id, bill_date, net_payable, paid_amount
-    FROM bills
-    WHERE customer_id = ? AND status != 'CANCELLED'
-    ORDER BY bill_date ASC, id ASC
-  `).all(customerId);
-
-  for (let i = 0; i < allCustomerBills.length; i++) {
-    const currentB = allCustomerBills[i];
-    let earlierUnpaidSum = 0;
-    for (let j = 0; j < i; j++) {
-      const priorB = allCustomerBills[j];
-      const unpaid = Math.max(0, priorB.net_payable - priorB.paid_amount);
-      earlierUnpaidSum += unpaid;
+    // 5. Total customer pending balance is the exact sum of remaining unpaid amounts across all active bills
+    //    (or reduced from manual pending_balance if customer had pending dues without bill rows)
+    let totalPendingNow = 0;
+    for (const b of allCustomerBills) {
+      totalPendingNow += Math.max(0, Number(b.net_payable || 0) - Number(b.paid_amount || 0));
     }
-    earlierUnpaidSum = parseFloat(earlierUnpaidSum.toFixed(2));
+    if (allCustomerBills.length === 0 && Number(customer.pending_balance || 0) > 0 && !isExplicitAdvance) {
+      totalPendingNow = Math.max(0, Number(customer.pending_balance || 0) - numAmount);
+    }
+    totalPendingNow = parseFloat(totalPendingNow.toFixed(2));
 
+    // Update customer balances
     await db.prepare(`
-      UPDATE bills SET previous_due = ? WHERE id = ?
-    `).run(earlierUnpaidSum, currentB.id);
-  }
+      UPDATE customers
+      SET advance_balance = ?, pending_balance = ?, updated_at = datetime('now', 'localtime')
+      WHERE id = ?
+    `).run(currentAdvance, totalPendingNow, customerId);
 
-  // 5. Total customer pending balance is the exact sum of remaining unpaid amounts across all active bills
-  let totalPendingNow = 0;
-  for (const b of allCustomerBills) {
-    totalPendingNow += Math.max(0, b.net_payable - b.paid_amount);
-  }
-  totalPendingNow = parseFloat(totalPendingNow.toFixed(2));
+    // Ledger Entry
+    await db.prepare(`
+      INSERT INTO customer_ledger (
+        customer_id, transaction_date, transaction_type, reference_id, debit, credit,
+        advance_balance_after, pending_balance_after, description, created_at
+      ) VALUES (?, ?, 'PAYMENT_RECEIVED', ?, 0, ?, ?, ?, ?, datetime('now', 'localtime'))
+    `).run(
+      customerId,
+      paymentDate,
+      `PAY-${paymentId}`,
+      numAmount,
+      currentAdvance,
+      totalPendingNow,
+      `Payment received via ${paymentMethod} (Receipt: ${receiptNumber}, Ref: ${referenceNumber || 'N/A'})`
+    );
 
-  // Update customer balances
-  await db.prepare(`
-    UPDATE customers
-    SET advance_balance = ?, pending_balance = ?, updated_at = datetime('now', 'localtime')
-    WHERE id = ?
-  `).run(currentAdvance, totalPendingNow, customerId);
-
-  // Ledger Entry
-  await db.prepare(`
-    INSERT INTO customer_ledger (
-      customer_id, transaction_date, transaction_type, reference_id, debit, credit,
-      advance_balance_after, pending_balance_after, description, created_at
-    ) VALUES (?, ?, 'PAYMENT_RECEIVED', ?, 0, ?, ?, ?, ?, datetime('now', 'localtime'))
-  `).run(
-    customerId,
-    paymentDate,
-    `PAY-${paymentId}`,
-    numAmount,
-    currentAdvance,
-    totalPendingNow,
-    `Payment received via ${paymentMethod} (Receipt: ${receiptNumber}, Ref: ${referenceNumber || 'N/A'})`
-  );
-
-  return await db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId);
+    const created = await db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId);
+    return { ...created, duplicate: false };
+  });
 }
 
 /**
@@ -3097,209 +3189,328 @@ async function updatePaymentTransaction(paymentId, {
   notes = '',
   agentId = null
 }) {
-  const payment = await db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId);
-  if (!payment) {
-    throw new Error('Payment not found');
-  }
-
-  const customer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(payment.customer_id);
-  if (!customer) {
-    throw new Error('Customer associated with payment not found');
-  }
-
-  const oldAmount = parseFloat(payment.amount) || 0;
-  const newAmount = parseFloat(amount);
-  if (isNaN(newAmount) || newAmount <= 0) {
-    throw new Error('Invalid payment amount');
-  }
-
-  const diff = parseFloat((newAmount - oldAmount).toFixed(2));
-  let currentAdvance = customer.advance_balance || 0;
-  let currentPending = customer.pending_balance || 0;
-
-  if (diff !== 0) {
-    if (payment.payment_type === 'ADVANCE_PAYMENT') {
-      currentAdvance = Math.max(0, parseFloat((currentAdvance + diff).toFixed(2)));
-    } else {
-      currentPending = Math.max(0, parseFloat((currentPending - diff).toFixed(2)));
+  return await db.runInTransaction(async () => {
+    const payment = await db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId);
+    if (!payment) {
+      throw new Error('Payment not found');
     }
 
+    const customerSql = db.isPostgres
+      ? 'SELECT * FROM customers WHERE id = ? FOR UPDATE'
+      : 'SELECT * FROM customers WHERE id = ?';
+    const customer = await db.prepare(customerSql).get(payment.customer_id);
+    if (!customer) {
+      throw new Error('Customer associated with payment not found');
+    }
+
+    const oldAmount = parseFloat(payment.amount) || 0;
+    const newAmount = parseFloat(amount);
+    if (isNaN(newAmount) || newAmount <= 0) {
+      throw new Error('Invalid payment amount');
+    }
+
+    const diff = parseFloat((newAmount - oldAmount).toFixed(2));
+    let currentAdvance = Number(customer.advance_balance || 0);
+    let currentPending = Number(customer.pending_balance || 0);
+
+    if (diff !== 0) {
+      if (payment.bill_id && payment.payment_type !== 'ADVANCE_PAYMENT') {
+        const bill = await db.prepare('SELECT * FROM bills WHERE id = ?').get(payment.bill_id);
+        if (bill && bill.status !== 'CANCELLED') {
+          const newBillPaid = Math.max(0, Math.min(Number(bill.net_payable || 0), parseFloat((Number(bill.paid_amount || 0) + diff).toFixed(2))));
+          const newStatus = newBillPaid >= Number(bill.net_payable || 0) ? 'PAID' : (newBillPaid > 0 ? 'PARTIALLY_PAID' : 'PENDING');
+          await db.prepare(`
+            UPDATE bills SET paid_amount = ?, status = ?, updated_at = datetime('now', 'localtime') WHERE id = ?
+          `).run(newBillPaid, newStatus, bill.id);
+        }
+      }
+
+      if (payment.payment_type === 'ADVANCE_PAYMENT') {
+        currentAdvance = Math.max(0, parseFloat((currentAdvance + diff).toFixed(2)));
+      } else {
+        const allCustomerBills = await db.prepare(`
+          SELECT id, bill_date, net_payable, paid_amount
+          FROM bills WHERE customer_id = ? AND status != 'CANCELLED'
+          ORDER BY bill_date ASC, id ASC
+        `).all(customer.id);
+        if (allCustomerBills.length > 0 && payment.bill_id) {
+          for (let i = 0; i < allCustomerBills.length; i++) {
+            let earlierUnpaidSum = 0;
+            for (let j = 0; j < i; j++) {
+              earlierUnpaidSum += Math.max(0, Number(allCustomerBills[j].net_payable || 0) - Number(allCustomerBills[j].paid_amount || 0));
+            }
+            await db.prepare('UPDATE bills SET previous_due = ? WHERE id = ?').run(parseFloat(earlierUnpaidSum.toFixed(2)), allCustomerBills[i].id);
+          }
+          currentPending = parseFloat(allCustomerBills.reduce((s, b) => s + Math.max(0, Number(b.net_payable || 0) - Number(b.paid_amount || 0)), 0).toFixed(2));
+        } else {
+          currentPending = Math.max(0, parseFloat((currentPending - diff).toFixed(2)));
+        }
+      }
+
+      await db.prepare(`
+        UPDATE customers 
+        SET advance_balance = ?, pending_balance = ?, updated_at = datetime('now', 'localtime')
+        WHERE id = ?
+      `).run(currentAdvance, currentPending, customer.id);
+    }
+
+    // Update payment record
     await db.prepare(`
-      UPDATE customers 
-      SET advance_balance = ?, pending_balance = ?, updated_at = datetime('now', 'localtime')
-      WHERE id = ?
-    `).run(currentAdvance, currentPending, customer.id);
-  }
-
-  // Update payment record
-  await db.prepare(`
-    UPDATE payments 
-    SET amount = ?, payment_date = ?, payment_method = ?, reference_number = ?, notes = ?, updated_at = datetime('now', 'localtime')
-    WHERE id = ?
-  `).run(
-    newAmount,
-    paymentDate || payment.payment_date,
-    paymentMethod || payment.payment_method,
-    referenceNumber !== undefined ? referenceNumber : payment.reference_number,
-    notes !== undefined ? notes : payment.notes,
-    paymentId
-  );
-
-  // Update or insert corresponding ledger entry
-  const ledgerRef = `PAY-${paymentId}`;
-  const ledgerRow = await db.prepare(`
-    SELECT id FROM customer_ledger 
-    WHERE customer_id = ? AND reference_id = ?
-    LIMIT 1
-  `).get(customer.id, ledgerRef);
-
-  if (ledgerRow) {
-    await db.prepare(`
-      UPDATE customer_ledger 
-      SET transaction_date = ?, credit = ?, advance_balance_after = ?, pending_balance_after = ?,
-          description = ?, created_at = datetime('now', 'localtime')
+      UPDATE payments 
+      SET amount = ?, payment_date = ?, payment_method = ?, reference_number = ?, notes = ?, updated_at = datetime('now', 'localtime')
       WHERE id = ?
     `).run(
-      paymentDate || payment.payment_date,
       newAmount,
-      currentAdvance,
-      currentPending,
-      `Payment corrected via ${paymentMethod || payment.payment_method} (Receipt: ${payment.receipt_number}, Ref: ${referenceNumber || 'N/A'})`,
-      ledgerRow.id
+      paymentDate || payment.payment_date,
+      paymentMethod || payment.payment_method,
+      referenceNumber !== undefined ? referenceNumber : payment.reference_number,
+      notes !== undefined ? notes : payment.notes,
+      paymentId
     );
-  }
 
-  return await db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId);
+    // Update corresponding ledger entry
+    const ledgerRef = `PAY-${paymentId}`;
+    const ledgerRow = await db.prepare(`
+      SELECT id FROM customer_ledger 
+      WHERE customer_id = ? AND reference_id = ?
+      LIMIT 1
+    `).get(customer.id, ledgerRef);
+
+    if (ledgerRow) {
+      await db.prepare(`
+        UPDATE customer_ledger 
+        SET transaction_date = ?, credit = ?, advance_balance_after = ?, pending_balance_after = ?,
+            description = ?, created_at = datetime('now', 'localtime')
+        WHERE id = ?
+      `).run(
+        paymentDate || payment.payment_date,
+        newAmount,
+        currentAdvance,
+        currentPending,
+        `Payment corrected via ${paymentMethod || payment.payment_method} (Receipt: ${payment.receipt_number}, Ref: ${referenceNumber || 'N/A'})`,
+        ledgerRow.id
+      );
+    }
+
+    return await db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId);
+  });
 }
 
 /**
- * Soft-deletes / voids an existing payment transaction and reverts customer balance.
+ * Soft-deletes / voids an existing payment transaction and reverts bill & customer balances atomically.
  * The payment record is marked as deleted but NOT physically removed so it can be restored.
  */
 async function deletePaymentTransaction(paymentId, agentId = null) {
-  const payment = await db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId);
-  if (!payment) {
-    throw new Error('Payment not found');
-  }
-
-  const customer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(payment.customer_id);
-  if (customer) {
-    const pAmt = parseFloat(payment.amount) || 0;
-    let currentAdvance = customer.advance_balance || 0;
-    let currentPending = customer.pending_balance || 0;
-
-    if (payment.payment_type === 'ADVANCE_PAYMENT') {
-      currentAdvance = Math.max(0, parseFloat((currentAdvance - pAmt).toFixed(2)));
-    } else {
-      currentPending = parseFloat((currentPending + pAmt).toFixed(2));
+  return await db.runInTransaction(async () => {
+    const payment = await db.prepare('SELECT * FROM payments WHERE id = ?').get(paymentId);
+    if (!payment) {
+      throw new Error('Payment not found');
+    }
+    if (Number(payment.is_deleted) === 1) {
+      return { success: true, message: `Payment ${payment.receipt_number} already voided`, paymentId: payment.id };
     }
 
-    await db.prepare(`
-      UPDATE customers 
-      SET advance_balance = ?, pending_balance = ?, updated_at = datetime('now', 'localtime')
-      WHERE id = ?
-    `).run(currentAdvance, currentPending, customer.id);
+    const customerSql = db.isPostgres
+      ? 'SELECT * FROM customers WHERE id = ? FOR UPDATE'
+      : 'SELECT * FROM customers WHERE id = ?';
+    const customer = await db.prepare(customerSql).get(payment.customer_id);
+    if (customer) {
+      const pAmt = parseFloat(payment.amount) || 0;
+      let currentAdvance = Number(customer.advance_balance || 0);
+      let revertedFromBills = 0;
 
-    // If payment linked to a bill, revert its paid_amount and status
-    if (payment.bill_id) {
-      const bill = await db.prepare('SELECT * FROM bills WHERE id = ?').get(payment.bill_id);
-      if (bill) {
-        const newPaid = Math.max(0, parseFloat((bill.paid_amount - pAmt).toFixed(2)));
-        let newStatus = 'GENERATED';
-        if (newPaid > 0 && newPaid < bill.net_payable) {
-          newStatus = 'PARTIALLY_PAID';
-        } else if (newPaid >= bill.net_payable) {
-          newStatus = 'PAID';
+      // 1. Revert linked bill's paid_amount and status
+      if (payment.bill_id) {
+        const bill = await db.prepare('SELECT * FROM bills WHERE id = ?').get(payment.bill_id);
+        if (bill && bill.status !== 'CANCELLED') {
+          const prevPaid = Number(bill.paid_amount || 0);
+          const revertAmt = Math.min(prevPaid, pAmt);
+          const newPaid = Math.max(0, parseFloat((prevPaid - revertAmt).toFixed(2)));
+          let newStatus = 'PENDING';
+          if (newPaid >= Number(bill.net_payable || 0)) {
+            newStatus = 'PAID';
+          } else if (newPaid > 0) {
+            newStatus = 'PARTIALLY_PAID';
+          }
+          await db.prepare(`
+            UPDATE bills
+            SET paid_amount = ?, status = ?, updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+          `).run(newPaid, newStatus, bill.id);
+          revertedFromBills += revertAmt;
         }
-        await db.prepare(`
-          UPDATE bills
-          SET paid_amount = ?, status = ?, updated_at = datetime('now', 'localtime')
-          WHERE id = ?
-        `).run(newPaid, newStatus, bill.id);
+      } else if (payment.payment_type === 'POSTPAID_BILL_PAYMENT') {
+        // Fallback: if payment had no bill_id, try matching by receipt/bill number note or revert most recent settled bills
+        const paidBills = await db.prepare(`
+          SELECT * FROM bills
+          WHERE customer_id = ? AND status != 'CANCELLED' AND COALESCE(paid_amount, 0) > 0
+          ORDER BY bill_date DESC, id DESC
+        `).all(customer.id);
+
+        let toRevert = pAmt;
+        // Prefer bills explicitly referenced in notes
+        const prioritized = [
+          ...paidBills.filter(b => b.bill_number && doesNoteMatchBillNumber(payment.notes, b.bill_number)),
+          ...paidBills.filter(b => !(b.bill_number && doesNoteMatchBillNumber(payment.notes, b.bill_number)))
+        ];
+        for (const b of prioritized) {
+          if (toRevert <= 0) break;
+          const prevPaid = Number(b.paid_amount || 0);
+          const revertAmt = Math.min(prevPaid, toRevert);
+          if (revertAmt <= 0) continue;
+          const newPaid = Math.max(0, parseFloat((prevPaid - revertAmt).toFixed(2)));
+          const newStatus = newPaid >= Number(b.net_payable || 0) ? 'PAID' : (newPaid > 0 ? 'PARTIALLY_PAID' : 'PENDING');
+          await db.prepare(`
+            UPDATE bills
+            SET paid_amount = ?, status = ?, updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+          `).run(newPaid, newStatus, b.id);
+          toRevert = parseFloat((toRevert - revertAmt).toFixed(2));
+          revertedFromBills += revertAmt;
+        }
       }
+
+      // 2. If ADVANCE_PAYMENT, subtract whatever was not applied to a bill from advance_balance
+      if (payment.payment_type === 'ADVANCE_PAYMENT') {
+        const advDelta = Math.max(0, parseFloat((pAmt - revertedFromBills).toFixed(2)));
+        currentAdvance = Math.max(0, parseFloat((currentAdvance - advDelta).toFixed(2)));
+      }
+
+      // 3. Synchronize subsequent bills' previous_due and recompute exact pending_balance from bills
+      const allCustomerBills = await db.prepare(`
+        SELECT id, bill_date, net_payable, paid_amount
+        FROM bills
+        WHERE customer_id = ? AND status != 'CANCELLED'
+        ORDER BY bill_date ASC, id ASC
+      `).all(customer.id);
+
+      for (let i = 0; i < allCustomerBills.length; i++) {
+        let earlierUnpaidSum = 0;
+        for (let j = 0; j < i; j++) {
+          earlierUnpaidSum += Math.max(0, Number(allCustomerBills[j].net_payable || 0) - Number(allCustomerBills[j].paid_amount || 0));
+        }
+        await db.prepare('UPDATE bills SET previous_due = ? WHERE id = ?').run(parseFloat(earlierUnpaidSum.toFixed(2)), allCustomerBills[i].id);
+      }
+
+      let totalPendingNow = 0;
+      for (const b of allCustomerBills) {
+        totalPendingNow += Math.max(0, Number(b.net_payable || 0) - Number(b.paid_amount || 0));
+      }
+      if (allCustomerBills.length === 0 && payment.payment_type === 'POSTPAID_BILL_PAYMENT') {
+        totalPendingNow = parseFloat((Number(customer.pending_balance || 0) + pAmt).toFixed(2));
+      }
+      totalPendingNow = parseFloat(totalPendingNow.toFixed(2));
+
+      await db.prepare(`
+        UPDATE customers 
+        SET advance_balance = ?, pending_balance = ?, updated_at = datetime('now', 'localtime')
+        WHERE id = ?
+      `).run(currentAdvance, totalPendingNow, customer.id);
+
+      // Remove ledger entry for this payment
+      await db.prepare(`
+        DELETE FROM customer_ledger 
+        WHERE customer_id = ? AND reference_id = ?
+      `).run(customer.id, `PAY-${paymentId}`);
     }
 
-    // Soft-delete the ledger entry (mark instead of delete so it can be restored)
-    const ledgerRef = `PAY-${paymentId}`;
+    // Soft-delete: mark payment as deleted but keep the record for potential undo
     await db.prepare(`
-      DELETE FROM customer_ledger 
-      WHERE customer_id = ? AND reference_id = ?
-    `).run(customer.id, ledgerRef);
-  }
+      UPDATE payments SET is_deleted = 1, deleted_at = datetime('now', 'localtime') WHERE id = ?
+    `).run(paymentId);
 
-  // Soft-delete: mark payment as deleted but keep the record for potential undo
-  await db.prepare(`
-    UPDATE payments SET is_deleted = 1, deleted_at = datetime('now', 'localtime') WHERE id = ?
-  `).run(paymentId);
-
-  return { success: true, message: `Payment ${payment.receipt_number} voided successfully`, paymentId };
+    return { success: true, message: `Payment ${payment.receipt_number} voided successfully`, paymentId };
+  });
 }
 
 /**
- * Restores a previously soft-deleted payment and re-applies customer balance changes.
+ * Restores a previously soft-deleted payment and re-applies bill & customer balance changes atomically.
  */
 async function restorePaymentTransaction(paymentId) {
-  const payment = await db.prepare('SELECT * FROM payments WHERE id = ? AND is_deleted = 1').get(paymentId);
-  if (!payment) {
-    throw new Error('Payment not found or not deleted');
-  }
-
-  const customer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(payment.customer_id);
-  if (customer) {
-    const pAmt = parseFloat(payment.amount) || 0;
-    let currentAdvance = customer.advance_balance || 0;
-    let currentPending = customer.pending_balance || 0;
-
-    // Re-apply the payment effect
-    if (payment.payment_type === 'ADVANCE_PAYMENT') {
-      currentAdvance = parseFloat((currentAdvance + pAmt).toFixed(2));
-    } else {
-      currentPending = Math.max(0, parseFloat((currentPending - pAmt).toFixed(2)));
+  return await db.runInTransaction(async () => {
+    const payment = await db.prepare('SELECT * FROM payments WHERE id = ? AND is_deleted = 1').get(paymentId);
+    if (!payment) {
+      throw new Error('Payment not found or not deleted');
     }
 
-    await db.prepare(`
-      UPDATE customers 
-      SET advance_balance = ?, pending_balance = ?, updated_at = datetime('now', 'localtime')
-      WHERE id = ?
-    `).run(currentAdvance, currentPending, customer.id);
+    const customerSql = db.isPostgres
+      ? 'SELECT * FROM customers WHERE id = ? FOR UPDATE'
+      : 'SELECT * FROM customers WHERE id = ?';
+    const customer = await db.prepare(customerSql).get(payment.customer_id);
+    if (customer) {
+      const pAmt = parseFloat(payment.amount) || 0;
+      let remaining = pAmt;
+      let currentAdvance = Number(customer.advance_balance || 0);
 
-    // Restore the linked bill's paid_amount and status
-    if (payment.bill_id) {
-      const bill = await db.prepare('SELECT * FROM bills WHERE id = ?').get(payment.bill_id);
-      if (bill) {
-        const newPaid = parseFloat((bill.paid_amount + pAmt).toFixed(2));
-        const newStatus = newPaid >= bill.net_payable ? 'PAID' : 'PARTIALLY_PAID';
-        await db.prepare(`
-          UPDATE bills
-          SET paid_amount = ?, status = ?, updated_at = datetime('now', 'localtime')
-          WHERE id = ?
-        `).run(newPaid, newStatus, bill.id);
+      // Restore linked bill first
+      if (payment.bill_id) {
+        const bill = await db.prepare('SELECT * FROM bills WHERE id = ?').get(payment.bill_id);
+        if (bill && bill.status !== 'CANCELLED') {
+          const unpaid = Math.max(0, Number(bill.net_payable || 0) - Number(bill.paid_amount || 0));
+          const settleAmt = Math.min(unpaid, remaining);
+          const newPaid = parseFloat((Number(bill.paid_amount || 0) + settleAmt).toFixed(2));
+          const newStatus = newPaid >= Number(bill.net_payable || 0) ? 'PAID' : (newPaid > 0 ? 'PARTIALLY_PAID' : 'PENDING');
+          await db.prepare(`
+            UPDATE bills SET paid_amount = ?, status = ?, updated_at = datetime('now', 'localtime') WHERE id = ?
+          `).run(newPaid, newStatus, bill.id);
+          remaining = parseFloat((remaining - settleAmt).toFixed(2));
+        }
       }
+
+      if (remaining > 0 && payment.payment_type === 'ADVANCE_PAYMENT') {
+        currentAdvance = parseFloat((currentAdvance + remaining).toFixed(2));
+      }
+
+      const allCustomerBills = await db.prepare(`
+        SELECT id, bill_date, net_payable, paid_amount
+        FROM bills WHERE customer_id = ? AND status != 'CANCELLED'
+        ORDER BY bill_date ASC, id ASC
+      `).all(customer.id);
+
+      for (let i = 0; i < allCustomerBills.length; i++) {
+        let earlierUnpaidSum = 0;
+        for (let j = 0; j < i; j++) {
+          earlierUnpaidSum += Math.max(0, Number(allCustomerBills[j].net_payable || 0) - Number(allCustomerBills[j].paid_amount || 0));
+        }
+        await db.prepare('UPDATE bills SET previous_due = ? WHERE id = ?').run(parseFloat(earlierUnpaidSum.toFixed(2)), allCustomerBills[i].id);
+      }
+
+      let currentPending = allCustomerBills.reduce((s, b) => s + Math.max(0, Number(b.net_payable || 0) - Number(b.paid_amount || 0)), 0);
+      if (allCustomerBills.length === 0 && payment.payment_type !== 'ADVANCE_PAYMENT') {
+        currentPending = Math.max(0, Number(customer.pending_balance || 0) - pAmt);
+      }
+      currentPending = parseFloat(currentPending.toFixed(2));
+
+      await db.prepare(`
+        UPDATE customers 
+        SET advance_balance = ?, pending_balance = ?, updated_at = datetime('now', 'localtime')
+        WHERE id = ?
+      `).run(currentAdvance, currentPending, customer.id);
+
+      // Re-insert ledger entry
+      await db.prepare(`
+        INSERT INTO customer_ledger (
+          customer_id, transaction_date, transaction_type, reference_id,
+          debit, credit, advance_balance_after, pending_balance_after, description, created_at
+        ) VALUES (?, ?, 'PAYMENT_RECEIVED', ?, 0, ?, ?, ?, ?, datetime('now', 'localtime'))
+      `).run(
+        customer.id,
+        payment.payment_date,
+        `PAY-${paymentId}`,
+        pAmt,
+        currentAdvance,
+        currentPending,
+        `Payment restored: ${payment.receipt_number} via ${payment.payment_method}`
+      );
     }
 
-    // Re-insert ledger entry
+    // Restore payment record
     await db.prepare(`
-      INSERT INTO customer_ledger (
-        customer_id, transaction_date, transaction_type, reference_id,
-        debit, credit, advance_balance_after, pending_balance_after, description, created_at
-      ) VALUES (?, ?, 'PAYMENT_RECEIVED', ?, 0, ?, ?, ?, ?, datetime('now', 'localtime'))
-    `).run(
-      customer.id,
-      payment.payment_date,
-      `PAY-${paymentId}`,
-      pAmt,
-      currentAdvance,
-      currentPending,
-      `Payment restored: ${payment.receipt_number} via ${payment.payment_method}`
-    );
-  }
+      UPDATE payments SET is_deleted = 0, deleted_at = NULL WHERE id = ?
+    `).run(paymentId);
 
-  // Restore payment record
-  await db.prepare(`
-    UPDATE payments SET is_deleted = 0, deleted_at = NULL WHERE id = ?
-  `).run(paymentId);
-
-  return { success: true, message: `Payment ${payment.receipt_number} restored successfully` };
+    return { success: true, message: `Payment ${payment.receipt_number} restored successfully` };
+  });
 }
 
 /**

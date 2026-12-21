@@ -43,6 +43,7 @@ const BillsPage = lazy(() => import('./pages/admin/BillsPage'));
 const MonthlyBillGeneratePage = lazy(() => import('./pages/admin/MonthlyBillGeneratePage'));
 const PaymentsPage = lazy(() => import('./pages/admin/PaymentsPage'));
 const ExpensesPage = lazy(() => import('./pages/admin/ExpensesPage'));
+const PortalRequestsPage = lazy(() => import('./pages/admin/PortalRequestsPage'));
 const ProductsPage = lazy(() => import('./pages/admin/ProductsPage'));
 const ReportsPage = lazy(() => import('./pages/admin/ReportsPage'));
 const AdminProfilePage = lazy(() => import('./pages/admin/AdminProfilePage'));
@@ -76,7 +77,7 @@ import {
 const VALID_ADMIN_TABS = [
   'dashboard', 'customers', 'delivery-boys', 'deliveries', 'calendar', 'routes', 'zones',
   'daily-requirements', 'daily-indent', 'bills', 'monthly-bill-generate', 'coupons', 'payments',
-  'expenses', 'products', 'reports', 'profile', 'settings'
+  'expenses', 'products', 'portal-requests', 'reports', 'profile', 'settings'
 ];
 
 const VALID_DELIVERY_TABS = [
@@ -114,9 +115,11 @@ function isPublicStatementRoute() {
       hash.startsWith('#statement') ||
       hash.startsWith('#orders') ||
       hash.startsWith('#my-orders') ||
+      hash.startsWith('#portal') ||
       path.startsWith('/statement') ||
       path.startsWith('/orders') ||
-      path.startsWith('/my-orders')
+      path.startsWith('/my-orders') ||
+      path.startsWith('/portal')
     );
   } catch {
     return false;
@@ -233,6 +236,8 @@ function MainApplication() {
         return <ExpensesPage initialOpenAdd={navParams.openAdd} />;
       case 'products':
         return <ProductsPage initialOpenAdd={navParams.openAdd} />;
+      case 'portal-requests':
+        return <PortalRequestsPage />;
       case 'reports':
         return <ReportsPage />;
       case 'profile':

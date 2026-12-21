@@ -312,8 +312,15 @@ router.get('/:id/dues', verifyToken, async (req, res) => {
       ? parseFloat((currentWalletAdvance + Number(existingMonthBill.advance_adjusted || 0)).toFixed(2))
       : currentWalletAdvance;
 
+    let portalToken = null;
+    try {
+      const { getOrCreatePortalToken } = require('../services/portalTokenService');
+      portalToken = await getOrCreatePortalToken(customerId, req.user?.id || null);
+    } catch (ptErr) {}
+
     res.json({
       customer,
+      portal_token: portalToken,
       pending_balance: freshCustomer?.pending_balance ?? customer.pending_balance,
       advance_balance: currentWalletAdvance,
       advance_for_month: advanceForMonth,
@@ -468,6 +475,11 @@ router.get('/:id', verifyToken, async (req, res) => {
       cBreakdown.by_category.Milk = Number(customer.coupon_balance);
     }
     customer.coupon_breakdown = cBreakdown;
+
+    try {
+      const { getOrCreatePortalToken } = require('../services/portalTokenService');
+      customer.portal_token = await getOrCreatePortalToken(customer.id, req.user?.id || null);
+    } catch (ptErr) {}
 
     res.json({
       customer,
@@ -1185,6 +1197,61 @@ router.post('/:customerId/bills/generate', requireAdmin, async (req, res) => {
   } catch (err) {
     console.error('Customer bill generate error:', err);
     res.status(500).json({ error: err.message || 'Failed to generate bill' });
+  }
+});
+
+// Get or generate secure customer portal access link (Admin only)
+router.get('/:id/portal-link', requireAdmin, async (req, res) => {
+  try {
+    const customerId = parseInt(req.params.id, 10);
+    const customer = await db.prepare('SELECT id, name, status FROM customers WHERE id = ?').get(customerId);
+    if (!customer) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+    const { getOrCreatePortalToken } = require('../services/portalTokenService');
+    const token = await getOrCreatePortalToken(customerId, req.user?.id || null);
+    const tokenRow = await db.prepare(`
+      SELECT id, label, last_accessed_at, created_at
+      FROM customer_portal_tokens
+      WHERE customer_id = ? AND is_revoked = 0
+      ORDER BY id DESC LIMIT 1
+    `).get(customerId);
+
+    res.json({
+      customer_id: customerId,
+      token,
+      hashRoute: `/#orders?t=${encodeURIComponent(token)}`,
+      last_accessed_at: tokenRow?.last_accessed_at || null,
+      created_at: tokenRow?.created_at || null
+    });
+  } catch (err) {
+    console.error('Get portal link error:', err);
+    res.status(500).json({ error: 'Failed to generate customer portal link' });
+  }
+});
+
+// Revoke existing portal links and issue a new unpredictable token (Admin only)
+router.post('/:id/portal-link/revoke', requireAdmin, async (req, res) => {
+  try {
+    const customerId = parseInt(req.params.id, 10);
+    const customer = await db.prepare('SELECT id, name FROM customers WHERE id = ?').get(customerId);
+    if (!customer) {
+      return res.status(404).json({ error: 'Customer not found' });
+    }
+    const { revokePortalTokens } = require('../services/portalTokenService');
+    const issueNew = req.body?.issue_replacement !== false;
+    const newToken = await revokePortalTokens(customerId, req.user?.id || null, issueNew);
+    res.json({
+      success: true,
+      message: issueNew
+        ? `Previous portal links revoked and a fresh link issued for ${customer.name}.`
+        : `All portal links revoked for ${customer.name}.`,
+      token: newToken,
+      hashRoute: newToken ? `/#orders?t=${encodeURIComponent(newToken)}` : null
+    });
+  } catch (err) {
+    console.error('Revoke portal link error:', err);
+    res.status(500).json({ error: 'Failed to revoke customer portal link' });
   }
 });
 

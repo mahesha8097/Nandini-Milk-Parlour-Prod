@@ -78,14 +78,18 @@ export function buildWhatsAppBillingMessage({
     const invoiceNo = bill?.bill_number || `NB-${(bill?.billing_month || '').replace('-', '')}-${String(customer.id || '').padStart(4, '0')}`;
     const invoiceAmount = Number(bill?.gross_amount || 0);
     const advanceAdjusted = Number(bill?.advance_adjusted || 0);
-    const thisMonthNet = Math.max(0, invoiceAmount - advanceAdjusted);
-    const previousDue = Number(
-      bill?.previous_due !== undefined && Number(bill.previous_due) > 0
-        ? bill.previous_due
-        : (bill?.customer_pending_balance !== undefined && Number(bill.customer_pending_balance) > thisMonthNet
+    const amountPaid = Number(bill?.paid_amount || 0);
+    const billNetBeforePaid = (bill?.net_payable !== undefined && bill?.net_payable !== null)
+      ? Number(bill.net_payable)
+      : Math.max(0, invoiceAmount - advanceAdjusted);
+    const thisMonthNet = Math.max(0, parseFloat((billNetBeforePaid - amountPaid).toFixed(2)));
+    const previousDue = (bill?.previous_due !== undefined && bill?.previous_due !== null)
+      ? Math.max(0, Number(bill.previous_due))
+      : Number(
+          bill?.customer_pending_balance !== undefined && Number(bill.customer_pending_balance) > thisMonthNet
             ? Number(bill.customer_pending_balance) - thisMonthNet
-            : (customer?.pending_balance || customer?.pendingBalance || 0))
-    );
+            : (customer?.pending_balance || customer?.pendingBalance || 0)
+        );
 
     let remainingAdvance = 0;
     if (customer.remaining_advance !== undefined) {
@@ -98,9 +102,7 @@ export function buildWhatsAppBillingMessage({
       remainingAdvance = Number(customer.advance_balance || 0);
     }
 
-    const netPayable = (bill?.net_payable !== undefined && Number(bill.net_payable) > thisMonthNet)
-      ? Number(bill.net_payable)
-      : parseFloat((thisMonthNet + previousDue).toFixed(2));
+    const netPayable = parseFloat((thisMonthNet + previousDue).toFixed(2));
 
     msg += `Dear Valued Customer,\n\n`;
     msg += `Your ${period} invoice/bill has been generated.\n\n`;
@@ -134,18 +136,20 @@ export function buildWhatsAppBillingMessage({
     const period = formatMonthName(bill?.billing_month) || bill?.billing_month || 'Monthly';
     const invoiceNo = bill?.bill_number || `NB-${(bill?.billing_month || '').replace('-', '')}-${String(customer.id || '').padStart(4, '0')}`;
     const invoiceAmount = Number(bill?.gross_amount || 0);
+    const advanceAdjusted = Number(bill?.advance_adjusted || 0);
     const amountPaid = Number(bill?.paid_amount || 0);
-    const thisMonthNet = Math.max(0, invoiceAmount - amountPaid);
-    const previousDue = Number(
-      bill?.previous_due !== undefined && Number(bill.previous_due) > 0
-        ? bill.previous_due
-        : (bill?.customer_pending_balance !== undefined && Number(bill.customer_pending_balance) > thisMonthNet
-            ? Number(bill.customer_pending_balance) - thisMonthNet
-            : (customer?.pending_balance || customer?.pendingBalance || 0))
-    );
-    const outstanding = (bill?.net_payable !== undefined && Number(bill.net_payable) > thisMonthNet)
+    const billNetBeforePaid = (bill?.net_payable !== undefined && bill?.net_payable !== null)
       ? Number(bill.net_payable)
-      : parseFloat((thisMonthNet + previousDue).toFixed(2));
+      : Math.max(0, invoiceAmount - advanceAdjusted);
+    const thisMonthNet = Math.max(0, parseFloat((billNetBeforePaid - amountPaid).toFixed(2)));
+    const previousDue = (bill?.previous_due !== undefined && bill?.previous_due !== null)
+      ? Math.max(0, Number(bill.previous_due))
+      : Number(
+          bill?.customer_pending_balance !== undefined && Number(bill.customer_pending_balance) > thisMonthNet
+            ? Number(bill.customer_pending_balance) - thisMonthNet
+            : (customer?.pending_balance || customer?.pendingBalance || 0)
+        );
+    const outstanding = parseFloat((thisMonthNet + previousDue).toFixed(2));
 
     msg += `Dear Valued Customer,\n\n`;
     msg += `Your ${period} invoice/bill has been generated.\n\n`;
@@ -179,18 +183,20 @@ export function buildWhatsAppBillingMessage({
     }
     const invoiceNo = bill?.bill_number || `WB-${String(bill?.id || '').padStart(4, '0')}`;
     const invoiceAmount = Number(bill?.gross_amount || 0);
+    const advanceAdjusted = Number(bill?.advance_adjusted || 0);
     const amountPaid = Number(bill?.paid_amount || 0);
-    const thisMonthNet = Math.max(0, invoiceAmount - amountPaid);
-    const previousDue = Number(
-      bill?.previous_due !== undefined && Number(bill.previous_due) > 0
-        ? bill.previous_due
-        : (bill?.customer_pending_balance !== undefined && Number(bill.customer_pending_balance) > thisMonthNet
-            ? Number(bill.customer_pending_balance) - thisMonthNet
-            : (customer?.pending_balance || customer?.pendingBalance || 0))
-    );
-    const outstanding = (bill?.net_payable !== undefined && Number(bill.net_payable) > thisMonthNet)
+    const billNetBeforePaid = (bill?.net_payable !== undefined && bill?.net_payable !== null)
       ? Number(bill.net_payable)
-      : parseFloat((thisMonthNet + previousDue).toFixed(2));
+      : Math.max(0, invoiceAmount - advanceAdjusted);
+    const thisMonthNet = Math.max(0, parseFloat((billNetBeforePaid - amountPaid).toFixed(2)));
+    const previousDue = (bill?.previous_due !== undefined && bill?.previous_due !== null)
+      ? Math.max(0, Number(bill.previous_due))
+      : Number(
+          bill?.customer_pending_balance !== undefined && Number(bill.customer_pending_balance) > thisMonthNet
+            ? Number(bill.customer_pending_balance) - thisMonthNet
+            : (customer?.pending_balance || customer?.pendingBalance || 0)
+        );
+    const outstanding = parseFloat((thisMonthNet + previousDue).toFixed(2));
 
     msg += `Dear Valued Customer,\n\n`;
     msg += `Your ${periodRange} invoice/bill has been generated.\n\n`;
@@ -298,6 +304,18 @@ export function buildWhatsAppBillingMessage({
   msg += `*Thank you for choosing Nandini Milk Parlour.* 🙏`;
 
   return msg;
+}
+
+/**
+ * Returns false for DAILY payment customers (automatic/bill WhatsApp messages disabled),
+ * while preserving WhatsApp for WEEKLY, PREPAID, POSTPAID, COUPON, and all other schemes.
+ */
+export function isWhatsAppAllowedForCustomer(customerOrScheme) {
+  if (!customerOrScheme) return true;
+  const rawType = typeof customerOrScheme === 'string'
+    ? customerOrScheme
+    : (customerOrScheme.billing_type || customerOrScheme.customer_billing_type || customerOrScheme.billingScheme || '');
+  return String(rawType).trim().toUpperCase() !== 'DAILY';
 }
 
 /**

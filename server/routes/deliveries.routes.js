@@ -937,7 +937,12 @@ router.put('/:id/status', verifyToken, async (req, res) => {
       return res.status(400).json({ error: 'Invalid status' });
     }
 
-    const delivery = await db.prepare('SELECT * FROM deliveries WHERE id = ?').get(deliveryId);
+    const delivery = await db.prepare(`
+      SELECT d.*, c.billing_type, c.customer_category, c.coupon_balance
+      FROM deliveries d
+      JOIN customers c ON d.customer_id = c.id
+      WHERE d.id = ?
+    `).get(deliveryId);
     if (!delivery) {
       return res.status(404).json({ error: 'Delivery record not found' });
     }
@@ -981,49 +986,58 @@ router.put('/:id/status', verifyToken, async (req, res) => {
           paymentMethod: ['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'OTHER'].includes(pMethod) ? pMethod : 'CASH',
           referenceNumber: req.body.payment.reference_number || '',
           notes: pNotes,
-          recordedByUserId: req.user.id
+          recordedByUserId: req.user.id,
+          idempotencyKey: req.body.payment.idempotency_key || req.headers['idempotency-key'] || null
         });
       } catch (payErr) {
         console.error('Payment recording on delivery status update error:', payErr);
       }
     }
 
-    // Handle coupon deduction or restoration via idempotent sync
-    try {
-      await syncCouponsForDelivery(deliveryId);
-    } catch (cpnErr) {
-      console.warn('Coupon sync warning:', cpnErr.message);
+    // Handle coupon deduction or restoration via idempotent sync (only for COUPON customers)
+    if (delivery.billing_type === 'COUPON') {
+      try {
+        await syncCouponsForDelivery(deliveryId);
+      } catch (cpnErr) {
+        console.warn('Coupon sync warning:', cpnErr.message);
+      }
     }
 
-    // Recalculate amounts and charges for this customer on this date
-    await recalculateCustomerDayDeliveries(delivery.customer_id, delivery.delivery_date);
+    // Recalculate amounts/charges only when transitioning to/from SKIPPED or payment/zero-qty changes
+    const needsDayRecalc = delivery.status === 'SKIPPED' || status === 'SKIPPED' || Number(delivery.quantity || 0) === 0 || Boolean(recordedPayment);
+    if (needsDayRecalc) {
+      await recalculateCustomerDayDeliveries(delivery.customer_id, delivery.delivery_date);
+    }
 
     // If customer has no active subscriptions or already has a delivered bill, sync bill & pending balance
-    try {
-      const { syncCustomerBillingAfterSubscriptionChange } = require('../services/billingService');
-      const delMonth = delivery.delivery_date.slice(0, 7);
-      const [hasActiveSub, existingDelBill] = await Promise.all([
-        db.prepare(`
-          SELECT COUNT(*) as count FROM subscriptions
-          WHERE customer_id = ? AND is_active = 1
-            AND start_date <= ? AND (end_date IS NULL OR end_date = '' OR end_date >= ?)
-        `).get(delivery.customer_id, `${delMonth}-31`, `${delMonth}-01`),
-        db.prepare(`
-          SELECT id FROM bills WHERE customer_id = ? AND billing_month = ? AND (notes LIKE '%Delivered Milk%' OR total_deliveries_count < 28)
-        `).get(delivery.customer_id, delMonth)
-      ]);
+    if (delivery.billing_type !== 'WEEKLY' && delivery.billing_type !== 'COUPON') {
+      try {
+        const { syncCustomerBillingAfterSubscriptionChange } = require('../services/billingService');
+        const delMonth = delivery.delivery_date.slice(0, 7);
+        const [hasActiveSub, existingDelBill] = await Promise.all([
+          db.prepare(`
+            SELECT COUNT(*) as count FROM subscriptions
+            WHERE customer_id = ? AND is_active = 1
+              AND start_date <= ? AND (end_date IS NULL OR end_date = '' OR end_date >= ?)
+          `).get(delivery.customer_id, `${delMonth}-31`, `${delMonth}-01`),
+          db.prepare(`
+            SELECT id FROM bills WHERE customer_id = ? AND billing_month = ? AND (notes LIKE '%Delivered Milk%' OR total_deliveries_count < 28)
+          `).get(delivery.customer_id, delMonth)
+        ]);
 
-      if (!hasActiveSub || Number(hasActiveSub.count) === 0 || existingDelBill) {
-        await syncCustomerBillingAfterSubscriptionChange(delivery.customer_id, delMonth);
+        if (!hasActiveSub || Number(hasActiveSub.count) === 0 || existingDelBill) {
+          await syncCustomerBillingAfterSubscriptionChange(delivery.customer_id, delMonth);
+        }
+      } catch (syncErr) {
+        console.warn('Delivery status bill sync notice:', syncErr.message);
       }
-    } catch (syncErr) {
-      console.warn('Delivery status bill sync notice:', syncErr.message);
     }
 
     const [updated, custPayments] = await Promise.all([
       db.prepare(`
         SELECT d.*, c.name as customer_name, c.phone as customer_phone, c.address as customer_address,
                c.route as customer_route, c.customer_category, c.billing_type,
+               c.coupon_balance as customer_coupon_balance,
                c.serial_no as customer_serial_no, c.serial_no,
                p.image_url as product_image_url,
                u.name as delivery_boy_name
@@ -1033,7 +1047,7 @@ router.put('/:id/status', verifyToken, async (req, res) => {
         LEFT JOIN users u ON d.delivery_boy_id = u.id
         WHERE d.id = ?
       `).get(deliveryId),
-      db.prepare(`
+      Promise.resolve().then(() => db.prepare(`
         SELECT p.id, p.receipt_number, p.customer_id, p.payment_type, p.amount,
                p.payment_date, p.payment_method, p.reference_number, p.notes,
                p.created_at, p.recorded_by_user_id, u.name as recorded_by_name
@@ -1041,7 +1055,7 @@ router.put('/:id/status', verifyToken, async (req, res) => {
         LEFT JOIN users u ON p.recorded_by_user_id = u.id
         WHERE p.customer_id = ? AND p.payment_date = ? AND (p.is_deleted = 0 OR p.is_deleted IS NULL)
         ORDER BY p.id DESC
-      `).all(delivery.customer_id, delivery.delivery_date).catch(() => [])
+      `).all(delivery.customer_id, delivery.delivery_date)).catch(() => [])
     ]);
 
     if (updated) {
@@ -1073,9 +1087,10 @@ router.post('/bulk-status', verifyToken, async (req, res) => {
 
     const placeholders = deliveryIds.map(() => '?').join(',');
     const allDels = await db.prepare(`
-      SELECT id, customer_id, delivery_date, delivery_boy_id, status 
-      FROM deliveries 
-      WHERE id IN (${placeholders})
+      SELECT d.id, d.customer_id, d.delivery_date, d.delivery_boy_id, d.status, d.quantity, c.billing_type
+      FROM deliveries d
+      JOIN customers c ON d.customer_id = c.id
+      WHERE d.id IN (${placeholders})
     `).all(...deliveryIds);
 
     const authorizedDels = [];
@@ -1119,63 +1134,88 @@ router.post('/bulk-status', verifyToken, async (req, res) => {
           paymentMethod: ['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'OTHER'].includes(pMethod) ? pMethod : 'CASH',
           referenceNumber: payment.reference_number || '',
           notes: pNotes,
-          recordedByUserId: req.user.id
+          recordedByUserId: req.user.id,
+          idempotencyKey: payment.idempotency_key || req.headers['idempotency-key'] || null
         });
       } catch (payErr) {
         console.error('Payment recording on bulk delivery status update error:', payErr);
       }
     }
 
-    // Sync coupons sequentially to prevent race conditions on customer balances & books
-    for (const id of authorizedIds) {
+    // Sync coupons sequentially only for COUPON customers
+    for (const d of authorizedDels) {
+      if (d.billing_type !== 'COUPON') continue;
       try {
-        await syncCouponsForDelivery(id);
+        await syncCouponsForDelivery(d.id);
       } catch (e) {
-        console.warn('Coupon sync warning on bulk status for delivery', id, ':', e.message);
+        console.warn('Coupon sync warning on bulk status for delivery', d.id, ':', e.message);
       }
     }
 
     const customerDaysToRecalc = new Map();
+    const customerMonthsToSync = new Map();
     for (const d of authorizedDels) {
       const key = `${d.customer_id}_${d.delivery_date}`;
-      customerDaysToRecalc.set(key, { customerId: d.customer_id, deliveryDate: d.delivery_date });
+      const needsRecalc = d.status === 'SKIPPED' || status === 'SKIPPED' || Number(d.quantity || 0) === 0 || Boolean(recordedPayment);
+      if (needsRecalc) {
+        customerDaysToRecalc.set(key, { customerId: d.customer_id, deliveryDate: d.delivery_date });
+      }
+      if (d.billing_type !== 'WEEKLY' && d.billing_type !== 'COUPON') {
+        customerMonthsToSync.set(`${d.customer_id}_${d.delivery_date.slice(0, 7)}`, {
+          customerId: d.customer_id,
+          month: d.delivery_date.slice(0, 7)
+        });
+      }
     }
 
-    // Recalculate all affected customer days
+    // Recalculate only affected customer days where totals changed
     for (const { customerId, deliveryDate } of customerDaysToRecalc.values()) {
       await recalculateCustomerDayDeliveries(customerId, deliveryDate);
     }
 
-    // Sync billing & pending balance for affected customers without active subscriptions
-    try {
-      const { syncCustomerBillingAfterSubscriptionChange } = require('../services/billingService');
-      const affectedCustomerMonths = new Set();
-      for (const { customerId, deliveryDate } of customerDaysToRecalc.values()) {
-        affectedCustomerMonths.add(`${customerId}_${deliveryDate.slice(0, 7)}`);
-      }
-      for (const cm of affectedCustomerMonths) {
-        const [cId, dMonth] = cm.split('_');
-        const hasActiveSub = await db.prepare(`
-          SELECT COUNT(*) as count FROM subscriptions
-          WHERE customer_id = ? AND is_active = 1
-            AND start_date <= ? AND (end_date IS NULL OR end_date = '' OR end_date >= ?)
-        `).get(Number(cId), `${dMonth}-31`, `${dMonth}-01`);
+    // Sync billing & pending balance for affected non-weekly/non-coupon customers without active subscriptions
+    if (customerMonthsToSync.size > 0) {
+      try {
+        const { syncCustomerBillingAfterSubscriptionChange } = require('../services/billingService');
+        for (const { customerId: cId, month: dMonth } of customerMonthsToSync.values()) {
+          const [hasActiveSub, existingDelBill] = await Promise.all([
+            db.prepare(`
+              SELECT COUNT(*) as count FROM subscriptions
+              WHERE customer_id = ? AND is_active = 1
+                AND start_date <= ? AND (end_date IS NULL OR end_date = '' OR end_date >= ?)
+            `).get(Number(cId), `${dMonth}-31`, `${dMonth}-01`),
+            db.prepare(`
+              SELECT id FROM bills WHERE customer_id = ? AND billing_month = ? AND (notes LIKE '%Delivered Milk%' OR total_deliveries_count < 28)
+            `).get(Number(cId), dMonth)
+          ]);
 
-        const existingDelBill = await db.prepare(`
-          SELECT id FROM bills WHERE customer_id = ? AND billing_month = ? AND (notes LIKE '%Delivered Milk%' OR total_deliveries_count < 28)
-        `).get(Number(cId), dMonth);
-
-        if (!hasActiveSub || Number(hasActiveSub.count) === 0 || existingDelBill) {
-          await syncCustomerBillingAfterSubscriptionChange(Number(cId), dMonth);
+          if (!hasActiveSub || Number(hasActiveSub.count) === 0 || existingDelBill) {
+            await syncCustomerBillingAfterSubscriptionChange(Number(cId), dMonth);
+          }
         }
+      } catch (bulkBillSyncErr) {
+        console.warn('Bulk delivery bill sync notice:', bulkBillSyncErr.message);
       }
-    } catch (bulkBillSyncErr) {
-      console.warn('Bulk delivery bill sync notice:', bulkBillSyncErr.message);
     }
+
+    const updatedDeliveries = await Promise.resolve().then(() => db.prepare(`
+      SELECT d.*, c.name as customer_name, c.phone as customer_phone, c.address as customer_address,
+             c.route as customer_route, c.customer_category, c.billing_type,
+             c.coupon_balance as customer_coupon_balance,
+             c.serial_no as customer_serial_no, c.serial_no,
+             p.image_url as product_image_url,
+             u.name as delivery_boy_name
+      FROM deliveries d
+      JOIN customers c ON d.customer_id = c.id
+      LEFT JOIN products p ON d.product_id = p.id
+      LEFT JOIN users u ON d.delivery_boy_id = u.id
+      WHERE d.id IN (${authPlaceholders})
+    `).all(...authorizedIds)).catch(() => []);
 
     res.json({
       message: `Updated ${authorizedIds.length} deliveries to ${status}`,
-      payment: recordedPayment
+      payment: recordedPayment,
+      updatedDeliveries
     });
   } catch (err) {
     console.error('Bulk update delivery error:', err);
@@ -1194,7 +1234,8 @@ router.post('/record-payment', verifyToken, async (req, res) => {
       reference_number = '',
       notes = '',
       mark_delivered = false,
-      delivery_id = null
+      delivery_id = null,
+      idempotency_key = null
     } = req.body;
 
     if (!customer_id || !delivery_date || amount === undefined || amount === null || amount === '') {
@@ -1216,6 +1257,25 @@ router.post('/record-payment', verifyToken, async (req, res) => {
       const authorized = await isCustomerAuthorized(customer_id, req.user, req.agentId || 1);
       if (!authorized) {
         return res.status(403).json({ error: 'Not authorized for this customer.' });
+      }
+    }
+
+    const reqIdempotencyKey = idempotency_key || req.headers['idempotency-key'] || null;
+    const { recordPaymentTransaction } = require('../services/billingService');
+
+    // Check idempotency early before re-marking deliveries on a duplicate/retry call
+    if (reqIdempotencyKey && String(reqIdempotencyKey).trim() !== '') {
+      const existingPayment = await db.prepare(`
+        SELECT * FROM payments
+        WHERE agent_id = ? AND idempotency_key = ? AND (is_deleted = 0 OR is_deleted IS NULL)
+        ORDER BY id DESC LIMIT 1
+      `).get(customer.agent_id || 1, String(reqIdempotencyKey).trim());
+      if (existingPayment) {
+        return res.status(200).json({
+          message: `Payment of ₹${Number(existingPayment.amount).toFixed(2)} already recorded (Receipt: ${existingPayment.receipt_number}).`,
+          payment: { ...existingPayment, duplicate: true },
+          duplicate: true
+        });
       }
     }
 
@@ -1251,8 +1311,7 @@ router.post('/record-payment', verifyToken, async (req, res) => {
       await recalculateCustomerDayDeliveries(customer_id, delivery_date);
     }
 
-    // 2. Record payment transaction in payments table & ledger
-    const { recordPaymentTransaction } = require('../services/billingService');
+    // 2. Record payment transaction in payments table & ledger (with idempotency protection)
     const paymentRecord = await recordPaymentTransaction({
       customerId: parseInt(customer_id, 10),
       billId: null,
@@ -1262,12 +1321,16 @@ router.post('/record-payment', verifyToken, async (req, res) => {
       paymentMethod: ['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'OTHER'].includes(payment_method) ? payment_method : 'CASH',
       referenceNumber: reference_number || '',
       notes: notes || `Collected on delivery by ${req.user.name || 'Delivery Boy'}`,
-      recordedByUserId: req.user.id
+      recordedByUserId: req.user.id,
+      idempotencyKey: reqIdempotencyKey
     });
 
-    res.status(201).json({
-      message: `Payment of ₹${numAmount.toFixed(2)} recorded successfully in payment recorder!`,
-      payment: paymentRecord
+    res.status(paymentRecord.duplicate ? 200 : 201).json({
+      message: paymentRecord.duplicate
+        ? `Payment of ₹${Number(paymentRecord.amount).toFixed(2)} already recorded (Receipt: ${paymentRecord.receipt_number}).`
+        : `Payment of ₹${numAmount.toFixed(2)} recorded successfully in payment recorder!`,
+      payment: paymentRecord,
+      duplicate: Boolean(paymentRecord.duplicate)
     });
   } catch (err) {
     console.error('Record delivery payment error:', err);
@@ -1773,16 +1836,23 @@ router.post('/extra', verifyToken, async (req, res) => {
     const deliveryBoyId = req.user.role === 'DELIVERY_BOY' ? req.user.id : (customer.delivery_boy_id || null);
     const createdDeliveryIds = [];
 
+    // Batch-load all requested products and existing customer deliveries for targetDate in parallel
+    const uniqueProdIds = [...new Set(itemsToProcess.map(it => it.product_id))];
+    const prodPlaceholders = uniqueProdIds.map(() => '?').join(',');
+    const [prodRows, existingDayRows] = await Promise.all([
+      db.prepare(`SELECT * FROM products WHERE id IN (${prodPlaceholders})`).all(...uniqueProdIds),
+      db.prepare(`SELECT * FROM deliveries WHERE customer_id = ? AND delivery_date = ?`).all(customer_id, targetDate)
+    ]);
+
+    const productById = new Map((prodRows || []).map(p => [Number(p.id), p]));
+    const existingByProdId = new Map((existingDayRows || []).map(d => [Number(d.product_id), d]));
+
     for (const item of itemsToProcess) {
-      const product = await db.prepare('SELECT * FROM products WHERE id = ?').get(item.product_id);
+      const product = productById.get(Number(item.product_id));
       if (!product) continue;
 
       const qty = item.quantity;
-      const existing = await db.prepare(`
-        SELECT * FROM deliveries 
-        WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
-      `).get(customer_id, item.product_id, targetDate);
-
+      const existing = existingByProdId.get(Number(item.product_id));
       let deliveryId = null;
 
       const effUnitPrice = (existing && Number(existing.unit_price_snapshot) > 0)
@@ -1790,7 +1860,6 @@ router.post('/extra', verifyToken, async (req, res) => {
         : await getProductPriceForDate(product.id, targetDate, product.selling_price);
 
       if (existing) {
-        // Increment quantity on existing delivery
         const newQty = (existing.status === 'SKIPPED' && existing.quantity === 0) ? qty : (existing.quantity + qty);
         const totalProductAmount = parseFloat((effUnitPrice * newQty).toFixed(2));
 
@@ -1834,7 +1903,6 @@ router.post('/extra', verifyToken, async (req, res) => {
         );
         deliveryId = existing.id;
       } else {
-        // Insert new delivery record
         const totalProductAmount = parseFloat((effUnitPrice * qty).toFixed(2));
         const calc = calculateDeliveryChargesForCustomerDay(customer, [{
           productId: product.id,
@@ -1888,52 +1956,60 @@ router.post('/extra', verifyToken, async (req, res) => {
 
       if (deliveryId) {
         createdDeliveryIds.push(deliveryId);
-        // Deduct/sync coupons for extra product if applicable
-        try {
-          const { syncCouponsForDelivery } = require('../services/couponService');
-          await syncCouponsForDelivery(deliveryId);
-        } catch (cpnErr) {
-          console.warn('Coupon sync on extra product warning:', cpnErr.message);
+        if (customer.billing_type === 'COUPON') {
+          try {
+            const { syncCouponsForDelivery } = require('../services/couponService');
+            await syncCouponsForDelivery(deliveryId);
+          } catch (cpnErr) {
+            console.warn('Coupon sync on extra product warning:', cpnErr.message);
+          }
         }
       }
     }
 
-    // Refresh monthly bill and live balance for this customer
-    const billingMonth = targetDate.slice(0, 7);
-    const existingBill = await db.prepare(`
-      SELECT id, billing_type FROM bills WHERE customer_id = ? AND billing_month = ? AND status != 'CANCELLED'
-    `).get(customer.id, billingMonth);
+    // Recalculate combined daily Milk-rule charges across all items for this customer on targetDate
+    await recalculateCustomerDayDeliveries(customer.id, targetDate);
 
-    if (existingBill && existingBill.billing_type !== 'WEEKLY' && customer.billing_type !== 'WEEKLY' && customer.billing_type !== 'COUPON') {
-      try {
-        const { syncCustomerBillingAfterSubscriptionChange } = require('../services/billingService');
-        await syncCustomerBillingAfterSubscriptionChange(customer.id, billingMonth);
-      } catch (e) {
-        console.warn('Auto bill refresh on extra product notice:', e.message);
+    // Refresh monthly bill only when applicable (never for WEEKLY or COUPON)
+    if (customer.billing_type !== 'WEEKLY' && customer.billing_type !== 'COUPON') {
+      const billingMonth = targetDate.slice(0, 7);
+      const existingBill = await db.prepare(`
+        SELECT id, billing_type FROM bills WHERE customer_id = ? AND billing_month = ? AND status != 'CANCELLED'
+      `).get(customer.id, billingMonth);
+
+      if (existingBill && existingBill.billing_type !== 'WEEKLY') {
+        try {
+          const { syncCustomerBillingAfterSubscriptionChange } = require('../services/billingService');
+          await syncCustomerBillingAfterSubscriptionChange(customer.id, billingMonth);
+        } catch (e) {
+          console.warn('Auto bill refresh on extra product notice:', e.message);
+        }
       }
     }
 
-    res.json({
-      success: true,
-      message: `${itemsToProcess.length} extra product(s) added successfully!`,
-      count: itemsToProcess.length,
-      deliveryIds: createdDeliveryIds
-    });
-
-    const fullRecord = await db.prepare(`
+    const updatedDayDeliveries = await db.prepare(`
       SELECT d.*, 
              c.name as customer_name, c.phone as customer_phone, c.address as customer_address,
-             c.route as customer_route, c.customer_category, c.billing_type,
+             c.flat_no, c.route as customer_route, c.customer_category, c.billing_type,
+             c.coupon_balance as customer_coupon_balance,
+             c.serial_no as customer_serial_no, c.serial_no,
+             p.image_url as product_image_url,
              u.name as delivery_boy_name
       FROM deliveries d
       JOIN customers c ON d.customer_id = c.id
+      LEFT JOIN products p ON d.product_id = p.id
       LEFT JOIN users u ON d.delivery_boy_id = u.id
-      WHERE d.id = ?
-    `).get(deliveryId);
+      WHERE d.customer_id = ? AND d.delivery_date = ?
+      ORDER BY d.id ASC
+    `).all(customer.id, targetDate);
 
     res.status(201).json({
-      message: 'Extra product recorded and added to billing successfully',
-      delivery: fullRecord
+      success: true,
+      message: `${itemsToProcess.length} extra product(s) added successfully!`,
+      count: itemsToProcess.length,
+      deliveryIds: createdDeliveryIds,
+      deliveries: updatedDayDeliveries,
+      delivery: updatedDayDeliveries.find(d => createdDeliveryIds.includes(d.id)) || updatedDayDeliveries[0] || null
     });
   } catch (err) {
     console.error('Add extra product error:', err);

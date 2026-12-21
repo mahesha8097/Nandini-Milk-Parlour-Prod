@@ -191,7 +191,8 @@ router.post('/', requireAdmin, async (req, res) => {
       payment_date,
       payment_method,
       reference_number,
-      notes
+      notes,
+      idempotency_key
     } = req.body;
 
     if (!customer_id || !amount || !payment_date || !payment_type || !payment_method) {
@@ -205,19 +206,22 @@ router.post('/', requireAdmin, async (req, res) => {
       effPaymentType = 'DIRECT_PAYMENT';
     }
 
+    const reqIdempotencyKey = idempotency_key || req.headers['idempotency-key'] || null;
+
     const paymentRecord = await recordPaymentTransaction({
-      customerId: parseInt(customer_id),
-      billId: bill_id ? parseInt(bill_id) : null,
+      customerId: parseInt(customer_id, 10),
+      billId: bill_id ? parseInt(bill_id, 10) : null,
       amount: parseFloat(amount),
       paymentDate: payment_date,
       paymentType: effPaymentType,
       paymentMethod: payment_method,
       referenceNumber: reference_number || '',
       notes: notes || '',
-      recordedByUserId: req.user.id
+      recordedByUserId: req.user.id,
+      idempotencyKey: reqIdempotencyKey
     });
 
-    res.status(201).json(paymentRecord);
+    res.status(paymentRecord.duplicate ? 200 : 201).json(paymentRecord);
   } catch (err) {
     console.error('Record payment error:', err);
     res.status(400).json({ error: err.message || 'Failed to record payment' });

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
+import React, { useState, useEffect, useMemo, useDeferredValue, useRef } from 'react';
 import { api } from '../../api/client';
 import Modal from '../common/Modal';
 import EmptyState from '../common/EmptyState';
@@ -47,7 +47,14 @@ import {
 } from 'lucide-react';
 import { getLocalDateString, formatDisplayDate } from '../../utils/dateUtils';
 import { generateGoogleCalendarPauseUrl, generateGoogleCalendarResumeUrl } from '../../utils/calendarUtils';
-import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp } from '../../utils/whatsappMessageHelper';
+import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
+
+function createDailyPaymentIdempotencyKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `dpay_${crypto.randomUUID()}`;
+  }
+  return `dpay_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
 // Architectural SVG thumbnails for zone types
 function ZoneBuildingThumbnail({ name = '', index = 0 }) {
@@ -217,6 +224,8 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
   });
   const [submittingPayment, setSubmittingPayment] = useState(false);
   const [paymentModalError, setPaymentModalError] = useState('');
+  const [dailyPaymentIdempotencyKey, setDailyPaymentIdempotencyKey] = useState(() => createDailyPaymentIdempotencyKey());
+  const dailyPaymentLockRef = useRef(false);
 
   // Issue / Handover Coupon Book Modal State (Delivery Boy & Admin)
   const [isCouponModalOpen, setIsCouponModalOpen] = useState(false);
@@ -888,7 +897,43 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
   // ----------------------------------------------------
   // ACTION HANDLERS (with instant optimistic UI updates)
   // ----------------------------------------------------
-  // Mark delivery DELIVERED
+  // Helper: Merge authoritative server delivery rows into local state without full-day re-fetch
+  const mergeDeliveriesIntoState = (serverRows, customerIdFilter = null, targetDateFilter = null) => {
+    if (!Array.isArray(serverRows) || serverRows.length === 0) return;
+    setDeliveries((prev) => {
+      const serverById = new Map(serverRows.map((r) => [r.id, r]));
+      const next = [];
+      const seenIds = new Set();
+
+      for (const existing of prev) {
+        if (serverById.has(existing.id)) {
+          next.push({ ...existing, ...serverById.get(existing.id) });
+          seenIds.add(existing.id);
+        } else if (
+          customerIdFilter &&
+          targetDateFilter &&
+          String(existing.customer_id) === String(customerIdFilter) &&
+          existing.delivery_date === targetDateFilter &&
+          String(existing.id || '').startsWith('opt-extra-')
+        ) {
+          // Drop temporary optimistic row now that authoritative server rows arrived
+          continue;
+        } else {
+          next.push(existing);
+          if (existing.id) seenIds.add(existing.id);
+        }
+      }
+
+      for (const row of serverRows) {
+        if (!seenIds.has(row.id)) {
+          next.push(row);
+        }
+      }
+      return next;
+    });
+  };
+
+  // Mark delivery DELIVERED (0ms optimistic update, zero redundant full-day refresh)
   const handleMarkDelivered = async (deliveryId) => {
     // 1. Instant optimistic update (0ms UI latency)
     setDeliveries((prev) =>
@@ -906,9 +951,6 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
         setDeliveries((prev) =>
           prev.map((d) => (d.id === deliveryId ? { ...d, ...updated } : d))
         );
-        if (updated.billing_type === 'COUPON') {
-          refreshDeliveriesOnly();
-        }
       } else {
         refreshDeliveriesOnly();
       }
@@ -939,9 +981,6 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
         setDeliveries((prev) =>
           prev.map((d) => (d.id === deliveryId ? { ...d, ...updated } : d))
         );
-        if (updated.billing_type === 'COUPON') {
-          refreshDeliveriesOnly();
-        }
       } else {
         refreshDeliveriesOnly();
       }
@@ -965,26 +1004,32 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
 
     const idsToRevert = itemsToRevert.map((it) => it.id);
     const idSet = new Set(idsToRevert);
+    const prevSnapshot = deliveries;
 
     // Instant optimistic update
     setDeliveries((prev) =>
       prev.map((d) => (idSet.has(d.id) ? { ...d, status: 'PENDING', delivered_at: null } : d))
     );
+    showToast(`Reverted deliveries for ${cust.customer_name || 'customer'} to Pending.`);
 
     try {
       if (idsToRevert.length === 1) {
-        await api.put(`/deliveries/${idsToRevert[0]}/status`, { status: 'PENDING' });
+        const updated = await api.put(`/deliveries/${idsToRevert[0]}/status`, { status: 'PENDING' });
+        if (updated && updated.id) {
+          mergeDeliveriesIntoState([updated]);
+        }
       } else {
-        await api.post('/deliveries/bulk-status', {
+        const res = await api.post('/deliveries/bulk-status', {
           deliveryIds: idsToRevert,
           status: 'PENDING'
         });
+        if (res?.updatedDeliveries?.length) {
+          mergeDeliveriesIntoState(res.updatedDeliveries);
+        }
       }
-      showToast(`Reverted deliveries for ${cust.customer_name || 'customer'} to Pending.`);
-      refreshDeliveriesOnly();
     } catch (err) {
+      setDeliveries(prevSnapshot);
       alert(err.message || 'Failed to revert deliveries');
-      fetchData(true);
     }
   };
 
@@ -1002,13 +1047,15 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     const existingPay = cust.todayPayments && cust.todayPayments.length > 0 ? cust.todayPayments[0] : null;
 
     setPaymentModalCustomer(cust);
+    const whatsappAllowed = isWhatsAppAllowedForCustomer(cust);
+    setDailyPaymentIdempotencyKey(createDailyPaymentIdempotencyKey());
     setPaymentModalData({
       amount: initialAmt,
       payment_method: existingPay?.payment_method || 'CASH',
       reference_number: existingPay?.reference_number || '',
       notes: existingPay?.notes || '',
       mark_delivered: cust.status !== 'DELIVERED',
-      send_whatsapp: Boolean(cust.customer_phone || cust.phone)
+      send_whatsapp: whatsappAllowed && Boolean(cust.customer_phone || cust.phone)
     });
     setPaymentModalError('');
     setIsDailyPaymentModalOpen(true);
@@ -1016,7 +1063,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
 
   const handleSaveDailyPayment = async (e) => {
     if (e) e.preventDefault();
-    if (!paymentModalCustomer) return;
+    if (!paymentModalCustomer || dailyPaymentLockRef.current || submittingPayment) return;
 
     const numAmt = parseFloat(paymentModalData.amount);
     if (isNaN(numAmt) || numAmt <= 0) {
@@ -1024,7 +1071,13 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
       return;
     }
 
+    const submissionKey = dailyPaymentIdempotencyKey || createDailyPaymentIdempotencyKey();
+    if (!dailyPaymentIdempotencyKey) {
+      setDailyPaymentIdempotencyKey(submissionKey);
+    }
+
     try {
+      dailyPaymentLockRef.current = true;
       setSubmittingPayment(true);
       setPaymentModalError('');
 
@@ -1035,17 +1088,19 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
         payment_method: paymentModalData.payment_method || 'CASH',
         reference_number: paymentModalData.reference_number || '',
         notes: paymentModalData.notes || '',
-        mark_delivered: paymentModalData.mark_delivered
+        mark_delivered: paymentModalData.mark_delivered,
+        idempotency_key: submissionKey
       };
 
       const res = await api.post('/deliveries/record-payment', payload);
       setIsDailyPaymentModalOpen(false);
+      setDailyPaymentIdempotencyKey(createDailyPaymentIdempotencyKey());
       showToast(res?.message || `Payment of ₹${numAmt.toFixed(2)} recorded in payment recorder!`);
 
       const phone = paymentModalCustomer.customer_phone || paymentModalCustomer.phone;
-      if (paymentModalData.send_whatsapp && phone) {
+      if (isWhatsAppAllowedForCustomer(paymentModalCustomer) && paymentModalData.send_whatsapp && phone) {
         const msg = buildWhatsAppBillingMessage({
-          billingScheme: 'DAILY',
+          billingScheme: paymentModalCustomer.billing_type || 'DAILY',
           customer: {
             id: paymentModalCustomer.customer_id,
             name: paymentModalCustomer.customer_name,
@@ -1069,6 +1124,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     } catch (err) {
       setPaymentModalError(err.message || 'Failed to record daily payment.');
     } finally {
+      dailyPaymentLockRef.current = false;
       setSubmittingPayment(false);
     }
   };
@@ -1328,15 +1384,16 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
           : d
       )
     );
+    showToast(`Delivered to ${group.customer_name} (${group.flat_no || ''})!`);
 
     try {
-      // Single bulk call instead of multiple parallel calls
-      await api.post('/deliveries/bulk-status', {
+      const res = await api.post('/deliveries/bulk-status', {
         deliveryIds: pendingItems.map((it) => it.id),
         status: 'DELIVERED'
       });
-      showToast(`Delivered to ${group.customer_name} (${group.flat_no || ''})!`);
-      refreshDeliveriesOnly();
+      if (res?.updatedDeliveries?.length) {
+        mergeDeliveriesIntoState(res.updatedDeliveries);
+      }
     } catch (err) {
       // Revert on error
       setDeliveries((prev) =>
@@ -1364,11 +1421,13 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
           : d
       )
     );
+    showToast(`Marked ${item.product_name_snapshot} delivered to ${customerName}!`);
 
     try {
-      await api.put(`/deliveries/${item.id}/status`, { status: 'DELIVERED' });
-      showToast(`Marked ${item.product_name_snapshot} delivered to ${customerName}!`);
-      refreshDeliveriesOnly();
+      const updated = await api.put(`/deliveries/${item.id}/status`, { status: 'DELIVERED' });
+      if (updated && updated.id) {
+        mergeDeliveriesIntoState([updated]);
+      }
     } catch (err) {
       setDeliveries((prev) =>
         prev.map((d) => (d.id === item.id ? { ...d, status: 'PENDING', delivered_at: null } : d))
@@ -1411,13 +1470,13 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     }
   };
 
-  // One-click Deliver single item & immediately jump to next customer or next zone
-  const handleDeliverSingleItemAndGoNext = async (item, customerName) => {
+  // One-click Deliver single item & immediately jump to next customer or next zone (0ms transition)
+  const handleDeliverSingleItemAndGoNext = (item, customerName) => {
     if (activeCustomer?.billing_type === 'DAILY' && (!activeCustomer.paidTodayAmount || activeCustomer.paidTodayAmount <= 0)) {
       handleOpenDailyPaymentModal(activeCustomer);
       return;
     }
-    await handleDeliverSingleItem(item, customerName);
+    handleDeliverSingleItem(item, customerName);
     if (nextCustomer) {
       setSelectedCustomerId(nextCustomer.customer_id);
     } else {
@@ -1425,13 +1484,13 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     }
   };
 
-  // One-click Deliver customer group & jump to next customer or next zone
-  const handleDeliverCustomerGroupAndGoNext = async (group) => {
+  // One-click Deliver customer group & jump to next customer or next zone (0ms transition)
+  const handleDeliverCustomerGroupAndGoNext = (group) => {
     if (group?.billing_type === 'DAILY' && (!group.paidTodayAmount || group.paidTodayAmount <= 0)) {
       handleOpenDailyPaymentModal(group);
       return;
     }
-    await handleDeliverCustomerGroup(group);
+    handleDeliverCustomerGroup(group);
     if (nextCustomer) {
       setSelectedCustomerId(nextCustomer.customer_id);
     } else {
@@ -1636,42 +1695,132 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     });
   };
 
-  const handleSaveExtra = async (e) => {
-    if (e) e.preventDefault();
+  const submitExtraItems = async (selectedItems) => {
     if (!extraForm.customer_id) {
       setExtraError('Please select a customer first.');
       return;
     }
-
-    const selectedItems = Object.entries(extraQuantities)
-      .map(([pId, qty]) => ({ product_id: parseInt(pId, 10), quantity: qty }))
-      .filter((it) => it.quantity > 0);
-
-    if (selectedItems.length === 0) {
+    if (!Array.isArray(selectedItems) || selectedItems.length === 0) {
       setExtraError('Please select at least one product with quantity greater than 0.');
       return;
     }
 
+    const custIdNum = parseInt(extraForm.customer_id, 10);
+    const targetDate = extraForm.delivery_date || selectedDate;
+    const targetCust = selectedExtraCustomer || customers.find((c) => Number(c.id) === custIdNum) || {};
+    const prevSnapshot = deliveries;
+
+    // 1. INSTANT OPTIMISTIC UPDATE (0ms UI latency): update local state & close modal immediately
+    if (targetDate === selectedDate) {
+      setDeliveries((prev) => {
+        const next = [...prev];
+        for (const it of selectedItems) {
+          const prod = products.find((p) => Number(p.id) === Number(it.product_id));
+          if (!prod) continue;
+          const existingIdx = next.findIndex(
+            (d) => Number(d.customer_id) === custIdNum && Number(d.product_id) === Number(it.product_id) && d.delivery_date === targetDate
+          );
+
+          if (existingIdx >= 0) {
+            const ex = next[existingIdx];
+            const newQty = (ex.status === 'SKIPPED' && Number(ex.quantity) === 0) ? it.quantity : (Number(ex.quantity || 0) + it.quantity);
+            const unitPrice = Number(ex.unit_price_snapshot || prod.selling_price || 0);
+            const prodTotal = parseFloat((unitPrice * newQty).toFixed(2));
+            const delCharge = Number(ex.delivery_charge_snapshot || 0);
+            next[existingIdx] = {
+              ...ex,
+              quantity: newQty,
+              total_product_amount: prodTotal,
+              total_amount: parseFloat((prodTotal + delCharge).toFixed(2)),
+              status: 'DELIVERED',
+              notes: ex.notes ? `${ex.notes} [+${it.quantity} extra]` : `+${it.quantity} extra`
+            };
+          } else {
+            const unitPrice = Number(prod.selling_price || 0);
+            const prodTotal = parseFloat((unitPrice * it.quantity).toFixed(2));
+            const isBulk = targetCust.customer_category === 'BULK_HOTEL';
+            let delCharge = 0;
+            if (!isBulk) {
+              if (prod.delivery_charge_type === 'FIXED_PER_UNIT') {
+                delCharge = parseFloat((Number(prod.fixed_delivery_charge || 0) * it.quantity).toFixed(2));
+              } else if (prod.delivery_charge_type !== 'NONE') {
+                const vol = Number(prod.unit_volume_litres || 0.5) * it.quantity;
+                const calc = getDeliveryChargeForVolume(targetCust, vol, targetCust.billing_type === 'COUPON');
+                delCharge = calc.valid ? calc.charge : 0;
+              }
+            }
+            next.push({
+              id: `opt-extra-${custIdNum}-${prod.id}-${Date.now()}`,
+              customer_id: custIdNum,
+              customer_name: targetCust.name || targetCust.customer_name || 'Customer',
+              customer_phone: targetCust.phone || '',
+              customer_address: targetCust.address || '',
+              flat_no: targetCust.flat_no || '',
+              customer_route: targetCust.route || '',
+              customer_category: targetCust.customer_category || 'HOUSE',
+              billing_type: targetCust.billing_type || 'PREPAID',
+              customer_serial_no: targetCust.serial_no || 0,
+              zone_id: targetCust.zone_id || null,
+              delivery_date: targetDate,
+              product_id: prod.id,
+              product_name_snapshot: prod.name,
+              category_snapshot: prod.category,
+              variant_snapshot: prod.variant_label,
+              unit_volume_litres_snapshot: prod.unit_volume_litres,
+              quantity: it.quantity,
+              unit_price_snapshot: unitPrice,
+              total_product_amount: prodTotal,
+              delivery_charge_snapshot: delCharge,
+              total_amount: parseFloat((prodTotal + delCharge).toFixed(2)),
+              status: 'DELIVERED',
+              product_image_url: prod.image_url || '',
+              notes: extraForm.notes ? `Extra product: ${extraForm.notes}` : 'Extra product requested on delivery'
+            });
+          }
+        }
+        return next;
+      });
+    }
+
+    const totalAddedUnits = selectedItems.reduce((s, it) => s + it.quantity, 0);
+    setIsExtraModalOpen(false);
+    setSubmittingExtra(false);
+    setExtraQuantities({});
+    showToast(`Added ${totalAddedUnits} extra item(s)!`);
+
+    // 2. Background sync with server (merges authoritative delivery rows & exact Milk-rule charges)
     try {
-      setSubmittingExtra(true);
-      setExtraError('');
       const payload = {
-        customer_id: parseInt(extraForm.customer_id, 10),
+        customer_id: custIdNum,
         items: selectedItems,
-        delivery_date: extraForm.delivery_date || selectedDate,
+        delivery_date: targetDate,
         status: 'DELIVERED',
         notes: extraForm.notes || 'Customer requested extra item'
       };
 
       const res = await api.post('/deliveries/extra', payload);
-      setIsExtraModalOpen(false);
-      showToast(res.message || `${selectedItems.length} extra product(s) added successfully!`);
-      refreshDeliveriesOnly();
+      if (targetDate === selectedDate && Array.isArray(res?.deliveries) && res.deliveries.length > 0) {
+        mergeDeliveriesIntoState(res.deliveries, custIdNum, targetDate);
+      }
     } catch (err) {
-      setExtraError(err.message || 'Failed to add extra product(s).');
-    } finally {
-      setSubmittingExtra(false);
+      setDeliveries(prevSnapshot);
+      showToast(err.message || 'Failed to add extra product(s). Reverted.', 'error');
+      alert(err.message || 'Failed to add extra product(s).');
     }
+  };
+
+  // True 1-click instant add from any product card inside Extra Product modal
+  const handleQuickAddExtra = (product) => {
+    if (!product || submittingExtra) return;
+    submitExtraItems([{ product_id: product.id, quantity: 1 }]);
+  };
+
+  const handleSaveExtra = async (e) => {
+    if (e) e.preventDefault();
+    const selectedItems = Object.entries(extraQuantities)
+      .map(([pId, qty]) => ({ product_id: parseInt(pId, 10), quantity: qty }))
+      .filter((it) => it.quantity > 0);
+    await submitExtraItems(selectedItems);
   };
 
   // Skip Modal Confirmation
@@ -1684,27 +1833,30 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     if (!selectedSkipTarget) return;
     const itemsToSkip = selectedSkipTarget.items ? selectedSkipTarget.items : [selectedSkipTarget];
     const itemIds = new Set(itemsToSkip.map((it) => it.id));
+    const prevSnapshot = deliveries;
 
     // 1. Instant optimistic update
     setDeliveries((prev) =>
       prev.map((d) =>
         itemIds.has(d.id)
-          ? { ...d, status: 'SKIPPED', notes: reason || 'Customer requested skip' }
+          ? { ...d, status: 'SKIPPED', total_product_amount: 0, delivery_charge_snapshot: 0, total_amount: 0, notes: reason || 'Customer requested skip' }
           : d
       )
     );
     setIsSkipOpen(false);
+    showToast(`Marked delivery as SKIPPED for ${selectedSkipTarget.customer_name || 'customer'}.`);
 
     try {
-      await api.post('/deliveries/bulk-status', {
+      const res = await api.post('/deliveries/bulk-status', {
         deliveryIds: itemsToSkip.map((it) => it.id),
         status: 'SKIPPED',
         notes: reason || 'Customer requested skip'
       });
-      showToast(`Marked delivery as SKIPPED for ${selectedSkipTarget.customer_name || 'customer'}.`);
-      refreshDeliveriesOnly();
+      if (res?.updatedDeliveries?.length) {
+        mergeDeliveriesIntoState(res.updatedDeliveries);
+      }
     } catch (err) {
-      refreshDeliveriesOnly();
+      setDeliveries(prevSnapshot);
       alert(err.message || 'Failed to skip delivery');
     }
   };
@@ -5422,17 +5574,41 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                           </div>
                         </div>
 
-                        {/* Stepper Quantity Control (Matches Image 2 exactly) */}
-                        <div style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          background: isSelected ? '#e0f2fe' : '#f1f5f9',
-                          borderRadius: '12px',
-                          padding: '3px',
-                          gap: '6px',
-                          border: isSelected ? '1px solid #bae6fd' : '1px solid transparent',
-                          flexShrink: 0
-                        }}>
+                        {/* Stepper Quantity Control + One-Click Quick Add */}
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '6px', flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            onClick={() => handleQuickAddExtra(p)}
+                            style={{
+                              padding: '5px 10px',
+                              borderRadius: '8px',
+                              border: 'none',
+                              background: 'linear-gradient(135deg, #059669, #10b981)',
+                              color: 'white',
+                              fontWeight: 800,
+                              fontSize: '0.76rem',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              boxShadow: '0 2px 6px rgba(16, 185, 129, 0.3)',
+                              touchAction: 'manipulation',
+                              whiteSpace: 'nowrap'
+                            }}
+                            title={`Instantly add 1 × ${p.name} in one click`}
+                          >
+                            ⚡ +1 Add
+                          </button>
+                          <div style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            background: isSelected ? '#e0f2fe' : '#f1f5f9',
+                            borderRadius: '12px',
+                            padding: '3px',
+                            gap: '6px',
+                            border: isSelected ? '1px solid #bae6fd' : '1px solid transparent',
+                            flexShrink: 0
+                          }}>
                           <button
                             type="button"
                             onClick={() => handleDecrementExtra(p.id)}
@@ -5504,6 +5680,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                           >
                             <Plus size={16} strokeWidth={3} />
                           </button>
+                          </div>
                         </div>
                       </div>
                     );
@@ -6396,16 +6573,18 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
             <span>Mark delivery items as DELIVERED now</span>
           </label>
 
-          {/* Checkbox: Send WhatsApp Receipt */}
-          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.88rem', fontWeight: 700, color: '#15803d' }}>
-            <input
-              type="checkbox"
-              checked={paymentModalData.send_whatsapp}
-              onChange={(e) => setPaymentModalData({ ...paymentModalData, send_whatsapp: e.target.checked })}
-              style={{ width: '18px', height: '18px', accentColor: '#16a34a' }}
-            />
-            <span>📲 Send WhatsApp payment receipt to customer</span>
-          </label>
+          {/* Checkbox: Send WhatsApp Receipt (disabled for DAILY payment customers) */}
+          {isWhatsAppAllowedForCustomer(paymentModalCustomer) && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.88rem', fontWeight: 700, color: '#15803d' }}>
+              <input
+                type="checkbox"
+                checked={paymentModalData.send_whatsapp}
+                onChange={(e) => setPaymentModalData({ ...paymentModalData, send_whatsapp: e.target.checked })}
+                style={{ width: '18px', height: '18px', accentColor: '#16a34a' }}
+              />
+              <span>📲 Send WhatsApp payment receipt to customer</span>
+            </label>
+          )}
 
           {/* Action Buttons */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '10px' }}>
@@ -6433,7 +6612,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
               }}
             >
               <Wallet size={18} style={{ flexShrink: 0 }} />
-              <span>{submittingPayment ? 'Recording...' : `Confirm Payment: ₹${paymentModalData.amount || '0'}`}</span>
+              <span>{submittingPayment ? 'Recording Payment...' : `Confirm Payment: ₹${paymentModalData.amount || '0'}`}</span>
             </button>
 
             {paymentModalCustomer?.status !== 'DELIVERED' && (

@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { api } from '../../api/client';
 import html2canvas from 'html2canvas';
-import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp } from '../../utils/whatsappMessageHelper';
+import { saveCanvasAsPdf } from '../../utils/invoicePdfHelper';
+import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
 import {
   RotateCcw,
   Printer,
@@ -26,7 +27,8 @@ import {
   MapPin,
   Route as RouteIcon,
   FileSpreadsheet,
-  Copy
+  Copy,
+  FileText
 } from 'lucide-react';
 import Modal from '../../components/common/Modal';
 import { getLocalDateString } from '../../utils/dateUtils';
@@ -84,6 +86,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
   const [monthBills, setMonthBills] = useState([]);
   const [selectedBillId, setSelectedBillId] = useState(null);
   const [isAddonMode, setIsAddonMode] = useState(false);
+  const [portalToken, setPortalToken] = useState('');
 
   // Delivery Charge Calculation Rule Key: 'COMBINED_DAILY' (1L of two different milks = ₹3/day) or 'PER_PACKET' (₹2 per packet)
   const [deliveryRuleMode, setDeliveryRuleMode] = useState('COMBINED_DAILY');
@@ -157,6 +160,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
 
   const refreshCustomerDuesForMonth = (custId, month, billId = null, addonMode = false) => {
     setExistingPaidAmount(0);
+    setPortalToken('');
     const params = new URLSearchParams({ month });
     if (billId) params.set('bill_id', billId);
     else if (addonMode) params.set('mode', 'addon');
@@ -164,6 +168,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     api.get(`/customers/${custId}/dues?${params.toString()}`)
       .then(res => {
         if (res) {
+          if (res.portal_token) setPortalToken(res.portal_token);
           const freshAdv = Number(res.advance_for_month ?? res.advance_balance ?? res.surplus_advance ?? 0);
           const freshPending = Number(res.previous_due_for_month ?? res.total_unpaid_bills ?? 0);
           setExistingPaidAmount(Number(res.existing_paid_for_month || 0));
@@ -1767,6 +1772,10 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
   // -------------------------------------------------------------
   const handleShareWhatsApp = async () => {
     if (!selectedCustomer) return;
+    if (!isWhatsAppAllowedForCustomer(selectedCustomer)) {
+      alert('WhatsApp messages are disabled for Daily Payment customers.');
+      return;
+    }
 
     // Save bill and schedule in background without blocking WhatsApp launch
     handleSaveBillAndSchedule(true).catch(e => console.warn('Background save bill note:', e));
@@ -1791,7 +1800,9 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
     const hostOrigin = (window.location.origin && !window.location.origin.includes('localhost'))
       ? window.location.origin
       : 'https://nandini-milk-parlour-prod.vercel.app';
-    const statementUrl = `${hostOrigin}/#orders?c=${selectedCustomer.id}&m=${selectedMonth}${selectedBillId ? `&b=${selectedBillId}` : ''}`;
+    const statementUrl = portalToken
+      ? `${hostOrigin}/#orders?t=${encodeURIComponent(portalToken)}&m=${selectedMonth}${invoiceNumber ? `&inv=${encodeURIComponent(invoiceNumber)}` : ''}`
+      : `${hostOrigin}/#orders?c=${selectedCustomer.id}&m=${selectedMonth}${selectedBillId ? `&b=${selectedBillId}` : ''}`;
 
     const totalToPay = totalAmountToPay;
 
@@ -1873,6 +1884,28 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
       setCapturing(false);
       console.error('Download error:', err);
       alert('Could not download image: ' + err.message);
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    const invoiceElement = document.getElementById('printable-invoice-content');
+    if (!invoiceElement || capturing) return;
+    await handleSaveBillAndSchedule(true);
+    try {
+      setCapturing(true);
+      const canvas = await renderInvoiceCanvas();
+      if (!canvas) throw new Error('Could not capture invoice.');
+      const invPart = (invoiceNumber || 'bill').replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const custPart = (selectedCustomer?.name || '').replace(/[^a-zA-Z0-9._-]+/g, '_');
+      const fileName = custPart ? `Invoice_${invPart}_${custPart}.pdf` : `Invoice_${invPart}.pdf`;
+      const savedName = saveCanvasAsPdf(canvas, fileName);
+      setToastMsg(`📄 Downloaded ${savedName}!`);
+      setTimeout(() => setToastMsg(''), 4000);
+    } catch (err) {
+      console.error('Download PDF error:', err);
+      alert('Could not download PDF: ' + err.message);
+    } finally {
+      setCapturing(false);
     }
   };
 
@@ -3655,14 +3688,25 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
             <Download size={15} /> {capturing ? 'Processing...' : 'Download Picture'}
           </button>
           <button
-            onClick={handleShareWhatsApp}
+            onClick={handleDownloadPdf}
             className="btn btn-sm"
-            style={{ background: '#25D366', color: 'white', borderColor: '#22c55e', fontWeight: '800', padding: '8px 12px' }}
-            disabled={!selectedCustomer}
-            title="Send invoice details and link directly to customer WhatsApp"
+            disabled={capturing || !selectedCustomer}
+            style={{ background: '#dc2626', color: 'white', borderColor: '#b91c1c', fontWeight: '800', padding: '8px 12px' }}
+            title="Download Invoice directly as PDF file in 1 click"
           >
-            <MessageCircle size={15} /> Send on WhatsApp
+            <FileText size={15} /> {capturing ? 'Saving PDF...' : 'Download PDF'}
           </button>
+          {isWhatsAppAllowedForCustomer(selectedCustomer) && (
+            <button
+              onClick={handleShareWhatsApp}
+              className="btn btn-sm"
+              style={{ background: '#25D366', color: 'white', borderColor: '#22c55e', fontWeight: '800', padding: '8px 12px' }}
+              disabled={!selectedCustomer}
+              title="Send invoice details and link directly to customer WhatsApp"
+            >
+              <MessageCircle size={15} /> Send on WhatsApp
+            </button>
+          )}
           <button onClick={handlePrint} className="btn btn-primary btn-sm btn-print-action" style={{ fontWeight: '800', padding: '8px 12px' }} disabled={!selectedCustomer}>
             <Printer size={15} /> Print Bill (1 Sheet)
           </button>

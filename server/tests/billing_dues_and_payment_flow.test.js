@@ -151,14 +151,39 @@ async function runTests() {
     assert.strictEqual(customer.pending_balance, expectedGross3, `Pending balance must be exactly Week 3's fresh amount ₹${expectedGross3}`);
     console.log(`[TEST 5] Week 3 Bill generated freshly with ₹0 previous due because all prior dues were cleared! ✓`);
 
-    // TEST 6: Payment with surplus credited to advance_balance
+    // TEST 6: Overpaying POSTPAID_BILL_PAYMENT is rejected (never auto-converts to advance); explicit ADVANCE_PAYMENT credits advance_balance
+    let excessRejected = false;
+    try {
+      await recordPaymentTransaction({
+        customerId: testCustId,
+        billId: bill3.id,
+        amount: expectedGross3 + 500,
+        paymentDate: '2026-10-22',
+        paymentType: 'POSTPAID_BILL_PAYMENT',
+        paymentMethod: 'UPI',
+        notes: 'Attempted overpayment on bill'
+      });
+    } catch (e) {
+      excessRejected = true;
+    }
+    assert.strictEqual(excessRejected, true, 'Excess POSTPAID_BILL_PAYMENT must be rejected rather than silently creating advance');
+
     await recordPaymentTransaction({
       customerId: testCustId,
-      amount: expectedGross3 + 500, // Pays current bill + ₹500 extra
+      billId: bill3.id,
+      amount: expectedGross3,
       paymentDate: '2026-10-22',
       paymentType: 'POSTPAID_BILL_PAYMENT',
       paymentMethod: 'UPI',
-      notes: 'Pay Week 3 + ₹500 advance deposit'
+      notes: 'Pay Week 3 exact bill'
+    });
+    await recordPaymentTransaction({
+      customerId: testCustId,
+      amount: 500,
+      paymentDate: '2026-10-22',
+      paymentType: 'ADVANCE_PAYMENT',
+      paymentMethod: 'UPI',
+      notes: 'Explicit ₹500 advance deposit'
     });
 
     const settledBill3 = await db.prepare('SELECT * FROM bills WHERE id = ?').get(bill3.id);
@@ -167,7 +192,7 @@ async function runTests() {
     customer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(testCustId);
     assert.strictEqual(customer.pending_balance, 0, 'Customer pending balance must be 0');
     assert.strictEqual(customer.advance_balance, 500, 'Customer advance balance must be ₹500');
-    console.log(`[TEST 6] Payment with surplus: cleared bill and credited extra ₹500 to advance_balance ✓`);
+    console.log(`[TEST 6] Bill settlement + explicit ADVANCE_PAYMENT: cleared bill and credited ₹500 to advance_balance without auto-advance from bill overpayment ✓`);
 
     // TEST 7: Delivery overlap prevention - monthly bill does NOT duplicate deliveries billed in weekly bills
     // Deliveries 1-21 are in bills 1, 2, 3. Add delivery for Oct 22.

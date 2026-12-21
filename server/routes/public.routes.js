@@ -4,6 +4,17 @@ const db = require('../config/db');
 const { calculateDeliveryChargesForCustomerDay } = require('../services/deliveryChargeService');
 const { parseCustomDays } = require('../services/billingService');
 const { getLocalDateString } = require('../utils/dateUtils');
+const { resolveCustomerByToken } = require('../services/portalTokenService');
+const {
+  addDays,
+  getPortalSettings,
+  getCutoffDateInfo,
+  estimateSubscriptionMonthlySummary,
+  handlePortalPause,
+  handlePortalResume,
+  handlePortalSubscriptionChange,
+  writePortalAuditLog
+} = require('../services/portalService');
 
 // Helper to format date like "16 Jul 2026, Thursday"
 function formatDeliveryDate(dateStr) {
@@ -52,120 +63,333 @@ function maskPhone(phone) {
   return phone;
 }
 
+// Helper: check whether a subscription runs on a given YYYY-MM-DD date
+function isSubScheduledOnDate(sub, dateStr) {
+  if (!sub) return false;
+  if (sub.start_date && sub.start_date > dateStr) return false;
+  if (sub.end_date && String(sub.end_date).trim() !== '' && sub.end_date < dateStr) return false;
+
+  const freq = String(sub.frequency || 'DAILY').toUpperCase();
+  if (freq === 'DAILY') return true;
+  if (freq === 'ALTERNATE') {
+    const startMs = new Date(`${sub.start_date || dateStr}T12:00:00Z`).getTime();
+    const curMs = new Date(`${dateStr}T12:00:00Z`).getTime();
+    const diffDays = Math.round((curMs - startMs) / (1000 * 60 * 60 * 24));
+    return diffDays >= 0 && diffDays % 2 === 0;
+  }
+  if (freq === 'WEEKDAYS') {
+    const dow = new Date(`${dateStr}T12:00:00Z`).getUTCDay();
+    return dow >= 1 && dow <= 5;
+  }
+  if (freq === 'WEEKENDS') {
+    const dow = new Date(`${dateStr}T12:00:00Z`).getUTCDay();
+    return dow === 0 || dow === 6;
+  }
+  if (freq === 'CUSTOM' && sub.custom_days) {
+    const customSet = parseCustomDays(sub.custom_days);
+    if (!customSet || customSet.size === 0) return true;
+    const dow = new Date(`${dateStr}T12:00:00Z`).getUTCDay();
+    const dayNames = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+    return customSet.has(dow) || customSet.has(String(dow)) || customSet.has(dayNames[dow]);
+  }
+  return true;
+}
+
+// Helper: build unified daily calendar + upcoming deliveries slice across [rangeStart .. rangeEnd]
+async function buildCalendarScheduleRange({ customer, rangeStart, rangeEnd, todayStr }) {
+  const subs = await db.prepare(`
+    SELECT s.*, p.name as product_name, p.category, p.variant_label, p.unit_volume_litres,
+           p.selling_price, p.fixed_delivery_charge, p.delivery_charge_type
+    FROM subscriptions s
+    JOIN products p ON s.product_id = p.id
+    WHERE s.customer_id = ? AND s.is_active = 1
+  `).all(customer.id);
+
+  const deliveryRows = await db.prepare(`
+    SELECT d.*, p.name as product_name, p.category, p.variant_label
+    FROM deliveries d
+    LEFT JOIN products p ON d.product_id = p.id
+    WHERE d.customer_id = ? AND d.delivery_date >= ? AND d.delivery_date <= ?
+    ORDER BY d.delivery_date ASC, d.id ASC
+  `).all(customer.id, rangeStart, rangeEnd);
+
+  const customReqs = await db.prepare(`
+    SELECT r.*, p.name as product_name, p.category, p.variant_label, p.selling_price
+    FROM daily_delivery_requirements r
+    LEFT JOIN products p ON r.product_id = p.id
+    WHERE r.customer_id = ? AND r.delivery_date >= ? AND r.delivery_date <= ? AND r.status = 'ACTIVE'
+  `).all(customer.id, rangeStart, rangeEnd);
+
+  const vacations = await db.prepare(`
+    SELECT * FROM customer_vacations
+    WHERE customer_id = ? AND status = 'ACTIVE' AND start_date <= ? AND end_date >= ?
+  `).all(customer.id, rangeEnd, rangeStart);
+
+  const delivByDate = {};
+  for (const row of (deliveryRows || [])) {
+    if (!delivByDate[row.delivery_date]) delivByDate[row.delivery_date] = [];
+    delivByDate[row.delivery_date].push(row);
+  }
+
+  const reqsByDate = {};
+  for (const r of (customReqs || [])) {
+    if (!reqsByDate[r.delivery_date]) reqsByDate[r.delivery_date] = [];
+    reqsByDate[r.delivery_date].push(r);
+  }
+
+  const resultDays = [];
+  let cursor = rangeStart;
+  let guard = 0;
+  while (cursor <= rangeEnd && guard < 95) {
+    guard++;
+    const dateStr = cursor;
+    cursor = addDays(cursor, 1);
+
+    const actualRows = delivByDate[dateStr] || [];
+    const dayReqs = reqsByDate[dateStr] || [];
+    const activeVacation = (vacations || []).find(v => v.start_date <= dateStr && v.end_date >= dateStr);
+    const anyDelivered = actualRows.some(r => r.status === 'DELIVERED');
+
+    if (anyDelivered || (dateStr <= todayStr && actualRows.length > 0)) {
+      const items = actualRows.map(r => {
+        const qty = Number(r.quantity || 0);
+        const pAmt = Number(r.total_product_amount || 0);
+        const unitPrice = qty > 0 && pAmt > 0 ? Number((pAmt / qty).toFixed(2)) : Number(r.unit_price || 0);
+        return {
+          productId: r.product_id,
+          productName: r.product_name || 'Nandini Product',
+          variantLabel: r.variant_label || '',
+          quantity: qty,
+          unitPrice,
+          productAmount: pAmt,
+          deliveryCharge: Number(r.delivery_charge_snapshot || 0),
+          totalAmount: Number(r.total_amount || 0),
+          status: r.status,
+          deliveredTime: formatDeliveryTime(r.delivered_at || r.updated_at || r.created_at)
+        };
+      });
+      const allSkipped = items.every(i => i.status === 'SKIPPED');
+      const totalItems = items.reduce((s, i) => s + (i.status !== 'SKIPPED' ? i.quantity : 0), 0);
+      const totalAmount = items.reduce((s, i) => s + (i.status !== 'SKIPPED' ? i.totalAmount : 0), 0);
+      const deliveryCharge = items.reduce((s, i) => s + (i.status !== 'SKIPPED' ? i.deliveryCharge : 0), 0);
+
+      resultDays.push({
+        date: dateStr,
+        formattedDate: formatDeliveryDate(dateStr),
+        status: anyDelivered ? 'DELIVERED' : (allSkipped ? 'SKIPPED' : 'SCHEDULED'),
+        isFuture: dateStr > todayStr,
+        isToday: dateStr === todayStr,
+        isPaused: allSkipped || Boolean(activeVacation && !anyDelivered),
+        isModified: dayReqs.some(r => r.requirement_type !== 'SKIP_DELIVERY'),
+        deliveredTime: items.find(i => i.deliveredTime)?.deliveredTime || null,
+        totalItems,
+        totalAmount: Number(totalAmount.toFixed(2)),
+        deliveryCharge: Number(deliveryCharge.toFixed(2)),
+        items
+      });
+      continue;
+    }
+
+    const scheduledSubs = (subs || []).filter(s => isSubScheduledOnDate(s, dateStr));
+    const skippedByReq = Boolean(activeVacation) && scheduledSubs.length > 0 &&
+      !dayReqs.some(r => r.requirement_type === 'EXTRA_QUANTITY' || r.requirement_type === 'CUSTOM_QUANTITY');
+
+    const itemMap = new Map();
+    for (const s of scheduledSubs) {
+      itemMap.set(Number(s.product_id), {
+        productId: Number(s.product_id),
+        productName: s.product_name,
+        variantLabel: s.variant_label || '',
+        quantity: skippedByReq ? 0 : Number(s.quantity || 0),
+        unitPrice: Number(s.selling_price || 0),
+        status: skippedByReq ? 'SKIPPED' : 'SCHEDULED'
+      });
+    }
+
+    let isModified = false;
+    for (const reqItem of dayReqs) {
+      const pid = Number(reqItem.product_id);
+      if (reqItem.requirement_type === 'SKIP_DELIVERY') {
+        if (itemMap.has(pid)) {
+          const cur = itemMap.get(pid);
+          cur.quantity = 0;
+          cur.status = 'SKIPPED';
+        }
+      } else {
+        isModified = true;
+        const effQty = Number(reqItem.effective_quantity ?? reqItem.required_quantity ?? 0);
+        const existing = itemMap.get(pid);
+        if (existing) {
+          existing.quantity = effQty;
+          existing.status = effQty > 0 ? 'SCHEDULED' : 'SKIPPED';
+        } else if (effQty > 0) {
+          itemMap.set(pid, {
+            productId: pid,
+            productName: reqItem.product_name || 'Nandini Product',
+            variantLabel: reqItem.variant_label || '',
+            quantity: effQty,
+            unitPrice: Number(reqItem.selling_price || 0),
+            status: 'SCHEDULED'
+          });
+        }
+      }
+    }
+
+    const activeItems = [];
+    let totalItems = 0;
+    let totalProductAmt = 0;
+    let totalDeliveryCharge = 0;
+
+    for (const it of itemMap.values()) {
+      const productAmt = Number((it.quantity * it.unitPrice).toFixed(2));
+      totalItems += it.quantity;
+      totalProductAmt += productAmt;
+      activeItems.push({
+        productId: it.productId,
+        productName: it.productName,
+        variantLabel: it.variantLabel,
+        quantity: it.quantity,
+        unitPrice: it.unitPrice,
+        productAmount: productAmt,
+        deliveryCharge: 0,
+        totalAmount: productAmt,
+        status: it.status
+      });
+    }
+
+    if (totalItems > 0) {
+      const dayItemsForCharge = activeItems
+        .filter(i => i.quantity > 0)
+        .map(i => ({
+          productId: i.productId,
+          product_id: i.productId,
+          quantity: i.quantity,
+          fixed_delivery_charge: scheduledSubs.find(s => Number(s.product_id) === i.productId)?.fixed_delivery_charge || 0,
+          delivery_charge_type: scheduledSubs.find(s => Number(s.product_id) === i.productId)?.delivery_charge_type || 'PER_DAY'
+        }));
+      const chargeRes = calculateDeliveryChargesForCustomerDay(customer, dayItemsForCharge);
+      totalDeliveryCharge = Number(chargeRes?.totalCharge || 0);
+    }
+
+    const isPausedDay = activeItems.length > 0 && totalItems === 0;
+    if (activeItems.length === 0 && !activeVacation) {
+      resultDays.push({
+        date: dateStr,
+        formattedDate: formatDeliveryDate(dateStr),
+        status: 'NONE',
+        isFuture: dateStr > todayStr,
+        isToday: dateStr === todayStr,
+        isPaused: false,
+        isModified: false,
+        deliveredTime: null,
+        totalItems: 0,
+        totalAmount: 0,
+        deliveryCharge: 0,
+        items: []
+      });
+      continue;
+    }
+
+    resultDays.push({
+      date: dateStr,
+      formattedDate: formatDeliveryDate(dateStr),
+      status: isPausedDay ? 'SKIPPED' : (isModified ? 'MODIFIED' : 'SCHEDULED'),
+      isFuture: dateStr > todayStr,
+      isToday: dateStr === todayStr,
+      isPaused: isPausedDay || Boolean(activeVacation && totalItems === 0),
+      isModified,
+      deliveredTime: null,
+      totalItems,
+      totalAmount: Number((totalProductAmt + totalDeliveryCharge).toFixed(2)),
+      deliveryCharge: Number(totalDeliveryCharge.toFixed(2)),
+      items: activeItems
+    });
+  }
+
+  return resultDays;
+}
+
 /**
- * GET /api/public/statement
- * Public endpoint for customers to view and download their monthly delivery statement & invoice.
- * - PREPAID Customers: Bill and statement generated according to SCHEDULED DAYS (Advance monthly subscription).
- * - POSTPAID Customers: Bill and statement generated according to ACTUAL MILK DELIVERED with exact delivery times.
+ * Core statement computation shared between /statement (public/legacy) and /portal (token-authenticated).
  */
-router.get('/statement', async (req, res) => {
-  try {
-    const customerId = req.query.c || req.query.customer_id;
-    const billId = req.query.b || req.query.bill_id;
-    let targetMonth = req.query.m || req.query.month;
+async function computeStatementPayload({ customer, bill: initialBill = null, targetMonth: initialMonth = null, isTokenVerified = false }) {
+  let bill = initialBill;
+  let targetMonth = initialMonth;
 
-    let customer = null;
-    let bill = null;
+  if (!targetMonth && !bill) {
+    targetMonth = new Date().toISOString().slice(0, 7);
+  }
 
-    if (billId) {
-      bill = await db.prepare('SELECT * FROM bills WHERE id = ?').get(billId);
-      if (bill) {
-        if (!customerId) {
-          customer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(bill.customer_id);
-        }
-        if (!targetMonth) {
-          targetMonth = bill.billing_month;
-        } else if (targetMonth !== bill.billing_month && !targetMonth.includes(bill.billing_month)) {
-          // Explicit month requested differs from this bill; reset bill so the right bill for targetMonth is found!
-          bill = null;
-        }
-      }
-    }
-
-    if (!customer && customerId) {
-      customer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId);
-    }
-
-    if (!customer) {
-      return res.status(404).json({ error: 'Customer not found or invalid link' });
-    }
-
-    if (!targetMonth && !billId) {
-      targetMonth = new Date().toISOString().slice(0, 7);
-    }
-
-    // If bill was not provided by ID, find the appropriate bill for this customer:
-    if (!bill) {
-      // 0. For WEEKLY customers: prioritize their weekly invoices
-      if (customer.billing_type === 'WEEKLY') {
-        if (targetMonth && targetMonth.includes(' to ')) {
-          bill = await db.prepare(`
-            SELECT * FROM bills 
-            WHERE customer_id = ? AND billing_type = 'WEEKLY' AND (billing_month = ? OR (start_date <= ? AND end_date >= ?))
-            ORDER BY id DESC LIMIT 1
-          `).get(customer.id, targetMonth, targetMonth.split(' to ')[1]?.trim() || '', targetMonth.split(' to ')[0]?.trim() || '');
-        }
-        if (!bill && targetMonth && typeof targetMonth === 'string' && targetMonth.length === 7) {
-          bill = await db.prepare(`
-            SELECT * FROM bills 
-            WHERE customer_id = ? AND billing_type = 'WEEKLY'
-              AND (billing_month LIKE ? OR start_date LIKE ? OR end_date LIKE ?)
-            ORDER BY id DESC LIMIT 1
-          `).get(customer.id, `%${targetMonth}%`, `${targetMonth}%`, `${targetMonth}%`);
-        }
-        if (!bill) {
-          bill = await db.prepare(`
-            SELECT * FROM bills 
-            WHERE customer_id = ? AND billing_type = 'WEEKLY'
-            ORDER BY id DESC LIMIT 1
-          `).get(customer.id);
-        }
-      }
-
-      // 1. Try exact match on billing_month (prioritize pending/partially-paid bills, including add-on invoices)
-      if (!bill && targetMonth) {
+  if (!bill) {
+    if (customer.billing_type === 'WEEKLY') {
+      if (targetMonth && targetMonth.includes(' to ')) {
         bill = await db.prepare(`
           SELECT * FROM bills 
-          WHERE customer_id = ? AND billing_month = ? AND status != 'CANCELLED'
-          ORDER BY CASE WHEN status IN ('PENDING', 'PARTIALLY_PAID') THEN 0 ELSE 1 END, id DESC LIMIT 1
-        `).get(customer.id, targetMonth);
+          WHERE customer_id = ? AND billing_type = 'WEEKLY' AND status != 'CANCELLED'
+            AND (billing_month = ? OR (start_date <= ? AND end_date >= ?))
+          ORDER BY CASE WHEN status IN ('PENDING', 'PARTIALLY_PAID') THEN 0 ELSE 1 END, COALESCE(end_date, bill_date) DESC, id DESC LIMIT 1
+        `).get(customer.id, targetMonth, targetMonth.split(' to ')[1]?.trim() || '', targetMonth.split(' to ')[0]?.trim() || '');
       }
-
-      // 2. If targetMonth is YYYY-MM, check for bills overlapping this month
       if (!bill && targetMonth && typeof targetMonth === 'string' && targetMonth.length === 7) {
-        const [ymYear, ymMonth] = targetMonth.split('-').map(Number);
-        const ymDays = new Date(ymYear, ymMonth, 0).getDate();
-        const mStart = `${targetMonth}-01`;
-        const mEnd = `${targetMonth}-${String(ymDays).padStart(2, '0')}`;
         bill = await db.prepare(`
-          SELECT * FROM bills
-          WHERE customer_id = ?
-            AND (
-              billing_month = ?
-              OR (start_date <= ? AND end_date >= ?)
-            )
-          ORDER BY CASE WHEN status = 'PENDING' THEN 0 ELSE 1 END, id DESC LIMIT 1
-        `).get(customer.id, targetMonth, mEnd, mStart);
+          SELECT * FROM bills 
+          WHERE customer_id = ? AND billing_type = 'WEEKLY' AND status != 'CANCELLED'
+            AND (billing_month LIKE ? OR start_date LIKE ? OR end_date LIKE ?)
+          ORDER BY CASE WHEN status IN ('PENDING', 'PARTIALLY_PAID') THEN 0 ELSE 1 END, COALESCE(end_date, bill_date) DESC, id DESC LIMIT 1
+        `).get(customer.id, `%${targetMonth}%`, `${targetMonth}%`, `${targetMonth}%`);
       }
-
-      // 3. If customer has pending balance or is on WEEKLY billing, resolve latest pending bill
-      if (!bill && (customer.billing_type === 'WEEKLY' || Number(customer.pending_balance || 0) > 0)) {
-        bill = await db.prepare(`
-          SELECT * FROM bills
-          WHERE customer_id = ? AND status = 'PENDING'
-          ORDER BY id DESC LIMIT 1
-        `).get(customer.id);
-      }
-
-      // 4. Fallback to latest bill for customer
       if (!bill) {
         bill = await db.prepare(`
-          SELECT * FROM bills
-          WHERE customer_id = ?
-          ORDER BY id DESC LIMIT 1
+          SELECT * FROM bills 
+          WHERE customer_id = ? AND billing_type = 'WEEKLY' AND status != 'CANCELLED'
+          ORDER BY CASE WHEN status IN ('PENDING', 'PARTIALLY_PAID') THEN 0 ELSE 1 END, COALESCE(end_date, bill_date) DESC, id DESC LIMIT 1
         `).get(customer.id);
       }
     }
+
+    if (!bill && targetMonth) {
+      bill = await db.prepare(`
+        SELECT * FROM bills 
+        WHERE customer_id = ? AND billing_month = ? AND status != 'CANCELLED'
+        ORDER BY CASE WHEN status IN ('PENDING', 'PARTIALLY_PAID') THEN 0 ELSE 1 END, id DESC LIMIT 1
+      `).get(customer.id, targetMonth);
+    }
+
+    if (!bill && targetMonth && typeof targetMonth === 'string' && targetMonth.length === 7) {
+      const [ymYear, ymMonth] = targetMonth.split('-').map(Number);
+      const ymDays = new Date(ymYear, ymMonth, 0).getDate();
+      const mStart = `${targetMonth}-01`;
+      const mEnd = `${targetMonth}-${String(ymDays).padStart(2, '0')}`;
+      bill = await db.prepare(`
+        SELECT * FROM bills
+        WHERE customer_id = ?
+          AND status != 'CANCELLED'
+          AND (
+            billing_month = ?
+            OR (start_date <= ? AND end_date >= ?)
+          )
+        ORDER BY CASE WHEN status = 'PENDING' THEN 0 ELSE 1 END, id DESC LIMIT 1
+      `).get(customer.id, targetMonth, mEnd, mStart);
+    }
+
+    if (!bill && (customer.billing_type === 'WEEKLY' || Number(customer.pending_balance || 0) > 0)) {
+      bill = await db.prepare(`
+        SELECT * FROM bills
+        WHERE customer_id = ? AND status IN ('PENDING', 'PARTIALLY_PAID')
+        ORDER BY id DESC LIMIT 1
+      `).get(customer.id);
+    }
+
+    if (!bill) {
+      bill = await db.prepare(`
+        SELECT * FROM bills
+        WHERE customer_id = ? AND status != 'CANCELLED'
+        ORDER BY id DESC LIMIT 1
+      `).get(customer.id);
+    }
+  }
+
+  const resolvedPhone = isTokenVerified ? (customer.phone || '') : maskPhone(customer.phone);
 
     const isPrepaid = customer.billing_type === 'PREPAID';
     const isPostpaid = customer.billing_type === 'POSTPAID' || customer.customer_category === 'BULK_HOTEL';
@@ -192,7 +416,7 @@ router.get('/statement', async (req, res) => {
              gross_amount, previous_due, net_payable, paid_amount, status
       FROM bills
       WHERE customer_id = ? AND status != 'CANCELLED'
-      ORDER BY id DESC
+      ORDER BY COALESCE(end_date, bill_date) DESC, id DESC
       LIMIT 15
     `).all(customer.id);
 
@@ -412,7 +636,9 @@ router.get('/statement', async (req, res) => {
       quantity: s.quantity,
       unitPrice: Number(s.selling_price || 0),
       frequency: s.frequency || 'DAILY',
-      customDays: s.custom_days
+      customDays: s.custom_days,
+      startDate: s.start_date || null,
+      endDate: s.end_date || null
     }));
 
     // Fetch custom requirements / vacations if any
@@ -717,20 +943,18 @@ router.get('/statement', async (req, res) => {
       const currentAdvance = customer.advance_balance || 0;
       const finalAdvanceAdjusted = (bill && bill.billing_type === 'PREPAID') ? Number(bill.advance_adjusted) : Math.min(currentAdvance, finalGross);
       const billPaidAmount = bill ? Number(bill.paid_amount || 0) : 0;
-      const thisMonthNet = Math.max(0, parseFloat((finalGross - finalAdvanceAdjusted - billPaidAmount).toFixed(2)));
+      const billNetBeforePaid = (bill && bill.net_payable !== undefined && bill.net_payable !== null)
+        ? Number(bill.net_payable)
+        : Math.max(0, parseFloat((finalGross - finalAdvanceAdjusted).toFixed(2)));
+      const thisMonthNet = Math.max(0, parseFloat((billNetBeforePaid - billPaidAmount).toFixed(2)));
 
-      const previousDue = Number(
-        bill?.previous_due !== undefined && Number(bill.previous_due) > 0
-          ? bill.previous_due
-          : Math.max(0, parseFloat((Number(customer.pending_balance || 0) - thisMonthNet).toFixed(2)))
-      );
-      const billUnpaidBase = bill?.net_payable !== undefined ? Math.max(0, parseFloat((Number(bill.net_payable) - billPaidAmount).toFixed(2))) : thisMonthNet;
-      const totalAmountToPay = (billUnpaidBase > thisMonthNet)
-        ? billUnpaidBase
-        : parseFloat((thisMonthNet + previousDue).toFixed(2));
+      const previousDue = (bill && bill.previous_due !== undefined && bill.previous_due !== null)
+        ? Math.max(0, Number(bill.previous_due))
+        : Math.max(0, parseFloat((Number(customer.pending_balance || 0) - thisMonthNet).toFixed(2)));
+      const totalAmountToPay = parseFloat((thisMonthNet + previousDue).toFixed(2));
       const finalNetPayable = totalAmountToPay;
 
-      res.json({
+      return {
         success: true,
         month: displayMonth,
         todayStr,
@@ -743,9 +967,11 @@ router.get('/statement', async (req, res) => {
           flatNo: customer.flat_no || '',
           address: customer.address || '',
           route: customer.route || '',
-          phone: maskPhone(customer.phone),
+          phone: resolvedPhone,
           category: customer.customer_category,
           billingType: customer.billing_type,
+          status: customer.status || 'ACTIVE',
+          createdAt: customer.created_at || null,
           advanceBalance: customer.advance_balance || 0,
           pendingBalance: customer.pending_balance || 0
         },
@@ -773,7 +999,7 @@ router.get('/statement', async (req, res) => {
           grossAmount: bill.gross_amount,
           advanceAdjusted: bill.advance_adjusted,
           previousDue: previousDue,
-          netPayable: finalNetPayable,
+          netPayable: billNetBeforePaid,
           totalAmountToPay: totalAmountToPay,
           paidAmount: bill.paid_amount,
           status: bill.status,
@@ -793,6 +1019,7 @@ router.get('/statement', async (req, res) => {
           deliveryChargesTotal: (bill && bill.billing_type === 'PREPAID') ? bill.delivery_charges_total : parseFloat(projectedDeliveryCharges.toFixed(2)),
           monthBillGross: finalGross,
           advanceAdjusted: finalAdvanceAdjusted,
+          paidAmount: billPaidAmount,
           thisMonthNet,
           previousDue,
           totalAmountToPay,
@@ -803,7 +1030,7 @@ router.get('/statement', async (req, res) => {
         subscriptions: formattedSubscriptions,
         availableBills,
         payments
-      });
+      };
 
     // =========================================================================
     // CASE B: POSTPAID CUSTOMER (or Bulk/Hotel)
@@ -854,20 +1081,18 @@ router.get('/statement', async (req, res) => {
       const finalGross = bill ? Number(bill.gross_amount) : totalDeliveredAmount;
       const finalAdvanceAdjusted = bill ? Number(bill.advance_adjusted) : Math.min(Number(customer.advance_balance || 0), finalGross);
       const billPaidAmount = bill ? Number(bill.paid_amount || 0) : 0;
-      const thisMonthNet = Math.max(0, parseFloat((finalGross - finalAdvanceAdjusted - billPaidAmount).toFixed(2)));
+      const billNetBeforePaid = (bill && bill.net_payable !== undefined && bill.net_payable !== null)
+        ? Number(bill.net_payable)
+        : Math.max(0, parseFloat((finalGross - finalAdvanceAdjusted).toFixed(2)));
+      const thisMonthNet = Math.max(0, parseFloat((billNetBeforePaid - billPaidAmount).toFixed(2)));
 
-      const previousDue = Number(
-        bill?.previous_due !== undefined && Number(bill.previous_due) > 0
-          ? bill.previous_due
-          : Math.max(0, parseFloat((Number(customer.pending_balance || 0) - thisMonthNet).toFixed(2)))
-      );
-      const billUnpaidBase = bill?.net_payable !== undefined ? Math.max(0, parseFloat((Number(bill.net_payable) - billPaidAmount).toFixed(2))) : thisMonthNet;
-      const totalAmountToPay = (billUnpaidBase > thisMonthNet)
-        ? billUnpaidBase
-        : parseFloat((thisMonthNet + previousDue).toFixed(2));
+      const previousDue = (bill && bill.previous_due !== undefined && bill.previous_due !== null)
+        ? Math.max(0, Number(bill.previous_due))
+        : Math.max(0, parseFloat((Number(customer.pending_balance || 0) - thisMonthNet).toFixed(2)));
+      const totalAmountToPay = parseFloat((thisMonthNet + previousDue).toFixed(2));
       const finalNetPayable = totalAmountToPay;
 
-      res.json({
+      return {
         success: true,
         month: displayMonth,
         todayStr,
@@ -880,9 +1105,11 @@ router.get('/statement', async (req, res) => {
           flatNo: customer.flat_no || '',
           address: customer.address || '',
           route: customer.route || '',
-          phone: maskPhone(customer.phone),
+          phone: resolvedPhone,
           category: customer.customer_category,
           billingType: customer.billing_type,
+          status: customer.status || 'ACTIVE',
+          createdAt: customer.created_at || null,
           advanceBalance: customer.advance_balance || 0,
           pendingBalance: customer.pending_balance || 0
         },
@@ -910,7 +1137,7 @@ router.get('/statement', async (req, res) => {
           grossAmount: Number(bill.gross_amount || 0),
           advanceAdjusted: Number(bill.advance_adjusted || 0),
           previousDue: previousDue,
-          netPayable: finalNetPayable,
+          netPayable: billNetBeforePaid,
           totalAmountToPay: totalAmountToPay,
           paidAmount: Number(bill.paid_amount || 0),
           status: bill.status,
@@ -928,6 +1155,7 @@ router.get('/statement', async (req, res) => {
           deliveryChargesTotal: bill ? Number(bill.delivery_charges_total || 0) : parseFloat(totalDeliveredCharges.toFixed(2)),
           monthBillGross: finalGross,
           advanceAdjusted: finalAdvanceAdjusted,
+          paidAmount: billPaidAmount,
           thisMonthNet,
           previousDue,
           totalAmountToPay,
@@ -939,11 +1167,337 @@ router.get('/statement', async (req, res) => {
         subscriptions: formattedSubscriptions,
         availableBills,
         payments
-      });
+      };
     }
+}
+
+/**
+ * GET /api/public/statement
+ * Public endpoint for customers to view and download their monthly delivery statement & invoice.
+ * Accepts secure portal token (?t=<token>&inv=<bill_number>&m=<month>), or legacy IDs only when allowed.
+ */
+router.get('/statement', async (req, res) => {
+  try {
+    const token = req.query.t || req.query.token;
+    const billNumber = req.query.inv;
+    const customerId = req.query.c || req.query.customer_id;
+    const billId = req.query.b || req.query.bill_id;
+    let targetMonth = req.query.m || req.query.month;
+
+    let customer = null;
+    let bill = null;
+    let isTokenVerified = false;
+
+    if (token) {
+      const resolved = await resolveCustomerByToken(String(token));
+      if (!resolved || !resolved.customer) {
+        return res.status(401).json({ error: 'Invalid or expired portal link. Please request a fresh link from Nandini Milk Parlour.' });
+      }
+      customer = resolved.customer;
+      isTokenVerified = true;
+
+      if (billNumber) {
+        bill = await db.prepare(`
+          SELECT * FROM bills WHERE bill_number = ? AND customer_id = ? AND status != 'CANCELLED'
+        `).get(String(billNumber), customer.id);
+        if (bill && !targetMonth) {
+          targetMonth = bill.billing_month;
+        }
+      }
+    } else if (customerId || billId) {
+      const portalSettings = await getPortalSettings();
+      const allowLegacy = process.env.NODE_ENV === 'test' || portalSettings.allowLegacyIdLinks;
+      if (!allowLegacy) {
+        return res.status(403).json({
+          error: 'Direct numeric links are disabled for privacy. Please open your secure personal portal link from your invoice or WhatsApp message.'
+        });
+      }
+
+      if (billId) {
+        bill = await db.prepare('SELECT * FROM bills WHERE id = ?').get(billId);
+        if (bill) {
+          if (!customerId) {
+            customer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(bill.customer_id);
+          }
+          if (!targetMonth) {
+            targetMonth = bill.billing_month;
+          } else if (targetMonth !== bill.billing_month && !targetMonth.includes(bill.billing_month)) {
+            bill = null;
+          }
+        }
+      }
+
+      if (!customer && customerId) {
+        customer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId);
+      }
+    }
+
+    if (!customer) {
+      return res.status(404).json({ error: 'Customer not found or invalid link' });
+    }
+
+    const payload = await computeStatementPayload({ customer, bill, targetMonth, isTokenVerified });
+    res.json(payload);
   } catch (err) {
     console.error('Public statement endpoint error:', err);
     res.status(500).json({ error: 'Failed to generate delivery statement: ' + err.message });
+  }
+});
+
+/**
+ * Middleware: require valid, non-revoked customer portal token
+ */
+async function requirePortalToken(req, res, next) {
+  try {
+    const token = req.query.t || req.query.token || req.body?.token || req.headers['x-portal-token'];
+    if (!token) {
+      return res.status(401).json({ error: 'Portal access token is required.' });
+    }
+    const resolved = await resolveCustomerByToken(String(token));
+    if (!resolved || !resolved.customer) {
+      return res.status(401).json({ error: 'This portal link is invalid or has been revoked. Please contact Nandini Milk Parlour for a fresh link.' });
+    }
+    req.portalTokenRecord = resolved.tokenRecord;
+    req.portalCustomer = resolved.customer;
+    next();
+  } catch (err) {
+    console.error('Portal token verification error:', err);
+    res.status(500).json({ error: 'Failed to verify portal link' });
+  }
+}
+
+/**
+ * GET /api/public/portal
+ * Complete MilkBasket-inspired Customer Self-Service Portal payload (strictly token-scoped).
+ */
+router.get('/portal', requirePortalToken, async (req, res) => {
+  try {
+    const customer = req.portalCustomer;
+    const billNumber = req.query.inv;
+    let targetMonth = req.query.m || req.query.month;
+    const calMonth = req.query.calMonth;
+
+    let bill = null;
+    if (billNumber) {
+      bill = await db.prepare(`
+        SELECT * FROM bills WHERE bill_number = ? AND customer_id = ? AND status != 'CANCELLED'
+      `).get(String(billNumber), customer.id);
+      if (bill && !targetMonth) {
+        targetMonth = bill.billing_month;
+      }
+    }
+
+    const payload = await computeStatementPayload({
+      customer,
+      bill,
+      targetMonth,
+      isTokenVerified: true
+    });
+
+    const portalSettings = await getPortalSettings();
+    const cutoff = getCutoffDateInfo(portalSettings.cutoffHour);
+    const todayStr = payload.todayStr || cutoff.todayStr;
+
+    const activeSubsRaw = await db.prepare(`
+      SELECT s.*, p.name as product_name, p.category, p.variant_label, p.unit_volume_litres,
+             p.selling_price, p.fixed_delivery_charge, p.delivery_charge_type
+      FROM subscriptions s
+      JOIN products p ON s.product_id = p.id
+      WHERE s.customer_id = ? AND s.is_active = 1
+      ORDER BY p.name ASC
+    `).all(customer.id);
+
+    const subscriptionEstimate = estimateSubscriptionMonthlySummary(customer, activeSubsRaw);
+
+    const activeVacations = await db.prepare(`
+      SELECT id, start_date, end_date, resume_date, reason, status, created_at
+      FROM customer_vacations
+      WHERE customer_id = ? AND status = 'ACTIVE' AND end_date >= ?
+      ORDER BY start_date ASC
+    `).all(customer.id, todayStr);
+
+    const recentRequestsRaw = await db.prepare(`
+      SELECT r.*
+      FROM customer_portal_requests r
+      WHERE r.customer_id = ?
+      ORDER BY r.id DESC
+      LIMIT 20
+    `).all(customer.id);
+
+    const recentRequests = (recentRequestsRaw || []).map(r => {
+      let parsedPayload = {};
+      try {
+        parsedPayload = r.payload_json ? JSON.parse(r.payload_json) : {};
+      } catch (e) {}
+      return {
+        id: r.id,
+        requestType: r.request_type,
+        status: r.status,
+        productId: parsedPayload.productId || null,
+        productName: parsedPayload.productName || '',
+        variantLabel: parsedPayload.variantLabel || '',
+        effectiveDate: r.effective_date,
+        endDate: r.end_date,
+        reason: r.customer_note || parsedPayload.reason || '',
+        adminNote: r.admin_note || '',
+        payload: parsedPayload,
+        createdAt: r.created_at,
+        reviewedAt: r.reviewed_at
+      };
+    });
+
+    const availableProducts = await db.prepare(`
+      SELECT id, name, category, variant_label, unit_volume_litres, selling_price,
+             fixed_delivery_charge, delivery_charge_type
+      FROM products
+      WHERE is_active = 1 AND COALESCE(is_delivery_available, 1) = 1
+      ORDER BY category ASC, name ASC
+    `).all();
+
+    const targetCalYm = (calMonth && /^\d{4}-\d{2}$/.test(calMonth))
+      ? calMonth
+      : (payload.month && /^\d{4}-\d{2}$/.test(payload.month) ? payload.month : todayStr.slice(0, 7));
+    const [cy, cm] = targetCalYm.split('-').map(Number);
+    const calMonthDays = new Date(cy, cm, 0).getDate();
+    const calStart = `${targetCalYm}-01`;
+    const calEnd = `${targetCalYm}-${String(calMonthDays).padStart(2, '0')}`;
+    const upcomingEnd = addDays(todayStr, 30);
+
+    const calendarDays = await buildCalendarScheduleRange({
+      customer,
+      rangeStart: calStart,
+      rangeEnd: calEnd,
+      todayStr
+    });
+
+    const upcomingDays = (calEnd >= upcomingEnd && calStart <= todayStr)
+      ? calendarDays.filter(d => d.date >= todayStr && d.date <= upcomingEnd && d.status !== 'NONE')
+      : (await buildCalendarScheduleRange({
+          customer,
+          rangeStart: todayStr,
+          rangeEnd: upcomingEnd,
+          todayStr
+        })).filter(d => d.status !== 'NONE');
+
+    const sanitizedCustomer = { ...payload.customer };
+    delete sanitizedCustomer.id;
+
+    const sanitizedBill = payload.bill ? { ...payload.bill } : null;
+    if (sanitizedBill) delete sanitizedBill.id;
+
+    const sanitizedAvailableBills = (payload.availableBills || []).map(b => {
+      const copy = { ...b };
+      delete copy.id;
+      return copy;
+    });
+
+    const sanitizedSubs = (activeSubsRaw || []).map(s => ({
+      id: s.id,
+      productId: s.product_id,
+      productName: s.product_name,
+      category: s.category,
+      variantLabel: s.variant_label,
+      quantity: Number(s.quantity || 0),
+      unitPrice: Number(s.selling_price || 0),
+      frequency: s.frequency || 'DAILY',
+      customDays: s.custom_days,
+      startDate: s.start_date || null,
+      endDate: s.end_date || null
+    }));
+
+    const startDates = sanitizedSubs.map(s => s.startDate).filter(Boolean).sort();
+    sanitizedCustomer.subscriptionStartDate = startDates[0] || sanitizedCustomer.createdAt || null;
+
+    res.json({
+      ...payload,
+      customer: sanitizedCustomer,
+      bill: sanitizedBill,
+      availableBills: sanitizedAvailableBills,
+      subscriptions: sanitizedSubs,
+      portal: {
+        calendarMonth: targetCalYm,
+        calendarDays,
+        upcomingDays,
+        activeVacations,
+        recentRequests,
+        availableProducts,
+        subscriptionEstimate,
+        lastPayment: (payload.payments && payload.payments[0]) || null,
+        cutoff,
+        permissions: {
+          allowDirectPause: portalSettings.allowDirectPause,
+          allowDirectResume: portalSettings.allowDirectResume,
+          allowDirectQtyChange: portalSettings.allowDirectQtyChange,
+          allowDirectProductChange: portalSettings.allowDirectProductChange,
+          cutoffHour: portalSettings.cutoffHour
+        }
+      }
+    });
+  } catch (err) {
+    console.error('Public portal endpoint error:', err);
+    res.status(500).json({ error: 'Failed to load customer portal: ' + err.message });
+  }
+});
+
+router.post('/portal/pause', requirePortalToken, async (req, res) => {
+  try {
+    const result = await handlePortalPause(req.portalCustomer, req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message || 'Failed to pause deliveries' });
+  }
+});
+
+router.post('/portal/resume', requirePortalToken, async (req, res) => {
+  try {
+    const result = await handlePortalResume(req.portalCustomer, req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message || 'Failed to resume deliveries' });
+  }
+});
+
+router.post('/portal/subscription-change', requirePortalToken, async (req, res) => {
+  try {
+    const result = await handlePortalSubscriptionChange(req.portalCustomer, req.body || {});
+    res.json(result);
+  } catch (err) {
+    res.status(err.statusCode || 400).json({ error: err.message || 'Failed to update subscription' });
+  }
+});
+
+router.delete('/portal/requests/:id', requirePortalToken, async (req, res) => {
+  try {
+    const requestId = Number(req.params.id);
+    if (!requestId) {
+      return res.status(400).json({ error: 'Invalid request id' });
+    }
+    const existing = await db.prepare(`
+      SELECT * FROM customer_portal_requests WHERE id = ? AND customer_id = ?
+    `).get(requestId, req.portalCustomer.id);
+
+    if (!existing) {
+      return res.status(404).json({ error: 'Request not found' });
+    }
+    if (existing.status !== 'PENDING') {
+      return res.status(400).json({ error: 'Only pending requests can be cancelled' });
+    }
+
+    await db.prepare(`
+      UPDATE customer_portal_requests
+      SET status = 'CANCELLED', updated_at = datetime('now', 'localtime')
+      WHERE id = ? AND customer_id = ?
+    `).run(requestId, req.portalCustomer.id);
+
+    await writePortalAuditLog({
+      action: 'PORTAL_REQUEST_CANCELLED',
+      customerId: req.portalCustomer.id,
+      details: { requestId, requestType: existing.request_type }
+    });
+
+    res.json({ success: true, message: 'Pending request cancelled.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to cancel request' });
   }
 });
 

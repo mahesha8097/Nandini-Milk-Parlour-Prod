@@ -793,6 +793,11 @@ router.get('/:id', requireAdmin, async (req, res) => {
       };
     });
 
+    try {
+      const { getOrCreatePortalToken } = require('../services/portalTokenService');
+      bill.portal_token = await getOrCreatePortalToken(bill.customer_id, req.user?.id || null);
+    } catch (ptErr) {}
+
     res.json({
       bill,
       items: parsedItems,
@@ -1034,46 +1039,63 @@ router.put('/:id', requireAdmin, async (req, res) => {
 router.delete('/:id', requireAdmin, async (req, res) => {
   try {
     const billId = req.params.id;
-    const bill = await db.prepare('SELECT * FROM bills WHERE id = ?').get(billId);
-    if (!bill) {
+    const result = await db.runInTransaction(async () => {
+      const bill = await db.prepare('SELECT * FROM bills WHERE id = ?').get(billId);
+      if (!bill) {
+        return { notFound: true };
+      }
+
+      // Protect historical payment-to-bill integrity: do not delete bills that have active recorded payments
+      const linkedPayment = await db.prepare(`
+        SELECT id, receipt_number, amount FROM payments
+        WHERE bill_id = ? AND (is_deleted = 0 OR is_deleted IS NULL)
+        LIMIT 1
+      `).get(billId);
+      if (linkedPayment || Number(bill.paid_amount || 0) > 0) {
+        throw new Error(`Cannot delete Bill #${bill.bill_number} because payments have already been recorded against it. Void/remove the payment first or cancel the bill instead.`);
+      }
+
+      const customer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(bill.customer_id);
+      if (customer) {
+        // Revert pending balance if net_payable was added
+        if (bill.net_payable > 0 && bill.status !== 'CANCELLED') {
+          const unpaid = Math.max(0, bill.net_payable - (bill.paid_amount || 0));
+          const freshCust = await db.prepare('SELECT pending_balance FROM customers WHERE id = ?').get(customer.id);
+          const curBal = Number(freshCust?.pending_balance || 0);
+          const newBal = Math.max(0, parseFloat((curBal - unpaid).toFixed(2)));
+          await db.prepare(`
+            UPDATE customers 
+            SET pending_balance = ?, updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+          `).run(newBal, customer.id);
+        }
+
+        // Restore advance balance if advance was deducted by this bill
+        if (bill.advance_adjusted > 0) {
+          await db.prepare(`
+            UPDATE customers 
+            SET advance_balance = advance_balance + ?, updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+          `).run(bill.advance_adjusted, customer.id);
+        }
+
+        // Remove ledger entries associated with this bill
+        await db.prepare(`
+          DELETE FROM customer_ledger 
+          WHERE customer_id = ? AND reference_id = ?
+        `).run(customer.id, `BILL-${billId}`);
+      }
+
+      // Delete bill
+      await db.prepare('DELETE FROM bills WHERE id = ?').run(billId);
+      return { success: true, billNumber: bill.bill_number };
+    });
+
+    if (result?.notFound) {
       return res.status(404).json({ error: 'Bill not found' });
     }
 
-    const customer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(bill.customer_id);
-    if (customer) {
-      // Revert pending balance if net_payable was added
-      if (bill.net_payable > 0 && bill.status !== 'CANCELLED') {
-        const unpaid = Math.max(0, bill.net_payable - (bill.paid_amount || 0));
-        const freshCust = await db.prepare('SELECT pending_balance FROM customers WHERE id = ?').get(customer.id);
-        const curBal = Number(freshCust?.pending_balance || 0);
-        const newBal = Math.max(0, parseFloat((curBal - unpaid).toFixed(2)));
-        await db.prepare(`
-          UPDATE customers 
-          SET pending_balance = ?, updated_at = datetime('now', 'localtime')
-          WHERE id = ?
-        `).run(newBal, customer.id);
-      }
-
-      // Restore advance balance if advance was deducted by this bill
-      if (bill.advance_adjusted > 0) {
-        await db.prepare(`
-          UPDATE customers 
-          SET advance_balance = advance_balance + ?, updated_at = datetime('now', 'localtime')
-          WHERE id = ?
-        `).run(bill.advance_adjusted, customer.id);
-      }
-
-      // Remove ledger entries associated with this bill
-      await db.prepare(`
-        DELETE FROM customer_ledger 
-        WHERE customer_id = ? AND reference_id = ?
-      `).run(customer.id, `BILL-${billId}`);
-    }
-
-    // Delete bill
-    await db.prepare('DELETE FROM bills WHERE id = ?').run(billId);
-
-    res.json({ success: true, message: `Bill #${bill.bill_number} deleted successfully` });
+    res.json({ success: true, message: `Bill #${result.billNumber} deleted successfully` });
   } catch (err) {
     console.error('Delete bill error:', err);
     res.status(400).json({ error: err.message || 'Failed to delete bill' });

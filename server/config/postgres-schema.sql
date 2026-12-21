@@ -264,7 +264,8 @@ CREATE TABLE IF NOT EXISTS payments (
   updated_at TEXT,
   recorded_by_user_id INTEGER REFERENCES users(id),
   is_deleted INTEGER NOT NULL DEFAULT 0,
-  deleted_at TEXT
+  deleted_at TEXT,
+  idempotency_key TEXT
 );
 
 -- 11. Customer Continuous Ledger
@@ -451,6 +452,8 @@ CREATE INDEX IF NOT EXISTS idx_deliveries_dboy ON deliveries(delivery_boy_id);
 CREATE INDEX IF NOT EXISTS idx_bills_month ON bills(billing_month);
 CREATE INDEX IF NOT EXISTS idx_bills_cust ON bills(customer_id);
 CREATE INDEX IF NOT EXISTS idx_payments_cust ON payments(customer_id);
+CREATE INDEX IF NOT EXISTS idx_payments_bill_id ON payments(bill_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_idempotency_unique ON payments(agent_id, idempotency_key) WHERE idempotency_key IS NOT NULL AND is_deleted = 0;
 CREATE INDEX IF NOT EXISTS idx_ledger_cust ON customer_ledger(customer_id);
 CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(expense_date);
 CREATE INDEX IF NOT EXISTS idx_req_date_cust ON daily_delivery_requirements(delivery_date, customer_id);

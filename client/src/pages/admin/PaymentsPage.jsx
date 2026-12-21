@@ -29,7 +29,14 @@ import {
   ArrowUpDown
 } from 'lucide-react';
 import { getLocalDateString } from '../../utils/dateUtils';
-import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp } from '../../utils/whatsappMessageHelper';
+import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
+
+function createPaymentIdempotencyKey() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `pay_${crypto.randomUUID()}`;
+  }
+  return `pay_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export default function PaymentsPage({ initialOpenAdd = false }) {
   // Primary Tab state: 'pending' (Pending Customers with Dues) vs 'history' (Payment History Receipts)
@@ -88,6 +95,9 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
   const [loadingDues, setLoadingDues] = useState(false);
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [paymentIdempotencyKey, setPaymentIdempotencyKey] = useState(() => createPaymentIdempotencyKey());
+  const paymentSubmitLockRef = useRef(false);
+  const [paymentFeedback, setPaymentFeedback] = useState(null); // { type: 'success' | 'error', text: string }
 
   // Edit / Correct Payment Modal
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -209,12 +219,14 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
     setSelectedCustomerDues(null);
     setLoadingDues(false);
     setFormError('');
+    setPaymentIdempotencyKey(createPaymentIdempotencyKey());
     setIsModalOpen(true);
   };
 
   // Direct action from Pending Customers section: pre-fills the exact customer, amount, and loads bills
   const handleRecordPaymentForPendingCustomer = async (cust) => {
     setFormError('');
+    setPaymentIdempotencyKey(createPaymentIdempotencyKey());
     const dueAmount = Number(cust.pending_balance || 0);
     const firstBill = cust.unpaid_bills && cust.unpaid_bills.length === 1 ? cust.unpaid_bills[0] : null;
 
@@ -234,15 +246,18 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
 
   const handleSharePaymentWhatsApp = (payment) => {
     const cust = customers.find(c => c.id === payment.customer_id) || {};
+    const isDaily = payment.payment_type === 'DAILY_PAYMENT' || payment.customer_billing_type === 'DAILY' || cust.billing_type === 'DAILY' || !isWhatsAppAllowedForCustomer(cust);
+    if (isDaily) {
+      return;
+    }
     const phone = payment.customer_phone || cust.phone;
     if (!phone) {
       alert('No phone number recorded for this customer.');
       return;
     }
 
-    const isDaily = payment.payment_type === 'DAILY_PAYMENT' || payment.customer_billing_type === 'DAILY' || cust.billing_type === 'DAILY';
     const msg = buildWhatsAppBillingMessage({
-      billingScheme: isDaily ? 'DAILY' : (payment.customer_billing_type || cust.billing_type || 'POSTPAID'),
+      billingScheme: payment.customer_billing_type || cust.billing_type || 'POSTPAID',
       customer: {
         id: payment.customer_id,
         name: payment.customer_name || cust.name,
@@ -295,6 +310,10 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
 
   const handleSavePayment = async (e) => {
     e.preventDefault();
+    if (paymentSubmitLockRef.current || saving) {
+      return;
+    }
+
     if (!formData.customer_id || !formData.amount || !formData.payment_date) {
       setFormError('Please fill in all required fields.');
       return;
@@ -306,19 +325,39 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
       return;
     }
 
+    const submissionKey = paymentIdempotencyKey || createPaymentIdempotencyKey();
+    if (!paymentIdempotencyKey) {
+      setPaymentIdempotencyKey(submissionKey);
+    }
+
     try {
+      paymentSubmitLockRef.current = true;
       setSaving(true);
       setFormError('');
-      await api.post('/payments', {
+      setPaymentFeedback(null);
+
+      const saved = await api.post('/payments', {
         ...formData,
-        bill_id: formData.bill_id || null
+        bill_id: formData.bill_id || null,
+        idempotency_key: submissionKey
       });
+
       setIsModalOpen(false);
       setSelectedCustomerDues(null);
+      setPaymentIdempotencyKey(createPaymentIdempotencyKey());
+      setPaymentFeedback({
+        type: 'success',
+        text: saved?.duplicate
+          ? `Payment already recorded (${saved.receipt_number || 'existing receipt'}) — duplicate submission prevented.`
+          : `Payment of ₹${Number(saved?.amount || amt).toFixed(2)} recorded successfully (Receipt: ${saved?.receipt_number || 'Saved'}).`
+      });
       await Promise.all([fetchPayments(), fetchCustomers(), fetchPendingCustomers()]);
     } catch (err) {
-      setFormError(err.message || 'Failed to record payment.');
+      const msg = err.message || 'Failed to record payment.';
+      setFormError(msg);
+      setPaymentFeedback({ type: 'error', text: msg });
     } finally {
+      paymentSubmitLockRef.current = false;
       setSaving(false);
     }
   };
@@ -561,6 +600,36 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
       )}
 
       {/* Page Header */}
+      {paymentFeedback && (
+        <div
+          role="status"
+          style={{
+            marginBottom: '14px',
+            padding: '12px 16px',
+            borderRadius: '10px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '10px',
+            background: paymentFeedback.type === 'success' ? '#f0fdf4' : '#fef2f2',
+            border: `1px solid ${paymentFeedback.type === 'success' ? '#86efac' : '#fca5a5'}`,
+            color: paymentFeedback.type === 'success' ? '#166534' : '#991b1b',
+            fontWeight: '600',
+            fontSize: '0.9rem'
+          }}
+        >
+          <span>{paymentFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setPaymentFeedback(null)}
+            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'inherit' }}
+            aria-label="Dismiss"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
       <div className="page-header">
         <div>
           <h1 className="page-title">
@@ -938,7 +1007,7 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
                               >
                                 <Phone size={12} /> {cust.phone}
                               </a>
-                              {cleanPhone && (
+                              {cleanPhone && isWhatsAppAllowedForCustomer(cust) && (
                                 <a
                                   href={`https://wa.me/91${cleanPhone.length === 10 ? cleanPhone : cleanPhone.slice(-10)}?text=${encodeURIComponent(`Dear ${cust.name}, your Nandini Milk pending balance is ₹${Number(cust.pending_balance).toFixed(2)}. Please settle via UPI or Cash.`)}`}
                                   target="_blank"
@@ -1103,7 +1172,7 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
                           <a href={`tel:${cust.phone}`} style={{ fontSize: '0.8rem', fontWeight: '700', color: 'var(--text-primary)', textDecoration: 'none' }}>
                             {cust.phone}
                           </a>
-                          {cleanPhone && (
+                          {cleanPhone && isWhatsAppAllowedForCustomer(cust) && (
                             <div>
                               <a
                                 href={`https://wa.me/91${cleanPhone.length === 10 ? cleanPhone : cleanPhone.slice(-10)}?text=${encodeURIComponent(`Dear ${cust.name}, your Nandini Milk pending balance is ₹${Number(cust.pending_balance).toFixed(2)}. Please settle via UPI or Cash.`)}`}
@@ -1343,14 +1412,16 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
                         </td>
                         <td>
                           <div style={{ display: 'flex', gap: '6px' }}>
-                            <button
-                              onClick={() => handleSharePaymentWhatsApp(p)}
-                              className="btn btn-outline btn-sm"
-                              style={{ padding: '6px 10px', color: '#16a34a', borderColor: '#86efac' }}
-                              title="Share Payment Receipt via WhatsApp"
-                            >
-                              <MessageCircle size={15} />
-                            </button>
+                            {isWhatsAppAllowedForCustomer(p.customer_billing_type) && p.payment_type !== 'DAILY_PAYMENT' && (
+                              <button
+                                onClick={() => handleSharePaymentWhatsApp(p)}
+                                className="btn btn-outline btn-sm"
+                                style={{ padding: '6px 10px', color: '#16a34a', borderColor: '#86efac' }}
+                                title="Share Payment Receipt via WhatsApp"
+                              >
+                                <MessageCircle size={15} />
+                              </button>
+                            )}
                             <button
                               onClick={() => handleOpenEdit(p)}
                               className="btn btn-outline btn-sm"
@@ -1423,14 +1494,16 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
                         </div>
                       </div>
                       <div style={{ display: 'flex', gap: '8px' }}>
-                        <button
-                          onClick={() => handleSharePaymentWhatsApp(p)}
-                          className="btn btn-outline btn-sm"
-                          style={{ padding: '6px 10px', color: '#16a34a', borderColor: '#86efac' }}
-                          title="Share Receipt on WhatsApp"
-                        >
-                          <MessageCircle size={15} />
-                        </button>
+                        {isWhatsAppAllowedForCustomer(p.customer_billing_type) && p.payment_type !== 'DAILY_PAYMENT' && (
+                          <button
+                            onClick={() => handleSharePaymentWhatsApp(p)}
+                            className="btn btn-outline btn-sm"
+                            style={{ padding: '6px 10px', color: '#16a34a', borderColor: '#86efac' }}
+                            title="Share Receipt on WhatsApp"
+                          >
+                            <MessageCircle size={15} />
+                          </button>
+                        )}
                         <button
                           onClick={() => handleOpenEdit(p)}
                           className="btn btn-outline btn-sm"
@@ -1554,11 +1627,14 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
                         className="btn btn-outline btn-xs"
                         style={{ background: '#fef2f2', borderColor: '#fca5a5', color: '#dc2626', fontWeight: '700' }}
                         onClick={() => {
+                          const singleUnpaid = selectedCustomerDues?.unpaid_bills?.length === 1
+                            ? selectedCustomerDues.unpaid_bills[0]
+                            : null;
                           setFormData(prev => ({
                             ...prev,
                             amount: String(selectedCustomerDues.pending_balance),
                             payment_type: 'POSTPAID_BILL_PAYMENT',
-                            bill_id: null
+                            bill_id: singleUnpaid ? singleUnpaid.id : prev.bill_id
                           }));
                         }}
                       >
@@ -1570,11 +1646,14 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
                         className="btn btn-outline btn-xs"
                         style={{ background: '#fff', borderColor: '#cbd5e1', color: 'var(--text-primary)' }}
                         onClick={() => {
+                          const singleUnpaid = selectedCustomerDues?.unpaid_bills?.length === 1
+                            ? selectedCustomerDues.unpaid_bills[0]
+                            : null;
                           setFormData(prev => ({
                             ...prev,
                             amount: (selectedCustomerDues.pending_balance / 2).toFixed(2),
                             payment_type: 'POSTPAID_BILL_PAYMENT',
-                            bill_id: null
+                            bill_id: singleUnpaid ? singleUnpaid.id : prev.bill_id
                           }));
                         }}
                       >
@@ -1718,16 +1797,25 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
                             ✓ Previous bill(s) fully settled! Next bill will calculate freshly from ₹0 dues.
                           </div>
                         )}
-                        {surplusToAdvance > 0 && (
+                        {surplusToAdvance > 0 && formData.payment_type === 'ADVANCE_PAYMENT' && (
                           <div style={{ display: 'flex', justifyContent: 'space-between', color: '#2563eb', borderTop: '1px solid #e2e8f0', paddingTop: '4px', marginTop: '2px' }}>
                             <span>Surplus credited to Advance Balance:</span>
                             <strong>₹{surplusToAdvance.toFixed(2)}</strong>
                           </div>
                         )}
+                        {surplusToAdvance > 0 && formData.payment_type === 'POSTPAID_BILL_PAYMENT' && (
+                          <div style={{ color: '#dc2626', fontSize: '0.72rem', fontWeight: '700', borderTop: '1px solid #fecaca', paddingTop: '4px', marginTop: '2px' }}>
+                            ⚠ Bill settlement cannot exceed pending dues (₹{dues.toFixed(2)}). Choose "Advance Deposit (Prepaid)" to record an advance.
+                          </div>
+                        )}
                       </>
-                    ) : (
+                    ) : formData.payment_type === 'ADVANCE_PAYMENT' ? (
                       <div style={{ color: '#15803d', fontWeight: '600' }}>
                         ✓ Customer has no pending dues. Full <strong>₹{payAmt.toFixed(2)}</strong> will be credited to Advance Balance for future milk!
+                      </div>
+                    ) : (
+                      <div style={{ color: '#dc2626', fontWeight: '600' }}>
+                        ⚠ Customer has no pending dues. Select "Advance Deposit (Prepaid)" if recording an advance payment.
                       </div>
                     )}
                   </div>
@@ -1789,7 +1877,7 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '20px' }}>
-            <button type="button" onClick={() => setIsModalOpen(false)} className="btn btn-outline">
+            <button type="button" onClick={() => !saving && setIsModalOpen(false)} className="btn btn-outline" disabled={saving}>
               Cancel
             </button>
             <button type="submit" className="btn btn-primary" disabled={saving}>
