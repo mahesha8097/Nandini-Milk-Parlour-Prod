@@ -528,16 +528,19 @@ if (isProduction && process.env.DATABASE_URL) {
 
       return {
         async get(...params) {
+          await ensurePgInit();
           const flatParams = params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
           const res = await getExecutor().query(translatedSql, flatParams);
           return res.rows[0] || null;
         },
         async all(...params) {
+          await ensurePgInit();
           const flatParams = params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
           const res = await getExecutor().query(translatedSql, flatParams);
           return res.rows || [];
         },
         async run(...params) {
+          await ensurePgInit();
           const flatParams = params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
           const res = await getExecutor().query(insertSql, flatParams);
           return {
@@ -549,14 +552,17 @@ if (isProduction && process.env.DATABASE_URL) {
       };
     },
     async exec(sql) {
+      await ensurePgInit();
       return await getExecutor().query(sql);
     },
     async query(sql, params = []) {
+      await ensurePgInit();
       const translated = translateSql(sql);
       return await getExecutor().query(translated, params);
     },
     transaction(fn) {
       return async (...args) => {
+        await ensurePgInit();
         const existingClient = txStorage.getStore();
         if (existingClient) {
           return await fn(...args);

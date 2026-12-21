@@ -15,7 +15,7 @@ export default function SettingsPage() {
     portal_allow_direct_qty_change: 'false',
     portal_allow_direct_product_add_remove: 'false',
     portal_change_cutoff_hour: '21',
-    portal_allow_legacy_id_links: 'false'
+    portal_allow_legacy_id_links: 'true'
   });
   const [loading, setLoading] = useState(true);
   const [success, setSuccess] = useState('');
@@ -314,7 +314,7 @@ export default function SettingsPage() {
                 Allow Legacy Numeric Statement Links (?c=&b=)
               </label>
               <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                Recommended OFF for privacy. Only enable temporarily if older WhatsApp links must stay readable.
+                Keeps older WhatsApp read-only statement links (?c=&amp;b=) working (with masked phone). Turn OFF for strict token-only access.
               </span>
             </div>
           </div>

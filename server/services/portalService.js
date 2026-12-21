@@ -33,7 +33,7 @@ async function getPortalSettings() {
     portal_allow_direct_qty_change: 'false',
     portal_allow_direct_product_add_remove: 'false',
     portal_change_cutoff_hour: '21',
-    portal_allow_legacy_id_links: 'false'
+    portal_allow_legacy_id_links: 'true'
   };
 
   try {
