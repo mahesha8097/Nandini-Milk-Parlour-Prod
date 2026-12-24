@@ -89,6 +89,8 @@ export function PortalOverviewTab({
   const estimate = portal?.subscriptionEstimate || {};
   const lastPayment = portal?.lastPayment;
   const walletSummary = portal?.walletSummary || null;
+  const walletHistory = Array.isArray(walletSummary?.history) ? walletSummary.history : [];
+  const [showWalletPassbook, setShowWalletPassbook] = useState(false);
   const advanceBalance = Number(portal?.walletBalance ?? customer?.advanceBalance ?? 0);
   const pendingDue = Number(portal?.walletPendingDue ?? summary?.totalAmountToPay ?? customer?.pendingBalance ?? 0);
   const effectiveMonthly = Number(estimate?.estimatedMonthlyAmount || summary?.monthBillGross || 0);
@@ -190,21 +192,40 @@ export function PortalOverviewTab({
           gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
           gap: '10px'
         }}>
-          <div style={{
-            backgroundColor: 'rgba(255,255,255,0.12)',
-            borderRadius: '12px',
-            padding: '12px'
-          }}>
-            <div style={{ fontSize: '0.72rem', opacity: 0.85, fontWeight: 600 }}>Demo Wallet (Advance)</div>
+          <button
+            type="button"
+            onClick={() => setShowWalletPassbook(true)}
+            style={{
+              backgroundColor: 'rgba(255,255,255,0.16)',
+              borderRadius: '12px',
+              padding: '12px',
+              border: '1px solid rgba(255,255,255,0.28)',
+              color: '#ffffff',
+              textAlign: 'left',
+              cursor: 'pointer',
+              transition: 'transform 0.12s ease, background-color 0.12s ease'
+            }}
+            title="Click to see daily delivery deductions"
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
+              <span style={{ fontSize: '0.72rem', opacity: 0.9, fontWeight: 700 }}>Demo Wallet (Advance)</span>
+              <span style={{ fontSize: '0.64rem', fontWeight: 800, background: 'rgba(255,255,255,0.2)', padding: '2px 6px', borderRadius: '10px' }}>
+                History ›
+              </span>
+            </div>
             <div style={{ fontSize: '1.35rem', fontWeight: 900, marginTop: '3px', color: advanceBalance > 0 ? '#86efac' : '#ffffff' }}>
               ₹{advanceBalance.toFixed(2)}
             </div>
-            {walletSummary?.isLivePrepaidWallet && (walletSummary.totalPaid > 0 || walletSummary.totalConsumed > 0) && (
-              <div style={{ fontSize: '0.67rem', opacity: 0.85, marginTop: '2px' }}>
+            {walletSummary?.isLivePrepaidWallet && (walletSummary.totalPaid > 0 || walletSummary.totalConsumed > 0) ? (
+              <div style={{ fontSize: '0.67rem', opacity: 0.9, marginTop: '2px' }}>
                 Paid ₹{Number(walletSummary.totalPaid || 0).toFixed(0)} − Delivered ₹{Number(walletSummary.totalConsumed || 0).toFixed(0)}
               </div>
+            ) : (
+              <div style={{ fontSize: '0.66rem', opacity: 0.85, marginTop: '2px' }}>
+                Tap to view daily deductions
+              </div>
             )}
-          </div>
+          </button>
 
           <div style={{
             backgroundColor: 'rgba(255,255,255,0.12)',
@@ -538,6 +559,175 @@ export function PortalOverviewTab({
             <Calendar size={14} />
             <span>Open Calendar</span>
           </button>
+        </div>
+      )}
+
+      {/* Demo Wallet Daily Deduction Passbook Modal */}
+      {showWalletPassbook && (
+        <div
+          onClick={() => setShowWalletPassbook(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            backgroundColor: 'rgba(2, 6, 23, 0.72)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px'
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '520px',
+              maxHeight: '85vh',
+              backgroundColor: t.cardBg,
+              color: t.textPrimary,
+              border: `1px solid ${t.border}`,
+              borderRadius: '16px',
+              boxShadow: '0 20px 50px rgba(0,0,0,0.45)',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden'
+            }}
+          >
+            <div style={{
+              padding: '14px 16px',
+              borderBottom: `1px solid ${t.border}`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px'
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Wallet size={18} color={t.accent} />
+                <div>
+                  <div style={{ fontSize: '0.95rem', fontWeight: 900 }}>Demo Wallet — Daily Passbook</div>
+                  <div style={{ fontSize: '0.72rem', color: t.textSecondary }}>
+                    Every day's delivery deduction &amp; payments
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowWalletPassbook(false)}
+                style={{
+                  border: `1px solid ${t.controlBorder}`,
+                  backgroundColor: t.subCardBg,
+                  color: t.textPrimary,
+                  borderRadius: '8px',
+                  width: '32px',
+                  height: '32px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer'
+                }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {walletSummary?.isLivePrepaidWallet && (
+              <div style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 1fr)',
+                gap: '8px',
+                padding: '12px 16px',
+                backgroundColor: t.subCardBg,
+                borderBottom: `1px solid ${t.border}`
+              }}>
+                <div>
+                  <div style={{ fontSize: '0.68rem', color: t.textSecondary, fontWeight: 600 }}>Total Paid</div>
+                  <div style={{ fontSize: '0.92rem', fontWeight: 800, color: t.successText }}>
+                    +₹{Number(walletSummary.totalPaid || 0).toFixed(2)}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: '0.68rem', color: t.textSecondary, fontWeight: 600 }}>Total Deducted</div>
+                  <div style={{ fontSize: '0.92rem', fontWeight: 800, color: t.dangerText }}>
+                    −₹{Number(walletSummary.totalConsumed || 0).toFixed(2)}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: '0.68rem', color: t.textSecondary, fontWeight: 600 }}>
+                    {advanceBalance > 0 ? 'Wallet Left' : (pendingDue > 0 ? 'Exhausted Due' : 'Wallet Left')}
+                  </div>
+                  <div style={{
+                    fontSize: '0.92rem',
+                    fontWeight: 900,
+                    color: advanceBalance > 0 ? t.successText : (pendingDue > 0 ? t.dangerText : t.textPrimary)
+                  }}>
+                    ₹{(advanceBalance > 0 ? advanceBalance : pendingDue).toFixed(2)}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div style={{ overflowY: 'auto', padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              {walletHistory.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '24px 12px', color: t.textSecondary, fontSize: '0.84rem' }}>
+                  No daily wallet deductions or payments recorded yet.
+                </div>
+              ) : (
+                walletHistory.map((item) => {
+                  const isCredit = item.type === 'CREDIT';
+                  const isSkipped = item.type === 'SKIPPED';
+                  const balAfter = Number(item.balanceAfter || 0);
+                  return (
+                    <div
+                      key={item.id}
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: '10px',
+                        backgroundColor: t.subCardBg,
+                        border: `1px solid ${t.softBorder}`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '10px'
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: '0.73rem', fontWeight: 800, color: t.accent }}>
+                          {formatDisplayDate(item.date)}
+                        </div>
+                        <div style={{ fontSize: '0.82rem', fontWeight: 700, color: t.textPrimary, marginTop: '2px', wordBreak: 'break-word' }}>
+                          {item.title}
+                        </div>
+                        <div style={{ fontSize: '0.7rem', color: t.textSecondary, marginTop: '1px' }}>
+                          {item.subtitle}
+                        </div>
+                      </div>
+                      <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                        <div style={{
+                          fontSize: '0.9rem',
+                          fontWeight: 900,
+                          color: isCredit ? t.successText : (isSkipped ? t.textSecondary : t.dangerText)
+                        }}>
+                          {isCredit
+                            ? `+₹${Number(item.amount || 0).toFixed(2)}`
+                            : (isSkipped ? '₹0.00' : `−₹${Number(item.amount || 0).toFixed(2)}`)}
+                        </div>
+                        <div style={{
+                          fontSize: '0.68rem',
+                          fontWeight: 700,
+                          marginTop: '2px',
+                          color: balAfter >= 0 ? t.textSecondary : t.dangerText
+                        }}>
+                          {balAfter >= 0
+                            ? `Wallet: ₹${balAfter.toFixed(2)}`
+                            : `Due: ₹${Math.abs(balAfter).toFixed(2)}`}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

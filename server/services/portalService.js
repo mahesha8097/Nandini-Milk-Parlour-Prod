@@ -939,14 +939,19 @@ async function computeLivePortalWalletSummary(customer, basePendingDue = 0, toda
       ORDER BY COALESCE(end_date, bill_date) ASC, id ASC
     `).all(customer.id),
     db.prepare(`
-      SELECT id, bill_id, payment_type, amount, notes
+      SELECT id, bill_id, payment_type, amount, payment_date, payment_method, receipt_number, notes
       FROM payments
       WHERE customer_id = ? AND (is_deleted = 0 OR is_deleted IS NULL)
+      ORDER BY payment_date ASC, id ASC
     `).all(customer.id),
     db.prepare(`
-      SELECT id, delivery_date, total_amount, total_product_amount, delivery_charge_snapshot
+      SELECT id, delivery_date, product_name_snapshot, variant_snapshot, quantity,
+             total_amount, total_product_amount, delivery_charge_snapshot, status
       FROM deliveries
-      WHERE customer_id = ? AND status = 'DELIVERED' AND quantity > 0
+      WHERE customer_id = ? AND (
+        (status = 'DELIVERED' AND quantity > 0)
+        OR status = 'SKIPPED'
+      )
       ORDER BY delivery_date ASC, id ASC
     `).all(customer.id)
   ]);
@@ -994,24 +999,84 @@ async function computeLivePortalWalletSummary(customer, basePendingDue = 0, toda
 
   const extraOfflinePaid = Math.max(0, parseFloat((unrecordedCashClaimed - unlinkedPayments).toFixed(2)));
   let totalFunds = parseFloat((totalPayments + extraOfflinePaid).toFixed(2));
-  if (totalPayments === 0 && extraOfflinePaid === 0 && defaultAdvance > 0) {
+  const usedOpeningAdvanceFallback = (totalPayments === 0 && extraOfflinePaid === 0 && defaultAdvance > 0);
+  if (usedOpeningAdvanceFallback) {
     totalFunds = defaultAdvance;
   }
 
-  // Group delivered amounts by YYYY-MM
+  // Group delivered amounts & daily item details by delivery_date (YYYY-MM-DD) and month (YYYY-MM)
   const deliveredByMonth = new Map();
+  const dailyMap = new Map();
   let totalDeliveredAllMonths = 0;
+
   for (const d of deliveries) {
-    const amt = Number(
-      d.total_amount !== undefined && d.total_amount !== null
-        ? d.total_amount
-        : (Number(d.total_product_amount || 0) + Number(d.delivery_charge_snapshot || 0))
-    );
-    totalDeliveredAllMonths += amt;
-    const ym = String(d.delivery_date || '').slice(0, 7);
-    if (ym) {
-      deliveredByMonth.set(ym, (deliveredByMonth.get(ym) || 0) + amt);
+    const dDate = String(d.delivery_date || '').slice(0, 10);
+    if (!dDate) continue;
+    if (!dailyMap.has(dDate)) {
+      dailyMap.set(dDate, { date: dDate, deliveredAmt: 0, deliveredItems: [], skippedItems: [] });
     }
+    const dayEntry = dailyMap.get(dDate);
+
+    if (d.status === 'DELIVERED' && Number(d.quantity || 0) > 0) {
+      const amt = Number(
+        d.total_amount !== undefined && d.total_amount !== null
+          ? d.total_amount
+          : (Number(d.total_product_amount || 0) + Number(d.delivery_charge_snapshot || 0))
+      );
+      totalDeliveredAllMonths += amt;
+      dayEntry.deliveredAmt += amt;
+      const label = `${d.product_name_snapshot || 'Milk'}${d.variant_snapshot ? ` (${d.variant_snapshot})` : ''} × ${Number(d.quantity)}`;
+      dayEntry.deliveredItems.push(label);
+      const ym = dDate.slice(0, 7);
+      if (ym) {
+        deliveredByMonth.set(ym, (deliveredByMonth.get(ym) || 0) + amt);
+      }
+    } else if (d.status === 'SKIPPED') {
+      const label = `${d.product_name_snapshot || 'Milk'}${d.variant_snapshot ? ` (${d.variant_snapshot})` : ''}`;
+      dayEntry.skippedItems.push(label);
+    }
+  }
+
+  // Build chronological wallet passbook events
+  const passbookEvents = [];
+
+  for (const p of payments) {
+    const amt = parseFloat(Number(p.amount || 0).toFixed(2));
+    if (amt <= 0) continue;
+    passbookEvents.push({
+      date: String(p.payment_date || todayStr).slice(0, 10),
+      priority: 0,
+      seq: Number(p.id || 0),
+      type: 'CREDIT',
+      title: `Payment Received (${p.payment_method || 'UPI'})`,
+      subtitle: p.receipt_number ? `Receipt: ${p.receipt_number}` : (p.payment_type || 'Prepaid Deposit'),
+      amount: amt,
+      delta: amt
+    });
+  }
+
+  if (extraOfflinePaid > 0) {
+    passbookEvents.push({
+      date: bills[0]?.bill_date || currentMonthStart,
+      priority: 0,
+      seq: 0,
+      type: 'CREDIT',
+      title: 'Advance / Bill Credit',
+      subtitle: 'Recorded bill settlement',
+      amount: extraOfflinePaid,
+      delta: extraOfflinePaid
+    });
+  } else if (usedOpeningAdvanceFallback) {
+    passbookEvents.push({
+      date: bills[0]?.bill_date || currentMonthStart,
+      priority: 0,
+      seq: 0,
+      type: 'CREDIT',
+      title: 'Opening Wallet Balance',
+      subtitle: 'Verified advance credit',
+      amount: defaultAdvance,
+      delta: defaultAdvance
+    });
   }
 
   // For concluded past months with NO logged daily DELIVERED rows, treat the past bill gross as consumed
@@ -1027,9 +1092,70 @@ async function computeLivePortalWalletSummary(customer, basePendingDue = 0, toda
       : String(b.end_date || b.bill_date || '').slice(0, 7);
     const hasLoggedDelsInMonth = billYm && (deliveredByMonth.get(billYm) || 0) > 0;
     if (!hasLoggedDelsInMonth) {
-      unloggedPastMonthsGross += Number(b.gross_amount || 0);
+      const grossAmt = parseFloat(Number(b.gross_amount || 0).toFixed(2));
+      unloggedPastMonthsGross += grossAmt;
+      if (grossAmt > 0) {
+        passbookEvents.push({
+          date: String(b.end_date || b.bill_date || `${billYm}-28`).slice(0, 10),
+          priority: 1,
+          seq: Number(b.id || 0),
+          type: 'BILL',
+          title: `Monthly Bill (${b.billing_month || billYm})`,
+          subtitle: b.bill_number ? `Invoice ${b.bill_number}` : 'Concluded month bill',
+          amount: grossAmt,
+          delta: -grossAmt
+        });
+      }
     }
   }
+
+  for (const dayEntry of dailyMap.values()) {
+    const dayAmt = parseFloat(dayEntry.deliveredAmt.toFixed(2));
+    if (dayEntry.deliveredItems.length > 0 && dayAmt > 0) {
+      passbookEvents.push({
+        date: dayEntry.date,
+        priority: 2,
+        seq: 0,
+        type: 'DEDUCTION',
+        title: dayEntry.deliveredItems.join(', '),
+        subtitle: 'Daily delivery deducted from wallet',
+        amount: dayAmt,
+        delta: -dayAmt
+      });
+    } else if (dayEntry.skippedItems.length > 0) {
+      passbookEvents.push({
+        date: dayEntry.date,
+        priority: 2,
+        seq: 0,
+        type: 'SKIPPED',
+        title: `${dayEntry.skippedItems.join(', ')} (Paused / Skipped)`,
+        subtitle: 'No deduction for skipped day',
+        amount: 0,
+        delta: 0
+      });
+    }
+  }
+
+  passbookEvents.sort((a, b) => {
+    if (a.date !== b.date) return a.date.localeCompare(b.date);
+    if (a.priority !== b.priority) return a.priority - b.priority;
+    return a.seq - b.seq;
+  });
+
+  let runningBalance = 0;
+  const historyWithBalance = passbookEvents.map((ev, idx) => {
+    runningBalance = parseFloat((runningBalance + ev.delta).toFixed(2));
+    return {
+      id: `${ev.date}-${ev.type}-${idx}`,
+      date: ev.date,
+      type: ev.type,
+      title: ev.title,
+      subtitle: ev.subtitle,
+      amount: ev.amount,
+      delta: ev.delta,
+      balanceAfter: runningBalance
+    };
+  });
 
   const totalConsumed = parseFloat((totalDeliveredAllMonths + unloggedPastMonthsGross).toFixed(2));
   const currentMonthDelivered = parseFloat((deliveredByMonth.get(currentYm) || 0).toFixed(2));
@@ -1045,7 +1171,8 @@ async function computeLivePortalWalletSummary(customer, basePendingDue = 0, toda
     walletPendingDue,
     totalPaid: totalFunds,
     totalConsumed,
-    currentMonthDelivered
+    currentMonthDelivered,
+    history: historyWithBalance.slice().reverse().slice(0, 90)
   };
 }
 
