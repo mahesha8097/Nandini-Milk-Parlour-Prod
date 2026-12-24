@@ -3,6 +3,7 @@ import { api } from '../../api/client';
 import Modal from '../../components/common/Modal';
 import EmptyState from '../../components/common/EmptyState';
 import CustomerProfileModal from './CustomerProfileModal';
+import ZonePlacementPicker from '../../components/common/ZonePlacementPicker';
 import { compareCustomersByFlatAndBlock, compareZonesByOrder } from '../../utils/flatSort';
 import {
   Building2,
@@ -267,16 +268,6 @@ export default function ZonesPage({ onNavigate }) {
   }, [activeZone, customerSearch]);
 
   // Zone CRUD
-  const sortedZonesForPicker = useMemo(() => {
-    const base = [...zones].sort(compareZonesByOrder);
-    if (zoneForm.route_id) {
-      const targetR = String(zoneForm.route_id);
-      const matching = base.filter((z) => String(z.route_id || '') === targetR && z.id !== zoneForm.id);
-      if (matching.length > 0) return matching;
-    }
-    return base.filter((z) => z.id !== zoneForm.id);
-  }, [zones, zoneForm.route_id, zoneForm.id]);
-
   const handleOpenCreateModal = () => {
     const initialRouteId = routeFilter !== 'ALL' && routeFilter !== 'UNASSIGNED' ? routeFilter : '';
     setZoneForm({
@@ -1075,43 +1066,16 @@ export default function ZonesPage({ onNavigate }) {
             </div>
           </div>
 
-          <div className="form-group">
-            <label className="form-label">Sequence Position in Route</label>
-            <select
-              className="form-select"
-              value={zoneForm.position_type}
-              onChange={(e) => setZoneForm({ ...zoneForm, position_type: e.target.value })}
-            >
-              <option value="LAST">At the End (Keep all existing zones unchanged)</option>
-              <option value="AFTER">After an Existing Zone...</option>
-              <option value="BEFORE">Before an Existing Zone...</option>
-              <option value="FIRST">At the Beginning (1st Stop)</option>
-            </select>
-            <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '4px' }}>
-              Place this zone cleanly before or after any existing zone without scrambling other stops.
-            </div>
-          </div>
-
-          {(zoneForm.position_type === 'AFTER' || zoneForm.position_type === 'BEFORE') && (
-            <div className="form-group">
-              <label className="form-label">
-                {zoneForm.position_type === 'BEFORE' ? 'Place Before Which Zone? *' : 'Place After Which Zone? *'}
-              </label>
-              <select
-                className="form-select"
-                value={zoneForm.reference_zone_id}
-                onChange={(e) => handleReferenceZoneChange(e.target.value)}
-                required
-              >
-                <option value="">Select existing zone...</option>
-                {sortedZonesForPicker.map((z) => (
-                  <option key={z.id} value={z.id}>
-                    Stop #{z.route_order || 1} — {z.name}{z.route_name ? ` (${z.route_name})` : ' (Unassigned)'}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+          <ZonePlacementPicker
+            zones={zones}
+            currentZoneId={null}
+            selectedRouteId={zoneForm.route_id}
+            positionType={zoneForm.position_type}
+            referenceZoneId={zoneForm.reference_zone_id}
+            isEdit={false}
+            onChangePositionType={(pos) => setZoneForm((prev) => ({ ...prev, position_type: pos }))}
+            onSelectReferenceZone={(z) => handleReferenceZoneChange(String(z.id))}
+          />
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
             <button
@@ -1187,41 +1151,17 @@ export default function ZonesPage({ onNavigate }) {
             </select>
           </div>
 
-          <div className="form-group">
-            <label className="form-label">Sequence Position in Route</label>
-            <select
-              className="form-select"
-              value={zoneForm.position_type}
-              onChange={(e) => setZoneForm({ ...zoneForm, position_type: e.target.value })}
-            >
-              <option value="KEEP">Keep Current Position (Stop #{zoneForm.route_order || 1})</option>
-              <option value="AFTER">Move After an Existing Zone...</option>
-              <option value="BEFORE">Move Before an Existing Zone...</option>
-              <option value="FIRST">Move to Beginning (1st Stop)</option>
-              <option value="LAST">Move to End (Last Stop)</option>
-            </select>
-          </div>
-
-          {(zoneForm.position_type === 'AFTER' || zoneForm.position_type === 'BEFORE') && (
-            <div className="form-group">
-              <label className="form-label">
-                {zoneForm.position_type === 'BEFORE' ? 'Move Before Which Zone? *' : 'Move After Which Zone? *'}
-              </label>
-              <select
-                className="form-select"
-                value={zoneForm.reference_zone_id}
-                onChange={(e) => handleReferenceZoneChange(e.target.value)}
-                required
-              >
-                <option value="">Select existing zone...</option>
-                {sortedZonesForPicker.map((z) => (
-                  <option key={z.id} value={z.id}>
-                    Stop #{z.route_order || 1} — {z.name}{z.route_name ? ` (${z.route_name})` : ' (Unassigned)'}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+          <ZonePlacementPicker
+            zones={zones}
+            currentZoneId={zoneForm.id}
+            selectedRouteId={zoneForm.route_id}
+            positionType={zoneForm.position_type}
+            referenceZoneId={zoneForm.reference_zone_id}
+            currentOrder={zoneForm.route_order}
+            isEdit={true}
+            onChangePositionType={(pos) => setZoneForm((prev) => ({ ...prev, position_type: pos }))}
+            onSelectReferenceZone={(z) => handleReferenceZoneChange(String(z.id))}
+          />
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
             <button

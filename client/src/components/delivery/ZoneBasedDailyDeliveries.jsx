@@ -49,6 +49,7 @@ import { getLocalDateString, formatDisplayDate } from '../../utils/dateUtils';
 import { generateGoogleCalendarPauseUrl, generateGoogleCalendarResumeUrl } from '../../utils/calendarUtils';
 import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
 import { compareCustomersByFlatAndBlock, compareZonesByOrder } from '../../utils/flatSort';
+import ZonePlacementPicker from '../common/ZonePlacementPicker';
 
 function createDailyPaymentIdempotencyKey() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -6002,51 +6003,22 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
             </select>
           </div>
 
-          <div className="form-group">
-            <label className="form-label">Sequence Position in Route</label>
-            <select
-              className="form-select"
-              value={newZoneData.position_type}
-              onChange={(e) => setNewZoneData({ ...newZoneData, position_type: e.target.value })}
-            >
-              <option value="LAST">At the End (Keep existing zones unchanged)</option>
-              <option value="AFTER">After an Existing Zone...</option>
-              <option value="BEFORE">Before an Existing Zone...</option>
-              <option value="FIRST">At the Beginning (1st Stop)</option>
-            </select>
-          </div>
-
-          {(newZoneData.position_type === 'AFTER' || newZoneData.position_type === 'BEFORE') && (
-            <div className="form-group">
-              <label className="form-label">
-                {newZoneData.position_type === 'BEFORE' ? 'Place Before Which Zone? *' : 'Place After Which Zone? *'}
-              </label>
-              <select
-                className="form-select"
-                value={newZoneData.reference_zone_id}
-                onChange={(e) => {
-                  const refId = e.target.value;
-                  const refZ = zones.find((z) => String(z.id) === String(refId));
-                  setNewZoneData((prev) => ({
-                    ...prev,
-                    reference_zone_id: refId,
-                    route_id: (!prev.route_id && refZ?.route_id) ? String(refZ.route_id) : prev.route_id
-                  }));
-                }}
-                required
-              >
-                <option value="">Select existing zone...</option>
-                {[...zones]
-                  .filter((z) => !newZoneData.route_id || String(z.route_id || '') === String(newZoneData.route_id))
-                  .sort(compareZonesByOrder)
-                  .map((z) => (
-                    <option key={z.id} value={z.id}>
-                      Stop #{z.route_order || 1} — {z.name}{z.route_name ? ` (${z.route_name})` : ''}
-                    </option>
-                  ))}
-              </select>
-            </div>
-          )}
+          <ZonePlacementPicker
+            zones={zones}
+            currentZoneId={null}
+            selectedRouteId={newZoneData.route_id}
+            positionType={newZoneData.position_type}
+            referenceZoneId={newZoneData.reference_zone_id}
+            isEdit={false}
+            onChangePositionType={(pos) => setNewZoneData((prev) => ({ ...prev, position_type: pos }))}
+            onSelectReferenceZone={(z) => {
+              setNewZoneData((prev) => ({
+                ...prev,
+                reference_zone_id: String(z.id),
+                route_id: (!prev.route_id && z.route_id) ? String(z.route_id) : prev.route_id
+              }));
+            }}
+          />
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
             <button
@@ -6115,52 +6087,23 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
             </select>
           </div>
 
-          <div className="form-group">
-            <label className="form-label">Sequence Position in Route</label>
-            <select
-              className="form-select"
-              value={editingZoneData.position_type}
-              onChange={(e) => setEditingZoneData({ ...editingZoneData, position_type: e.target.value })}
-            >
-              <option value="KEEP">Keep Current Position (Stop #{editingZoneData.route_order || 1})</option>
-              <option value="AFTER">Move After an Existing Zone...</option>
-              <option value="BEFORE">Move Before an Existing Zone...</option>
-              <option value="FIRST">Move to Beginning (1st Stop)</option>
-              <option value="LAST">Move to End (Last Stop)</option>
-            </select>
-          </div>
-
-          {(editingZoneData.position_type === 'AFTER' || editingZoneData.position_type === 'BEFORE') && (
-            <div className="form-group">
-              <label className="form-label">
-                {editingZoneData.position_type === 'BEFORE' ? 'Move Before Which Zone? *' : 'Move After Which Zone? *'}
-              </label>
-              <select
-                className="form-select"
-                value={editingZoneData.reference_zone_id}
-                onChange={(e) => {
-                  const refId = e.target.value;
-                  const refZ = zones.find((z) => String(z.id) === String(refId));
-                  setEditingZoneData((prev) => ({
-                    ...prev,
-                    reference_zone_id: refId,
-                    route_id: (!prev.route_id && refZ?.route_id) ? String(refZ.route_id) : prev.route_id
-                  }));
-                }}
-                required
-              >
-                <option value="">Select existing zone...</option>
-                {[...zones]
-                  .filter((z) => z.id !== editingZoneData.id && (!editingZoneData.route_id || String(z.route_id || '') === String(editingZoneData.route_id)))
-                  .sort(compareZonesByOrder)
-                  .map((z) => (
-                    <option key={z.id} value={z.id}>
-                      Stop #{z.route_order || 1} — {z.name}{z.route_name ? ` (${z.route_name})` : ''}
-                    </option>
-                  ))}
-              </select>
-            </div>
-          )}
+          <ZonePlacementPicker
+            zones={zones}
+            currentZoneId={editingZoneData.id}
+            selectedRouteId={editingZoneData.route_id}
+            positionType={editingZoneData.position_type}
+            referenceZoneId={editingZoneData.reference_zone_id}
+            currentOrder={editingZoneData.route_order}
+            isEdit={true}
+            onChangePositionType={(pos) => setEditingZoneData((prev) => ({ ...prev, position_type: pos }))}
+            onSelectReferenceZone={(z) => {
+              setEditingZoneData((prev) => ({
+                ...prev,
+                reference_zone_id: String(z.id),
+                route_id: (!prev.route_id && z.route_id) ? String(z.route_id) : prev.route_id
+              }));
+            }}
+          />
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
             <button

@@ -3,6 +3,7 @@ const router = express.Router();
 const db = require('../config/db');
 const { requireAdmin, verifyToken } = require('../middleware/auth');
 const { isRouteAuthorized } = require('../services/routeAuthService');
+const { normalizeZoneRouteOrders } = require('../utils/flatSort');
 
 // Get all routes
 // Admin: gets all routes in the parlour/agent
@@ -308,6 +309,7 @@ router.post('/:id/zones', requireAdmin, async (req, res) => {
         conflictingZones.push({
           id: z.id,
           name: z.name,
+          current_route_id: z.route_id,
           currentRoute: z.current_route_name || `Route #${z.route_id}`
         });
       }
@@ -324,6 +326,7 @@ router.post('/:id/zones', requireAdmin, async (req, res) => {
     }
 
     // Assign zones to this route
+    const oldRouteIds = new Set(conflictingZones.map((c) => c.current_route_id).filter(Boolean));
     for (const zid of targetZoneIds) {
       await db.prepare(`
         UPDATE zones
@@ -339,6 +342,14 @@ router.post('/:id/zones', requireAdmin, async (req, res) => {
             updated_at = datetime('now', 'localtime')
         WHERE zone_id = ? AND COALESCE(agent_id, 1) = ?
       `).run(route.name, route.delivery_boy_id || null, zid, agentId);
+    }
+
+    await normalizeZoneRouteOrders(agentId, routeId);
+    await normalizeZoneRouteOrders(agentId, null);
+    for (const oldRId of oldRouteIds) {
+      if (Number(oldRId) !== Number(routeId)) {
+        await normalizeZoneRouteOrders(agentId, oldRId);
+      }
     }
 
     res.json({
@@ -368,6 +379,9 @@ router.delete('/:id/zones/:zoneId', requireAdmin, async (req, res) => {
       SET route_id = NULL, updated_at = datetime('now', 'localtime')
       WHERE id = ? AND COALESCE(agent_id, 1) = ?
     `).run(zoneId, agentId);
+
+    await normalizeZoneRouteOrders(agentId, routeId);
+    await normalizeZoneRouteOrders(agentId, null);
 
     res.json({ message: `Zone "${zone.name}" removed from route safely.` });
   } catch (err) {

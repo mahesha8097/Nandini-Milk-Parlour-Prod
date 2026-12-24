@@ -145,10 +145,45 @@ async function resequenceZoneCustomersByFlat(zoneId, agentId = 1) {
   return { updatedCount, totalCount: sorted.length };
 }
 
+/**
+ * Normalizes route_order sequentially (1..N) for all zones within a single route scope
+ * (or unassigned zones when scopeRouteId is null), eliminating any duplicate or gapped stop numbers.
+ */
+async function normalizeZoneRouteOrders(agentId = 1, scopeRouteId = null) {
+  const rows = scopeRouteId
+    ? await db.prepare(`
+        SELECT id, route_order
+        FROM zones
+        WHERE COALESCE(agent_id, 1) = ? AND route_id = ?
+        ORDER BY COALESCE(route_order, 0) ASC, id ASC
+      `).all(agentId, scopeRouteId)
+    : await db.prepare(`
+        SELECT id, route_order
+        FROM zones
+        WHERE COALESCE(agent_id, 1) = ? AND route_id IS NULL
+        ORDER BY COALESCE(route_order, 0) ASC, id ASC
+      `).all(agentId);
+
+  let updatedCount = 0;
+  for (let i = 0; i < (rows || []).length; i++) {
+    const targetOrder = i + 1;
+    if (Number(rows[i].route_order || 0) !== targetOrder) {
+      await db.prepare(`
+        UPDATE zones
+        SET route_order = ?, updated_at = datetime('now', 'localtime')
+        WHERE id = ? AND COALESCE(agent_id, 1) = ?
+      `).run(targetOrder, rows[i].id, agentId);
+      updatedCount++;
+    }
+  }
+  return { totalZones: (rows || []).length, updatedCount };
+}
+
 module.exports = {
   parseFlatTokens,
   compareFlatNumbers,
   compareCustomersByFlatAndBlock,
   compareZonesByOrder,
-  resequenceZoneCustomersByFlat
+  resequenceZoneCustomersByFlat,
+  normalizeZoneRouteOrders
 };

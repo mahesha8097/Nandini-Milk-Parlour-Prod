@@ -3,7 +3,7 @@ const router = express.Router();
 const db = require('../config/db');
 const { requireAdmin, verifyToken } = require('../middleware/auth');
 const { getDeliveryBoyAssignedRouteIds } = require('../services/routeAuthService');
-const { resequenceZoneCustomersByFlat } = require('../utils/flatSort');
+const { resequenceZoneCustomersByFlat, normalizeZoneRouteOrders } = require('../utils/flatSort');
 
 /**
  * Place a zone inside its route/unassigned sequence cleanly.
@@ -175,6 +175,8 @@ router.post('/', requireAdmin, async (req, res) => {
           positionType: posType,
           referenceZoneId: refZoneId
         });
+      } else {
+        await normalizeZoneRouteOrders(agentId, rId);
       }
 
       return newId;
@@ -236,6 +238,11 @@ router.put('/:id', requireAdmin, async (req, res) => {
           positionType: posType,
           referenceZoneId: refZoneId
         });
+      } else {
+        await normalizeZoneRouteOrders(agentId, newRouteId);
+      }
+      if (existing.route_id !== newRouteId) {
+        await normalizeZoneRouteOrders(agentId, existing.route_id || null);
       }
     });
 
@@ -325,13 +332,38 @@ router.post('/:id/resequence-customers', requireAdmin, async (req, res) => {
   }
 });
 
+// Normalize stop numbers (1..N) across all routes and unassigned zones (Admin only)
+router.post('/normalize-order', requireAdmin, async (req, res) => {
+  try {
+    const agentId = req.agentId || 1;
+    const distinctRoutes = await db.prepare('SELECT DISTINCT route_id FROM zones WHERE COALESCE(agent_id, 1) = ?').all(agentId);
+    let updatedCount = 0;
+    await db.runInTransaction(async () => {
+      for (const row of (distinctRoutes || [])) {
+        const r = await normalizeZoneRouteOrders(agentId, row.route_id || null);
+        updatedCount += r.updatedCount;
+      }
+    });
+    res.json({ success: true, updatedCount, message: 'All zone sequence numbers normalized cleanly (1..N).' });
+  } catch (err) {
+    console.error('Normalize zone order error:', err);
+    res.status(500).json({ error: err.message || 'Failed to normalize zone sequence' });
+  }
+});
+
 // Delete Zone (Admin only - sets zone_id = NULL on customers safely)
 router.delete('/:id', requireAdmin, async (req, res) => {
   try {
     const zoneId = parseInt(req.params.id, 10);
     const agentId = req.agentId || 1;
-    await db.prepare('UPDATE customers SET zone_id = NULL WHERE zone_id = ? AND COALESCE(agent_id, 1) = ?').run(zoneId, agentId);
-    await db.prepare('DELETE FROM zones WHERE id = ? AND COALESCE(agent_id, 1) = ?').run(zoneId, agentId);
+    const existing = await db.prepare('SELECT id, route_id FROM zones WHERE id = ? AND COALESCE(agent_id, 1) = ?').get(zoneId, agentId);
+    await db.runInTransaction(async () => {
+      await db.prepare('UPDATE customers SET zone_id = NULL WHERE zone_id = ? AND COALESCE(agent_id, 1) = ?').run(zoneId, agentId);
+      await db.prepare('DELETE FROM zones WHERE id = ? AND COALESCE(agent_id, 1) = ?').run(zoneId, agentId);
+      if (existing) {
+        await normalizeZoneRouteOrders(agentId, existing.route_id || null);
+      }
+    });
     res.json({ message: 'Zone deleted successfully' });
   } catch (err) {
     console.error('Delete zone error:', err);
