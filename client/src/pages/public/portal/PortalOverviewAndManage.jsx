@@ -615,7 +615,20 @@ export function PortalManagePlanTab({
   const autoResumeAfterPause = pauseEnd ? addDaysLocal(pauseEnd, 1) : '';
 
   const subscribedProductIds = new Set((subscriptions || []).map(s => Number(s.productId)));
-  const addableProducts = availableProducts.filter(p => !subscribedProductIds.has(Number(p.id)));
+  const addableProducts = (() => {
+    const seenKeys = new Set();
+    return availableProducts.filter(p => {
+      if (subscribedProductIds.has(Number(p.id))) return false;
+      const cat = String(p.category || '').trim().toLowerCase();
+      const lname = String(p.name || '').trim().toLowerCase();
+      if (cat !== 'milk' && cat !== 'curd') return false;
+      if (lname.includes('butter milk') || lname.includes('buttermilk') || lname.includes('lassi')) return false;
+      const key = `${lname}__${String(p.variant_label || '').trim().toLowerCase()}__${Number(p.selling_price || 0).toFixed(2)}`;
+      if (seenKeys.has(key)) return false;
+      seenKeys.add(key);
+      return true;
+    });
+  })();
 
   const handlePrepareQtyChange = (sub, targetQty) => {
     const cleanQty = Math.max(0, Number(targetQty || 0));

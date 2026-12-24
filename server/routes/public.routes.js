@@ -10,6 +10,7 @@ const {
   getPortalSettings,
   getCutoffDateInfo,
   estimateSubscriptionMonthlySummary,
+  getPortalAvailableDeliveryProducts,
   handlePortalPause,
   handlePortalResume,
   handlePortalSubscriptionChange,
@@ -1346,13 +1347,7 @@ router.get('/portal', requirePortalToken, async (req, res) => {
       };
     });
 
-    const availableProducts = await db.prepare(`
-      SELECT id, name, category, variant_label, unit_volume_litres, selling_price,
-             fixed_delivery_charge, delivery_charge_type
-      FROM products
-      WHERE is_active = 1 AND COALESCE(is_delivery_available, 1) = 1
-      ORDER BY category ASC, name ASC
-    `).all();
+    const availableProducts = await getPortalAvailableDeliveryProducts(customer.agent_id || 1);
 
     const targetCalYm = (calMonth && /^\d{4}-\d{2}$/.test(calMonth))
       ? calMonth

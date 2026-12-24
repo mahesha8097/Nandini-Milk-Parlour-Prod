@@ -665,11 +665,14 @@ async function handlePortalSubscriptionChange(customer, {
     }
     targetProduct = targetSub;
   } else if (actionType === 'ADD_PRODUCT') {
+    const custAgentId = Number(customer.agent_id || 1);
     targetProduct = await db.prepare(`
-      SELECT * FROM products WHERE id = ? AND is_active = 1 AND is_delivery_available = 1
-    `).get(productId);
-    if (!targetProduct) {
-      throw new Error('Selected product is unavailable for delivery');
+      SELECT * FROM products
+      WHERE id = ? AND is_active = 1 AND COALESCE(is_delivery_available, 1) = 1
+        AND (agent_id = ? OR (? = 1 AND agent_id IS NULL))
+    `).get(productId, custAgentId, custAgentId);
+    if (!targetProduct || !isPortalDeliveryMilkOrCurdProduct(targetProduct)) {
+      throw new Error('Selected product is unavailable for Milk/Curd delivery');
     }
   }
 
@@ -848,11 +851,68 @@ async function reviewPortalRequest(requestId, { action, adminUserId, adminNote =
   return await db.prepare('SELECT * FROM customer_portal_requests WHERE id = ?').get(reqRow.id);
 }
 
+/**
+ * Returns true only when a product is marked available for delivery and belongs to Milk or Curd
+ * (excluding non-delivery beverages like buttermilk or lassi even if stored under Curd).
+ */
+function isPortalDeliveryMilkOrCurdProduct(product) {
+  if (!product) return false;
+  if (product.is_active === 0 || product.is_active === false || product.is_active === '0') return false;
+  if (product.is_delivery_available === 0 || product.is_delivery_available === false || product.is_delivery_available === '0') return false;
+
+  const category = String(product.category || '').trim().toLowerCase();
+  if (category !== 'milk' && category !== 'curd') return false;
+
+  const lname = String(product.name || '').trim().toLowerCase();
+  if (lname.includes('butter milk') || lname.includes('buttermilk') || lname.includes('lassi')) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Fetches active delivery-enabled Milk & Curd products for a customer's agent, deduplicated cleanly.
+ */
+async function getPortalAvailableDeliveryProducts(agentId = 1) {
+  const custAgentId = Number(agentId || 1);
+  const rows = await db.prepare(`
+    SELECT id, name, category, variant_label, unit_volume_litres, selling_price,
+           fixed_delivery_charge, delivery_charge_type, is_active, is_delivery_available
+    FROM products
+    WHERE is_active = 1
+      AND COALESCE(is_delivery_available, 1) = 1
+      AND (agent_id = ? OR (? = 1 AND agent_id IS NULL))
+    ORDER BY category ASC, name ASC, id ASC
+  `).all(custAgentId, custAgentId);
+
+  const seen = new Set();
+  const deduped = [];
+  for (const row of (rows || [])) {
+    if (!isPortalDeliveryMilkOrCurdProduct(row)) continue;
+    const key = `${String(row.name || '').trim().toLowerCase()}__${String(row.variant_label || '').trim().toLowerCase()}__${Number(row.selling_price || 0).toFixed(2)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push({
+      id: row.id,
+      name: row.name,
+      category: row.category,
+      variant_label: row.variant_label,
+      unit_volume_litres: row.unit_volume_litres,
+      selling_price: row.selling_price,
+      fixed_delivery_charge: row.fixed_delivery_charge,
+      delivery_charge_type: row.delivery_charge_type
+    });
+  }
+  return deduped;
+}
+
 module.exports = {
   addDays,
   getPortalSettings,
   getCutoffDateInfo,
   estimateSubscriptionMonthlySummary,
+  isPortalDeliveryMilkOrCurdProduct,
+  getPortalAvailableDeliveryProducts,
   handlePortalPause,
   handlePortalResume,
   handlePortalSubscriptionChange,
