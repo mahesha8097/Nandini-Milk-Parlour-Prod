@@ -474,8 +474,18 @@ async function computeStatementPayload({ customer, bill: initialBill = null, tar
     if (bill && bill.start_date && bill.end_date) {
       startDate = bill.start_date;
       endDate = bill.end_date;
-      periodLabel = bill.billing_month || `${startDate} to ${endDate}`;
-      displayMonth = (bill.end_date || bill.start_date || '').slice(0, 7);
+      const isMultiMonthMergedPrepaid = Boolean(
+        bill.billing_type === 'PREPAID' &&
+        bill.billing_month &&
+        bill.billing_month.includes(' to ')
+      );
+      if (isMultiMonthMergedPrepaid && targetMonth && /^\d{4}-\d{2}$/.test(targetMonth) &&
+          bill.start_date <= `${targetMonth}-31` && bill.end_date >= `${targetMonth}-01`) {
+        displayMonth = targetMonth;
+      } else {
+        displayMonth = (bill.end_date || bill.start_date || '').slice(0, 7);
+      }
+      periodLabel = isMultiMonthMergedPrepaid ? displayMonth : (bill.billing_month || `${startDate} to ${endDate}`);
 
       if (bill.billing_type !== 'WEEKLY' && displayMonth && displayMonth.length === 7) {
         const [y, m] = displayMonth.split('-').map(Number);
@@ -940,21 +950,95 @@ async function computeStatementPayload({ customer, bill: initialBill = null, tar
       const totalDeliveredDays = daysList.filter(d => d.status === 'DELIVERED' && d.totalItems > 0).length;
       const totalDeliveredItems = daysList.filter(d => d.status === 'DELIVERED').reduce((acc, d) => acc + d.totalItems, 0);
 
-      // Resolve Month Bill Gross: use actual bill if prepaid, else projected advance gross
-      const finalGross = (bill && bill.billing_type === 'PREPAID') ? Number(bill.gross_amount) : parseFloat(projectedGross.toFixed(2));
+      // Resolve Month Bill Gross: use actual single-month bill if prepaid,
+      // or single-month projection if DB holds a consolidated multi-month merged prepaid bill
+      const isMultiMonthMergedPrepaid = Boolean(
+        bill &&
+        bill.billing_type === 'PREPAID' &&
+        bill.billing_month &&
+        bill.billing_month.includes(' to ')
+      );
+      const finalGross = (bill && bill.billing_type === 'PREPAID' && !isMultiMonthMergedPrepaid)
+        ? Number(bill.gross_amount)
+        : parseFloat(projectedGross.toFixed(2));
       const currentAdvance = customer.advance_balance || 0;
-      const finalAdvanceAdjusted = (bill && bill.billing_type === 'PREPAID') ? Number(bill.advance_adjusted) : Math.min(currentAdvance, finalGross);
+      const finalAdvanceAdjusted = (bill && bill.billing_type === 'PREPAID' && !isMultiMonthMergedPrepaid)
+        ? Number(bill.advance_adjusted)
+        : Math.min(currentAdvance, finalGross);
       const billPaidAmount = bill ? Number(bill.paid_amount || 0) : 0;
-      const billNetBeforePaid = (bill && bill.net_payable !== undefined && bill.net_payable !== null)
+      const billNetBeforePaid = (bill && !isMultiMonthMergedPrepaid && bill.net_payable !== undefined && bill.net_payable !== null)
         ? Number(bill.net_payable)
         : Math.max(0, parseFloat((finalGross - finalAdvanceAdjusted).toFixed(2)));
-      const thisMonthNet = Math.max(0, parseFloat((billNetBeforePaid - billPaidAmount).toFixed(2)));
+      const thisMonthNet = isMultiMonthMergedPrepaid
+        ? (bill.status === 'PAID' ? 0 : Math.min(finalGross, Math.max(0, parseFloat((Number(bill.net_payable || 0) - billPaidAmount).toFixed(2)))))
+        : Math.max(0, parseFloat((billNetBeforePaid - billPaidAmount).toFixed(2)));
 
       const previousDue = (bill && bill.previous_due !== undefined && bill.previous_due !== null)
         ? Math.max(0, Number(bill.previous_due))
         : Math.max(0, parseFloat((Number(customer.pending_balance || 0) - thisMonthNet).toFixed(2)));
       const totalAmountToPay = parseFloat((thisMonthNet + previousDue).toFixed(2));
       const finalNetPayable = totalAmountToPay;
+      const scopedBillPaidOut = isMultiMonthMergedPrepaid
+        ? (thisMonthNet === 0 ? Math.max(0, parseFloat((finalGross - finalAdvanceAdjusted).toFixed(2))) : Math.min(billPaidAmount, finalGross))
+        : Number(bill?.paid_amount || 0);
+      const scopedAdvAdjustedOut = isMultiMonthMergedPrepaid
+        ? Math.max(0, parseFloat((finalGross - scopedBillPaidOut - thisMonthNet).toFixed(2)))
+        : finalAdvanceAdjusted;
+
+      let parsedBillItems = bill?.items_json ? (typeof bill.items_json === 'string' ? JSON.parse(bill.items_json) : bill.items_json) : [];
+      if (isMultiMonthMergedPrepaid && daysList.length > 0) {
+        const singleMonthProdMap = new Map();
+        for (const dl of daysList) {
+          if (dl.status === 'SKIPPED') continue;
+          for (const it of (dl.items || [])) {
+            const q = Number(it.quantity || 0);
+            if (q <= 0) continue;
+            const pid = Number(it.productId);
+            if (!singleMonthProdMap.has(pid)) {
+              singleMonthProdMap.set(pid, {
+                product_id: pid,
+                productId: pid,
+                product_name: it.productName,
+                productName: it.productName,
+                variant_label: it.variantLabel || '',
+                variantLabel: it.variantLabel || '',
+                unit_price: Number(it.unitPrice || 0),
+                unitPrice: Number(it.unitPrice || 0),
+                quantity: q,
+                days: 1,
+                total_quantity: q,
+                totalQty: q,
+                product_subtotal: Number(it.productAmount || (q * Number(it.unitPrice || 0))),
+                milkSubtotal: Number(it.productAmount || (q * Number(it.unitPrice || 0)))
+              });
+            } else {
+              const ex = singleMonthProdMap.get(pid);
+              ex.days += 1;
+              ex.total_quantity += q;
+              ex.totalQty += q;
+              ex.product_subtotal = parseFloat((ex.product_subtotal + Number(it.productAmount || (q * Number(it.unitPrice || 0)))).toFixed(2));
+              ex.milkSubtotal = ex.product_subtotal;
+            }
+          }
+        }
+        parsedBillItems = Array.from(singleMonthProdMap.values()).map(it => ({
+          ...it,
+          days_active_in_month: it.days,
+          itemDays: it.days,
+          quantity_per_day: it.days > 0 ? parseFloat((it.total_quantity / it.days).toFixed(2)) : it.quantity,
+          amount: it.product_subtotal
+        }));
+      }
+
+      const outProductSubtotal = (bill && bill.billing_type === 'PREPAID' && !isMultiMonthMergedPrepaid)
+        ? bill.product_subtotal
+        : parseFloat(projectedProductSubtotal.toFixed(2));
+      const outDeliveryChargesTotal = (bill && bill.billing_type === 'PREPAID' && !isMultiMonthMergedPrepaid)
+        ? bill.delivery_charges_total
+        : parseFloat(projectedDeliveryCharges.toFixed(2));
+      const outScheduledDays = (bill && bill.total_deliveries_count && !isMultiMonthMergedPrepaid)
+        ? bill.total_deliveries_count
+        : scheduledDaysCount;
 
       return {
         success: true,
@@ -994,34 +1078,34 @@ async function computeStatementPayload({ customer, bill: initialBill = null, tar
         bill: bill ? {
           id: bill.id,
           billNumber: bill.bill_number,
-          billingMonth: bill.billing_month,
+          billingMonth: isMultiMonthMergedPrepaid ? displayMonth : bill.billing_month,
           billingType: bill.billing_type,
           billDate: bill.bill_date,
           dueDate: bill.due_date,
-          grossAmount: bill.gross_amount,
-          advanceAdjusted: bill.advance_adjusted,
+          grossAmount: finalGross,
+          advanceAdjusted: scopedAdvAdjustedOut,
           previousDue: previousDue,
-          netPayable: billNetBeforePaid,
+          netPayable: isMultiMonthMergedPrepaid ? Math.max(0, parseFloat((finalGross - scopedAdvAdjustedOut).toFixed(2))) : billNetBeforePaid,
           totalAmountToPay: totalAmountToPay,
-          paidAmount: bill.paid_amount,
+          paidAmount: scopedBillPaidOut,
           status: bill.status,
           createdAt: bill.created_at,
-          totalDeliveriesCount: bill.total_deliveries_count,
-          items: bill.items_json ? (typeof bill.items_json === 'string' ? JSON.parse(bill.items_json) : bill.items_json) : []
+          totalDeliveriesCount: outScheduledDays,
+          items: parsedBillItems
         } : null,
         summary: {
           todayStr,
           billingType: 'PREPAID',
-          totalScheduledDays: (bill && bill.total_deliveries_count) ? bill.total_deliveries_count : scheduledDaysCount,
+          totalScheduledDays: outScheduledDays,
           totalScheduledItems: scheduledItemsCount,
           totalDeliveredDays,
           totalDeliveredItems,
           totalItemsCount: scheduledItemsCount,
-          productSubtotal: (bill && bill.billing_type === 'PREPAID') ? bill.product_subtotal : parseFloat(projectedProductSubtotal.toFixed(2)),
-          deliveryChargesTotal: (bill && bill.billing_type === 'PREPAID') ? bill.delivery_charges_total : parseFloat(projectedDeliveryCharges.toFixed(2)),
+          productSubtotal: outProductSubtotal,
+          deliveryChargesTotal: outDeliveryChargesTotal,
           monthBillGross: finalGross,
-          advanceAdjusted: finalAdvanceAdjusted,
-          paidAmount: billPaidAmount,
+          advanceAdjusted: scopedAdvAdjustedOut,
+          paidAmount: scopedBillPaidOut,
           thisMonthNet,
           previousDue,
           totalAmountToPay,
