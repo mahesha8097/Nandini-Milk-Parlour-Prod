@@ -10,6 +10,7 @@ const {
   getPortalSettings,
   getCutoffDateInfo,
   estimateSubscriptionMonthlySummary,
+  computeLivePortalWalletSummary,
   getPortalAvailableDeliveryProducts,
   handlePortalPause,
   handlePortalResume,
@@ -1403,6 +1404,9 @@ router.get('/portal', requirePortalToken, async (req, res) => {
     const startDates = sanitizedSubs.map(s => s.startDate).filter(Boolean).sort();
     sanitizedCustomer.subscriptionStartDate = startDates[0] || sanitizedCustomer.createdAt || null;
 
+    const basePendingForWallet = Number(payload?.summary?.totalAmountToPay ?? payload?.customer?.pendingBalance ?? 0);
+    const walletSummary = await computeLivePortalWalletSummary(customer, basePendingForWallet, todayStr);
+
     res.json({
       ...payload,
       customer: sanitizedCustomer,
@@ -1417,6 +1421,9 @@ router.get('/portal', requirePortalToken, async (req, res) => {
         recentRequests,
         availableProducts,
         subscriptionEstimate,
+        walletBalance: walletSummary.walletBalance,
+        walletPendingDue: walletSummary.walletPendingDue,
+        walletSummary,
         lastPayment: (payload.payments && payload.payments[0]) || null,
         cutoff,
         permissions: {

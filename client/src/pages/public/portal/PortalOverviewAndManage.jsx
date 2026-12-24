@@ -88,8 +88,9 @@ export function PortalOverviewTab({
   const nextUpcoming = (portal?.upcomingDays || []).find(d => d.status !== 'NONE');
   const estimate = portal?.subscriptionEstimate || {};
   const lastPayment = portal?.lastPayment;
-  const advanceBalance = Number(customer?.advanceBalance || 0);
-  const pendingDue = Number(summary?.totalAmountToPay ?? customer?.pendingBalance ?? 0);
+  const walletSummary = portal?.walletSummary || null;
+  const advanceBalance = Number(portal?.walletBalance ?? customer?.advanceBalance ?? 0);
+  const pendingDue = Number(portal?.walletPendingDue ?? summary?.totalAmountToPay ?? customer?.pendingBalance ?? 0);
   const effectiveMonthly = Number(estimate?.estimatedMonthlyAmount || summary?.monthBillGross || 0);
   const dailyDeliveryCharge = Number(estimate?.dailyDeliveryCharge || 0);
 
@@ -195,9 +196,14 @@ export function PortalOverviewTab({
             padding: '12px'
           }}>
             <div style={{ fontSize: '0.72rem', opacity: 0.85, fontWeight: 600 }}>Demo Wallet (Advance)</div>
-            <div style={{ fontSize: '1.35rem', fontWeight: 900, marginTop: '3px' }}>
+            <div style={{ fontSize: '1.35rem', fontWeight: 900, marginTop: '3px', color: advanceBalance > 0 ? '#86efac' : '#ffffff' }}>
               ₹{advanceBalance.toFixed(2)}
             </div>
+            {walletSummary?.isLivePrepaidWallet && (walletSummary.totalPaid > 0 || walletSummary.totalConsumed > 0) && (
+              <div style={{ fontSize: '0.67rem', opacity: 0.85, marginTop: '2px' }}>
+                Paid ₹{Number(walletSummary.totalPaid || 0).toFixed(0)} − Delivered ₹{Number(walletSummary.totalConsumed || 0).toFixed(0)}
+              </div>
+            )}
           </div>
 
           <div style={{

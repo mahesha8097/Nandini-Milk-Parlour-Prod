@@ -906,11 +906,155 @@ async function getPortalAvailableDeliveryProducts(agentId = 1) {
   return deduped;
 }
 
+/**
+ * Computes real-time Prepaid Demo Wallet balance and exhausted pending due:
+ * - Starts from all recorded customer payments (plus any unrecorded bill settlements or manual opening advance).
+ * - Deducts consumed milk: actual DELIVERED rows for current/logged months (reducing daily as deliveries happen)
+ *   and gross_amount for any concluded historical months lacking daily delivery logs.
+ * - If total consumed exceeds total paid, wallet floors at ₹0 and the overage shows in pending due.
+ */
+async function computeLivePortalWalletSummary(customer, basePendingDue = 0, todayStr = getLocalDateString()) {
+  const defaultAdvance = Math.max(0, Number(customer?.advance_balance || 0));
+  const defaultPending = Math.max(0, Number(basePendingDue || 0));
+
+  if (!customer || customer.billing_type !== 'PREPAID') {
+    return {
+      isLivePrepaidWallet: false,
+      walletBalance: defaultAdvance,
+      walletPendingDue: defaultPending,
+      totalPaid: 0,
+      totalDelivered: 0
+    };
+  }
+
+  const currentYm = String(todayStr || getLocalDateString()).slice(0, 7);
+  const currentMonthStart = `${currentYm}-01`;
+
+  const [billsRows, paymentRows, deliveredRows] = await Promise.all([
+    db.prepare(`
+      SELECT id, bill_number, billing_month, billing_type, start_date, end_date, bill_date,
+             gross_amount, advance_adjusted, net_payable, paid_amount, status
+      FROM bills
+      WHERE customer_id = ? AND status != 'CANCELLED'
+      ORDER BY COALESCE(end_date, bill_date) ASC, id ASC
+    `).all(customer.id),
+    db.prepare(`
+      SELECT id, bill_id, payment_type, amount, notes
+      FROM payments
+      WHERE customer_id = ? AND (is_deleted = 0 OR is_deleted IS NULL)
+    `).all(customer.id),
+    db.prepare(`
+      SELECT id, delivery_date, total_amount, total_product_amount, delivery_charge_snapshot
+      FROM deliveries
+      WHERE customer_id = ? AND status = 'DELIVERED' AND quantity > 0
+      ORDER BY delivery_date ASC, id ASC
+    `).all(customer.id)
+  ]);
+
+  const bills = billsRows || [];
+  const payments = paymentRows || [];
+  const deliveries = deliveredRows || [];
+
+  // Match payments to bills cleanly (same matching rule as billingService.computePeriodBalance)
+  const billIds = new Set(bills.map(b => b.id));
+  const recordedBillIds = new Set();
+  let totalPayments = 0;
+  let unlinkedPayments = 0;
+
+  for (const p of payments) {
+    const amt = Number(p.amount || 0);
+    totalPayments += amt;
+    let matched = false;
+    if (p.bill_id && billIds.has(p.bill_id)) {
+      recordedBillIds.add(p.bill_id);
+      matched = true;
+    } else if (p.notes) {
+      for (const b of bills) {
+        if (b.bill_number && String(p.notes).toUpperCase().includes(String(b.bill_number).toUpperCase())) {
+          recordedBillIds.add(b.id);
+          matched = true;
+        }
+      }
+    }
+    if (!matched) {
+      unlinkedPayments += amt;
+    }
+  }
+
+  let unrecordedCashClaimed = 0;
+  for (const b of bills) {
+    if (!recordedBillIds.has(b.id)) {
+      if (b.status === 'PAID') {
+        unrecordedCashClaimed += Math.max(0, Number(b.gross_amount || 0) - Number(b.advance_adjusted || 0));
+      } else if (Number(b.paid_amount || 0) > 0) {
+        unrecordedCashClaimed += Number(b.paid_amount || 0);
+      }
+    }
+  }
+
+  const extraOfflinePaid = Math.max(0, parseFloat((unrecordedCashClaimed - unlinkedPayments).toFixed(2)));
+  let totalFunds = parseFloat((totalPayments + extraOfflinePaid).toFixed(2));
+  if (totalPayments === 0 && extraOfflinePaid === 0 && defaultAdvance > 0) {
+    totalFunds = defaultAdvance;
+  }
+
+  // Group delivered amounts by YYYY-MM
+  const deliveredByMonth = new Map();
+  let totalDeliveredAllMonths = 0;
+  for (const d of deliveries) {
+    const amt = Number(
+      d.total_amount !== undefined && d.total_amount !== null
+        ? d.total_amount
+        : (Number(d.total_product_amount || 0) + Number(d.delivery_charge_snapshot || 0))
+    );
+    totalDeliveredAllMonths += amt;
+    const ym = String(d.delivery_date || '').slice(0, 7);
+    if (ym) {
+      deliveredByMonth.set(ym, (deliveredByMonth.get(ym) || 0) + amt);
+    }
+  }
+
+  // For concluded past months with NO logged daily DELIVERED rows, treat the past bill gross as consumed
+  let unloggedPastMonthsGross = 0;
+  for (const b of bills) {
+    const isConcludedPast = Boolean(
+      (b.end_date && b.end_date < currentMonthStart) ||
+      (b.billing_month && b.billing_month.length === 7 && b.billing_month < currentYm)
+    );
+    if (!isConcludedPast) continue;
+    const billYm = (b.billing_month && b.billing_month.length === 7)
+      ? b.billing_month
+      : String(b.end_date || b.bill_date || '').slice(0, 7);
+    const hasLoggedDelsInMonth = billYm && (deliveredByMonth.get(billYm) || 0) > 0;
+    if (!hasLoggedDelsInMonth) {
+      unloggedPastMonthsGross += Number(b.gross_amount || 0);
+    }
+  }
+
+  const totalConsumed = parseFloat((totalDeliveredAllMonths + unloggedPastMonthsGross).toFixed(2));
+  const currentMonthDelivered = parseFloat((deliveredByMonth.get(currentYm) || 0).toFixed(2));
+  const netWallet = parseFloat((totalFunds - totalConsumed).toFixed(2));
+
+  const walletBalance = netWallet > 0 ? netWallet : 0;
+  const exhaustedOverdue = netWallet < 0 ? Math.abs(netWallet) : 0;
+  const walletPendingDue = parseFloat(Math.max(defaultPending, exhaustedOverdue).toFixed(2));
+
+  return {
+    isLivePrepaidWallet: true,
+    walletBalance,
+    walletPendingDue,
+    totalPaid: totalFunds,
+    totalConsumed,
+    currentMonthDelivered
+  };
+}
+
 module.exports = {
   addDays,
   getPortalSettings,
   getCutoffDateInfo,
   estimateSubscriptionMonthlySummary,
+  computeLivePortalWalletSummary,
   isPortalDeliveryMilkOrCurdProduct,
   getPortalAvailableDeliveryProducts,
   handlePortalPause,
