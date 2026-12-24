@@ -48,6 +48,7 @@ import {
 import { getLocalDateString, formatDisplayDate } from '../../utils/dateUtils';
 import { generateGoogleCalendarPauseUrl, generateGoogleCalendarResumeUrl } from '../../utils/calendarUtils';
 import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
+import { compareCustomersByFlatAndBlock, compareZonesByOrder } from '../../utils/flatSort';
 
 function createDailyPaymentIdempotencyKey() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -184,12 +185,27 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
   // Add Zone modal state
   const [showAddZoneModal, setShowAddZoneModal] = useState(false);
   const [showManageZonesModal, setShowManageZonesModal] = useState(false);
-  const [newZoneData, setNewZoneData] = useState({ name: '', address: '', route_order: '' });
+  const [newZoneData, setNewZoneData] = useState({
+    name: '',
+    address: '',
+    route_order: '',
+    route_id: '',
+    position_type: 'LAST',
+    reference_zone_id: ''
+  });
   const [zoneSubmitting, setZoneSubmitting] = useState(false);
 
   // Edit Zone modal state
   const [showEditZoneModal, setShowEditZoneModal] = useState(false);
-  const [editingZoneData, setEditingZoneData] = useState({ id: null, name: '', address: '', route_order: '' });
+  const [editingZoneData, setEditingZoneData] = useState({
+    id: null,
+    name: '',
+    address: '',
+    route_order: '',
+    route_id: '',
+    position_type: 'KEEP',
+    reference_zone_id: ''
+  });
   const [editZoneSubmitting, setEditZoneSubmitting] = useState(false);
 
   // Assign Customer to Zone modal state
@@ -308,23 +324,48 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     }
   };
 
+  const handleOpenAddZone = () => {
+    const initialRouteId = selectedRouteId && selectedRouteId !== 'ALL' && selectedRouteId !== 'UNASSIGNED'
+      ? String(selectedRouteId)
+      : (selectedRouteFilter && selectedRouteFilter !== 'ALL' && selectedRouteFilter !== 'UNASSIGNED' ? String(selectedRouteFilter) : '');
+    setNewZoneData({
+      name: '',
+      address: '',
+      route_order: '',
+      route_id: initialRouteId,
+      position_type: 'LAST',
+      reference_zone_id: ''
+    });
+    setShowAddZoneModal(true);
+  };
+
   const handleCreateZone = async (e) => {
     e.preventDefault();
     if (!newZoneData.name.trim()) return;
+    if ((newZoneData.position_type === 'BEFORE' || newZoneData.position_type === 'AFTER') && !newZoneData.reference_zone_id) {
+      alert(`Please select which existing zone to place "${newZoneData.name.trim()}" ${newZoneData.position_type.toLowerCase()}.`);
+      return;
+    }
     try {
       setZoneSubmitting(true);
-      const created = await api.post('/zones', {
+      const payload = {
         name: newZoneData.name.trim(),
         address: newZoneData.address?.trim() || '',
-        route_order: parseInt(newZoneData.route_order) || 0
-      });
+        route_id: newZoneData.route_id ? parseInt(newZoneData.route_id, 10) : null,
+        position_type: newZoneData.position_type || 'LAST'
+      };
+      if (newZoneData.position_type === 'BEFORE' || newZoneData.position_type === 'AFTER') {
+        payload.reference_zone_id = parseInt(newZoneData.reference_zone_id, 10);
+      }
+      const created = await api.post('/zones', payload);
       const freshZones = await api.get('/zones');
       setZones(freshZones || []);
       const newKey = `zone_${created.id}`;
       handleSelectZone(newKey);
       setShowAddZoneModal(false);
-      setNewZoneData({ name: '', address: '', route_order: '' });
+      setNewZoneData({ name: '', address: '', route_order: '', route_id: '', position_type: 'LAST', reference_zone_id: '' });
       showToast(`Zone "${created.name}" created and saved successfully!`);
+      await fetchData();
     } catch (err) {
       alert(err.message || 'Failed to create zone');
     } finally {
@@ -357,7 +398,10 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
       id: zone.id,
       name: zone.name || '',
       address: zone.address || '',
-      route_order: zone.route_order !== undefined && zone.route_order !== null ? zone.route_order : ''
+      route_order: zone.route_order !== undefined && zone.route_order !== null ? zone.route_order : '',
+      route_id: zone.route_id ? String(zone.route_id) : '',
+      position_type: 'KEEP',
+      reference_zone_id: ''
     });
     setShowEditZoneModal(true);
   };
@@ -365,13 +409,26 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
   const handleUpdateZone = async (e) => {
     e.preventDefault();
     if (!editingZoneData.name.trim()) return;
+    if ((editingZoneData.position_type === 'BEFORE' || editingZoneData.position_type === 'AFTER') && !editingZoneData.reference_zone_id) {
+      alert(`Please select which existing zone to place "${editingZoneData.name.trim()}" ${editingZoneData.position_type.toLowerCase()}.`);
+      return;
+    }
     try {
       setEditZoneSubmitting(true);
-      const updated = await api.put(`/zones/${editingZoneData.id}`, {
+      const payload = {
         name: editingZoneData.name.trim(),
         address: editingZoneData.address?.trim() || '',
-        route_order: parseInt(editingZoneData.route_order, 10) || 0
-      });
+        route_id: editingZoneData.route_id ? parseInt(editingZoneData.route_id, 10) : null
+      };
+      if (editingZoneData.position_type && editingZoneData.position_type !== 'KEEP') {
+        payload.position_type = editingZoneData.position_type;
+        if (editingZoneData.position_type === 'BEFORE' || editingZoneData.position_type === 'AFTER') {
+          payload.reference_zone_id = parseInt(editingZoneData.reference_zone_id, 10);
+        }
+      } else if (editingZoneData.route_order !== '' && editingZoneData.route_order !== null && editingZoneData.route_order !== undefined) {
+        payload.route_order = parseInt(editingZoneData.route_order, 10) || 0;
+      }
+      const updated = await api.put(`/zones/${editingZoneData.id}`, payload);
       const freshZones = await api.get('/zones');
       setZones(freshZones || []);
       setShowEditZoneModal(false);
@@ -765,7 +822,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     }
 
     if (routeSortOrder === 'ROUTE_ORDER') {
-      list.sort((a, b) => (a.route_order || 0) - (b.route_order || 0));
+      list.sort(compareZonesByOrder);
     } else if (routeSortOrder === 'NAME') {
       list.sort((a, b) => a.name.localeCompare(b.name));
     } else if (routeSortOrder === 'PENDING') {
@@ -834,27 +891,17 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
       );
     }
 
-    // Sort by flat number / serial number
-    list.sort((a, b) => {
-      if (a.customer_serial_no && b.customer_serial_no && a.customer_serial_no !== b.customer_serial_no) {
-        return a.customer_serial_no - b.customer_serial_no;
-      }
-      return (a.flat_no || '').localeCompare(b.flat_no || '', undefined, { numeric: true });
-    });
+    // Sort by Block & Flat Number (with serial_no & name as tie-breakers)
+    list.sort(compareCustomersByFlatAndBlock);
 
     return list;
   }, [activeZone, customerCategoryTab, customerStatusFilter, deferredCustomerSearch]);
 
-  // Natural delivery queue for customers in the active zone (sorted by serial no / flat no)
+  // Natural delivery queue for customers in the active zone (sorted by Block & Flat Number)
   const zoneDeliveryQueue = useMemo(() => {
     if (!activeZone) return [];
     let list = [...activeZone.customerGroups];
-    list.sort((a, b) => {
-      if (a.customer_serial_no && b.customer_serial_no && a.customer_serial_no !== b.customer_serial_no) {
-        return a.customer_serial_no - b.customer_serial_no;
-      }
-      return (a.flat_no || '').localeCompare(b.flat_no || '', undefined, { numeric: true });
-    });
+    list.sort(compareCustomersByFlatAndBlock);
     return list;
   }, [activeZone]);
 
@@ -1447,12 +1494,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
 
       // If next zone has customers, automatically open its first customer!
       if (nextZ.customerGroups && nextZ.customerGroups.length > 0) {
-        const sortedNextCusts = [...nextZ.customerGroups].sort((a, b) => {
-          if (a.customer_serial_no && b.customer_serial_no && a.customer_serial_no !== b.customer_serial_no) {
-            return a.customer_serial_no - b.customer_serial_no;
-          }
-          return (a.flat_no || '').localeCompare(b.flat_no || '', undefined, { numeric: true });
-        });
+        const sortedNextCusts = [...nextZ.customerGroups].sort(compareCustomersByFlatAndBlock);
         const firstCust = sortedNextCusts[0];
         setSelectedCustomerId(firstCust.customer_id);
         showToast(`✓ Done with ${activeZone?.name || 'zone'}! Now in ${nextZ.name} — First customer: ${firstCust.customer_name} (${firstCust.flat_no || ''})`);
@@ -2472,7 +2514,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                 <>
                   <button
                     type="button"
-                    onClick={() => setShowAddZoneModal(true)}
+                    onClick={handleOpenAddZone}
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -5945,15 +5987,66 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
           </div>
 
           <div className="form-group">
-            <label className="form-label">Route Sequence Order</label>
-            <input
-              type="number"
-              className="form-input"
-              placeholder="e.g. 1, 2, 3..."
-              value={newZoneData.route_order}
-              onChange={(e) => setNewZoneData({ ...newZoneData, route_order: e.target.value })}
-            />
+            <label className="form-label">Assigned Route</label>
+            <select
+              className="form-select"
+              value={newZoneData.route_id}
+              onChange={(e) => setNewZoneData({ ...newZoneData, route_id: e.target.value })}
+            >
+              <option value="">No Route Assigned (Assign Later)</option>
+              {routes.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}{r.delivery_boy_name ? ` (${r.delivery_boy_name})` : ''}
+                </option>
+              ))}
+            </select>
           </div>
+
+          <div className="form-group">
+            <label className="form-label">Sequence Position in Route</label>
+            <select
+              className="form-select"
+              value={newZoneData.position_type}
+              onChange={(e) => setNewZoneData({ ...newZoneData, position_type: e.target.value })}
+            >
+              <option value="LAST">At the End (Keep existing zones unchanged)</option>
+              <option value="AFTER">After an Existing Zone...</option>
+              <option value="BEFORE">Before an Existing Zone...</option>
+              <option value="FIRST">At the Beginning (1st Stop)</option>
+            </select>
+          </div>
+
+          {(newZoneData.position_type === 'AFTER' || newZoneData.position_type === 'BEFORE') && (
+            <div className="form-group">
+              <label className="form-label">
+                {newZoneData.position_type === 'BEFORE' ? 'Place Before Which Zone? *' : 'Place After Which Zone? *'}
+              </label>
+              <select
+                className="form-select"
+                value={newZoneData.reference_zone_id}
+                onChange={(e) => {
+                  const refId = e.target.value;
+                  const refZ = zones.find((z) => String(z.id) === String(refId));
+                  setNewZoneData((prev) => ({
+                    ...prev,
+                    reference_zone_id: refId,
+                    route_id: (!prev.route_id && refZ?.route_id) ? String(refZ.route_id) : prev.route_id
+                  }));
+                }}
+                required
+              >
+                <option value="">Select existing zone...</option>
+                {[...zones]
+                  .filter((z) => !newZoneData.route_id || String(z.route_id || '') === String(newZoneData.route_id))
+                  .sort(compareZonesByOrder)
+                  .map((z) => (
+                    <option key={z.id} value={z.id}>
+                      Stop #{z.route_order || 1} — {z.name}{z.route_name ? ` (${z.route_name})` : ''}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
             <button
@@ -6007,18 +6100,67 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
           </div>
 
           <div className="form-group">
-            <label className="form-label">Route Sequence Order</label>
-            <input
-              type="number"
-              className="form-input"
-              placeholder="e.g. 1, 2, 3..."
-              value={editingZoneData.route_order}
-              onChange={(e) => setEditingZoneData({ ...editingZoneData, route_order: e.target.value })}
-            />
-            <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '4px' }}>
-              Determines stop order (1st stop, 2nd stop...) on delivery lists and daily route screens.
-            </div>
+            <label className="form-label">Assigned Route</label>
+            <select
+              className="form-select"
+              value={editingZoneData.route_id}
+              onChange={(e) => setEditingZoneData({ ...editingZoneData, route_id: e.target.value })}
+            >
+              <option value="">No Route Assigned (Assign Later)</option>
+              {routes.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}{r.delivery_boy_name ? ` (${r.delivery_boy_name})` : ''}
+                </option>
+              ))}
+            </select>
           </div>
+
+          <div className="form-group">
+            <label className="form-label">Sequence Position in Route</label>
+            <select
+              className="form-select"
+              value={editingZoneData.position_type}
+              onChange={(e) => setEditingZoneData({ ...editingZoneData, position_type: e.target.value })}
+            >
+              <option value="KEEP">Keep Current Position (Stop #{editingZoneData.route_order || 1})</option>
+              <option value="AFTER">Move After an Existing Zone...</option>
+              <option value="BEFORE">Move Before an Existing Zone...</option>
+              <option value="FIRST">Move to Beginning (1st Stop)</option>
+              <option value="LAST">Move to End (Last Stop)</option>
+            </select>
+          </div>
+
+          {(editingZoneData.position_type === 'AFTER' || editingZoneData.position_type === 'BEFORE') && (
+            <div className="form-group">
+              <label className="form-label">
+                {editingZoneData.position_type === 'BEFORE' ? 'Move Before Which Zone? *' : 'Move After Which Zone? *'}
+              </label>
+              <select
+                className="form-select"
+                value={editingZoneData.reference_zone_id}
+                onChange={(e) => {
+                  const refId = e.target.value;
+                  const refZ = zones.find((z) => String(z.id) === String(refId));
+                  setEditingZoneData((prev) => ({
+                    ...prev,
+                    reference_zone_id: refId,
+                    route_id: (!prev.route_id && refZ?.route_id) ? String(refZ.route_id) : prev.route_id
+                  }));
+                }}
+                required
+              >
+                <option value="">Select existing zone...</option>
+                {[...zones]
+                  .filter((z) => z.id !== editingZoneData.id && (!editingZoneData.route_id || String(z.route_id || '') === String(editingZoneData.route_id)))
+                  .sort(compareZonesByOrder)
+                  .map((z) => (
+                    <option key={z.id} value={z.id}>
+                      Stop #{z.route_order || 1} — {z.name}{z.route_name ? ` (${z.route_name})` : ''}
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
             <button

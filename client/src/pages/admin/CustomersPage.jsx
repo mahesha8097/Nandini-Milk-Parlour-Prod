@@ -3,6 +3,7 @@ import { api } from '../../api/client';
 import Modal from '../../components/common/Modal';
 import EmptyState from '../../components/common/EmptyState';
 import CustomerProfileModal from './CustomerProfileModal';
+import { compareCustomersByFlatAndBlock, compareZonesByOrder } from '../../utils/flatSort';
 import {
   Users,
   PlusCircle,
@@ -546,20 +547,12 @@ export default function CustomersPage({ initialOpenAdd = false }) {
       allGroups.push(unassignedGroup);
     }
 
-    // Sort zones by route_order
-    allGroups.sort((a, b) => (a.route_order || 0) - (b.route_order || 0));
+    // Sort zones by route_order/id cleanly
+    allGroups.sort(compareZonesByOrder);
 
     return allGroups.map((g) => {
-      // Sort customers within zone by serial_no, then flat_no, then name
-      const sorted = [...g.customers].sort((a, b) => {
-        if (a.serial_no && b.serial_no && a.serial_no !== b.serial_no) {
-          return a.serial_no - b.serial_no;
-        }
-        if (a.flat_no && b.flat_no) {
-          return a.flat_no.localeCompare(b.flat_no, undefined, { numeric: true });
-        }
-        return (a.name || '').localeCompare(b.name || '');
-      });
+      // Sort customers within zone by Block & Flat Number (with serial_no & name as tie-breakers)
+      const sorted = [...g.customers].sort(compareCustomersByFlatAndBlock);
 
       const totalAdvance = sorted.reduce((sum, c) => sum + (c.advance_balance || 0), 0);
       const totalPending = sorted.reduce((sum, c) => sum + (c.pending_balance || 0), 0);
@@ -667,7 +660,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
       notes: '',
       advance_balance: 0,
       initial_advance: 0,
-      serial_no: customers.length > 0 ? Math.max(...customers.map((c) => c.serial_no || 0), 0) + 1 : 1,
+      serial_no: '',
       delivery_charge_type: 'STANDARD',
       custom_delivery_charges: { '0.5': 2, '1.0': 2, '1.5': 3, '2.0': 4, '2.5': 5, '3.0': 6 }
     });
@@ -2917,12 +2910,12 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                 type="number"
                 min="1"
                 className="form-input"
-                placeholder="e.g. 1, 2, 3..."
+                placeholder="Auto (by Block & Flat)"
                 value={formData.serial_no || ''}
                 onChange={(e) => setFormData({ ...formData, serial_no: e.target.value === '' ? '' : parseInt(e.target.value, 10) || 0 })}
               />
               <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '2px' }}>
-                Delivery boy sequence order (1st house, 2nd house...).
+                Leave blank to auto-sequence inside the zone by Block & Flat Number.
               </div>
             </div>
 

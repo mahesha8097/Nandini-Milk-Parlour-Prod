@@ -3,6 +3,7 @@ import { api } from '../../api/client';
 import Modal from '../../components/common/Modal';
 import EmptyState from '../../components/common/EmptyState';
 import CustomerProfileModal from './CustomerProfileModal';
+import { compareCustomersByFlatAndBlock, compareZonesByOrder } from '../../utils/flatSort';
 import {
   Building2,
   Users,
@@ -121,7 +122,15 @@ export default function ZonesPage({ onNavigate }) {
   // Modals for Zones
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
-  const [zoneForm, setZoneForm] = useState({ id: null, name: '', address: '', route_order: '', route_id: '' });
+  const [zoneForm, setZoneForm] = useState({
+    id: null,
+    name: '',
+    address: '',
+    route_order: '',
+    route_id: '',
+    position_type: 'LAST',
+    reference_zone_id: ''
+  });
   const [savingZone, setSavingZone] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -202,19 +211,11 @@ export default function ZonesPage({ onNavigate }) {
     const list = Array.from(map.values());
     if (unassignedGroup.customers.length > 0) list.push(unassignedGroup);
 
-    list.sort((a, b) => (a.route_order || 0) - (b.route_order || 0));
+    list.sort(compareZonesByOrder);
 
     return list.map((g) => {
-      // Sort customers by serial_no, flat_no, name
-      const sorted = [...g.customers].sort((a, b) => {
-        if (a.serial_no && b.serial_no && a.serial_no !== b.serial_no) {
-          return a.serial_no - b.serial_no;
-        }
-        if (a.flat_no && b.flat_no) {
-          return a.flat_no.localeCompare(b.flat_no, undefined, { numeric: true });
-        }
-        return (a.name || '').localeCompare(b.name || '');
-      });
+      // Sort customers by Block & Flat Number (with serial_no & name as tie-breakers)
+      const sorted = [...g.customers].sort(compareCustomersByFlatAndBlock);
 
       const totalSubscriptions = sorted.reduce((sum, c) => sum + (c.subscriptions?.length || 0), 0);
       const totalAdvance = sorted.reduce((sum, c) => sum + (c.advance_balance || 0), 0);
@@ -266,13 +267,26 @@ export default function ZonesPage({ onNavigate }) {
   }, [activeZone, customerSearch]);
 
   // Zone CRUD
+  const sortedZonesForPicker = useMemo(() => {
+    const base = [...zones].sort(compareZonesByOrder);
+    if (zoneForm.route_id) {
+      const targetR = String(zoneForm.route_id);
+      const matching = base.filter((z) => String(z.route_id || '') === targetR && z.id !== zoneForm.id);
+      if (matching.length > 0) return matching;
+    }
+    return base.filter((z) => z.id !== zoneForm.id);
+  }, [zones, zoneForm.route_id, zoneForm.id]);
+
   const handleOpenCreateModal = () => {
+    const initialRouteId = routeFilter !== 'ALL' && routeFilter !== 'UNASSIGNED' ? routeFilter : '';
     setZoneForm({
       id: null,
       name: '',
       address: '',
-      route_order: zones.length + 1,
-      route_id: routeFilter !== 'ALL' && routeFilter !== 'UNASSIGNED' ? routeFilter : ''
+      route_order: '',
+      route_id: initialRouteId,
+      position_type: 'LAST',
+      reference_zone_id: ''
     });
     setFormError('');
     setIsCreateModalOpen(true);
@@ -284,10 +298,21 @@ export default function ZonesPage({ onNavigate }) {
       name: zone.name,
       address: zone.address || '',
       route_order: zone.route_order !== undefined && zone.route_order !== null ? zone.route_order : '',
-      route_id: zone.route_id ? String(zone.route_id) : ''
+      route_id: zone.route_id ? String(zone.route_id) : '',
+      position_type: 'KEEP',
+      reference_zone_id: ''
     });
     setFormError('');
     setIsEditModalOpen(true);
+  };
+
+  const handleReferenceZoneChange = (refId) => {
+    const refZ = zones.find((z) => String(z.id) === String(refId));
+    setZoneForm((prev) => ({
+      ...prev,
+      reference_zone_id: refId,
+      route_id: (!prev.route_id && refZ?.route_id) ? String(refZ.route_id) : prev.route_id
+    }));
   };
 
   const handleSaveZone = async (e) => {
@@ -296,24 +321,32 @@ export default function ZonesPage({ onNavigate }) {
       setFormError('Zone/Apartment name is required.');
       return;
     }
+    if ((zoneForm.position_type === 'BEFORE' || zoneForm.position_type === 'AFTER') && !zoneForm.reference_zone_id) {
+      setFormError(`Please select which existing zone to place "${zoneForm.name.trim()}" ${zoneForm.position_type.toLowerCase()}.`);
+      return;
+    }
     try {
       setSavingZone(true);
       setFormError('');
+      const payload = {
+        name: zoneForm.name.trim(),
+        address: zoneForm.address.trim(),
+        route_id: zoneForm.route_id ? parseInt(zoneForm.route_id, 10) : null
+      };
+      if (zoneForm.position_type && zoneForm.position_type !== 'KEEP') {
+        payload.position_type = zoneForm.position_type;
+        if (zoneForm.position_type === 'BEFORE' || zoneForm.position_type === 'AFTER') {
+          payload.reference_zone_id = parseInt(zoneForm.reference_zone_id, 10);
+        }
+      } else if (zoneForm.route_order !== '' && zoneForm.route_order !== null && zoneForm.route_order !== undefined) {
+        payload.route_order = parseInt(zoneForm.route_order, 10) || 0;
+      }
+
       if (zoneForm.id) {
-        await api.put(`/zones/${zoneForm.id}`, {
-          name: zoneForm.name.trim(),
-          address: zoneForm.address.trim(),
-          route_order: parseInt(zoneForm.route_order, 10) || 0,
-          route_id: zoneForm.route_id ? parseInt(zoneForm.route_id, 10) : null
-        });
+        await api.put(`/zones/${zoneForm.id}`, payload);
         setIsEditModalOpen(false);
       } else {
-        await api.post('/zones', {
-          name: zoneForm.name.trim(),
-          address: zoneForm.address.trim(),
-          route_order: parseInt(zoneForm.route_order, 10) || 0,
-          route_id: zoneForm.route_id ? parseInt(zoneForm.route_id, 10) : null
-        });
+        await api.post('/zones', payload);
         setIsCreateModalOpen(false);
       }
       await fetchData();
@@ -812,14 +845,34 @@ export default function ZonesPage({ onNavigate }) {
               </span>
 
               {activeZone.type === 'ZONE' && (
-                <button
-                  type="button"
-                  onClick={() => handleOpenEditModal(activeZone)}
-                  className="btn btn-outline btn-sm"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                >
-                  <Edit2 size={14} /> Edit Zone Details
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        setLoading(true);
+                        await api.post(`/zones/${activeZone.id}/resequence-customers`);
+                        await fetchData();
+                      } catch (err) {
+                        alert(err.message || 'Failed to sync sequence');
+                        setLoading(false);
+                      }
+                    }}
+                    className="btn btn-outline btn-sm"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                    title="Update saved drop numbers (1..N) to match Block & Flat order"
+                  >
+                    <Sparkles size={14} color="#2563eb" /> Sync Seq # to Flat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEditModal(activeZone)}
+                    className="btn btn-outline btn-sm"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    <Edit2 size={14} /> Edit Zone Details
+                  </button>
+                </>
               )}
 
               {onNavigate && (
@@ -1023,18 +1076,42 @@ export default function ZonesPage({ onNavigate }) {
           </div>
 
           <div className="form-group">
-            <label className="form-label">Route Sequence Order</label>
-            <input
-              type="number"
-              className="form-input"
-              placeholder="e.g. 1, 2, 3..."
-              value={zoneForm.route_order}
-              onChange={(e) => setZoneForm({ ...zoneForm, route_order: e.target.value })}
-            />
+            <label className="form-label">Sequence Position in Route</label>
+            <select
+              className="form-select"
+              value={zoneForm.position_type}
+              onChange={(e) => setZoneForm({ ...zoneForm, position_type: e.target.value })}
+            >
+              <option value="LAST">At the End (Keep all existing zones unchanged)</option>
+              <option value="AFTER">After an Existing Zone...</option>
+              <option value="BEFORE">Before an Existing Zone...</option>
+              <option value="FIRST">At the Beginning (1st Stop)</option>
+            </select>
             <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '4px' }}>
-              Determines delivery stop order (1st apartment, 2nd apartment...) on the delivery run.
+              Place this zone cleanly before or after any existing zone without scrambling other stops.
             </div>
           </div>
+
+          {(zoneForm.position_type === 'AFTER' || zoneForm.position_type === 'BEFORE') && (
+            <div className="form-group">
+              <label className="form-label">
+                {zoneForm.position_type === 'BEFORE' ? 'Place Before Which Zone? *' : 'Place After Which Zone? *'}
+              </label>
+              <select
+                className="form-select"
+                value={zoneForm.reference_zone_id}
+                onChange={(e) => handleReferenceZoneChange(e.target.value)}
+                required
+              >
+                <option value="">Select existing zone...</option>
+                {sortedZonesForPicker.map((z) => (
+                  <option key={z.id} value={z.id}>
+                    Stop #{z.route_order || 1} — {z.name}{z.route_name ? ` (${z.route_name})` : ' (Unassigned)'}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
             <button
@@ -1111,15 +1188,40 @@ export default function ZonesPage({ onNavigate }) {
           </div>
 
           <div className="form-group">
-            <label className="form-label">Route Sequence Order</label>
-            <input
-              type="number"
-              className="form-input"
-              placeholder="e.g. 1, 2, 3..."
-              value={zoneForm.route_order}
-              onChange={(e) => setZoneForm({ ...zoneForm, route_order: e.target.value })}
-            />
+            <label className="form-label">Sequence Position in Route</label>
+            <select
+              className="form-select"
+              value={zoneForm.position_type}
+              onChange={(e) => setZoneForm({ ...zoneForm, position_type: e.target.value })}
+            >
+              <option value="KEEP">Keep Current Position (Stop #{zoneForm.route_order || 1})</option>
+              <option value="AFTER">Move After an Existing Zone...</option>
+              <option value="BEFORE">Move Before an Existing Zone...</option>
+              <option value="FIRST">Move to Beginning (1st Stop)</option>
+              <option value="LAST">Move to End (Last Stop)</option>
+            </select>
           </div>
+
+          {(zoneForm.position_type === 'AFTER' || zoneForm.position_type === 'BEFORE') && (
+            <div className="form-group">
+              <label className="form-label">
+                {zoneForm.position_type === 'BEFORE' ? 'Move Before Which Zone? *' : 'Move After Which Zone? *'}
+              </label>
+              <select
+                className="form-select"
+                value={zoneForm.reference_zone_id}
+                onChange={(e) => handleReferenceZoneChange(e.target.value)}
+                required
+              >
+                <option value="">Select existing zone...</option>
+                {sortedZonesForPicker.map((z) => (
+                  <option key={z.id} value={z.id}>
+                    Stop #{z.route_order || 1} — {z.name}{z.route_name ? ` (${z.route_name})` : ' (Unassigned)'}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '16px' }}>
             <button

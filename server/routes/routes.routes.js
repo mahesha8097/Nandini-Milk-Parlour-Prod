@@ -43,7 +43,7 @@ router.get('/', verifyToken, async (req, res) => {
                (SELECT COUNT(*) FROM customers c WHERE c.zone_id = z.id AND c.status = 'ACTIVE' AND COALESCE(c.agent_id, 1) = ?) as customer_count
         FROM zones z
         WHERE COALESCE(z.agent_id, 1) = ?
-        ORDER BY z.route_order ASC, z.name ASC
+        ORDER BY z.route_order ASC, z.id ASC, z.name ASC
       `).all(agentId, agentId)
     ]);
 
@@ -105,7 +105,7 @@ router.get('/:id', verifyToken, async (req, res) => {
              (SELECT COUNT(*) FROM customers c WHERE c.zone_id = z.id AND c.status = 'ACTIVE' AND COALESCE(c.agent_id, 1) = ?) as customer_count
       FROM zones z
       WHERE z.route_id = ? AND COALESCE(z.agent_id, 1) = ?
-      ORDER BY z.route_order ASC, z.name ASC
+      ORDER BY z.route_order ASC, z.id ASC, z.name ASC
     `).all(agentId, routeId, agentId);
 
     // Available zones (unassigned or assigned to other routes) for Admin management

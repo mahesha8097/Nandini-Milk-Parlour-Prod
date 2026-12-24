@@ -3,6 +3,7 @@ import { api } from '../../api/client';
 import Modal from '../../components/common/Modal';
 import EmptyState from '../../components/common/EmptyState';
 import CustomerProfileModal from './CustomerProfileModal';
+import { compareCustomersByFlatAndBlock } from '../../utils/flatSort';
 import {
   Route as RouteIcon,
   Building2,
@@ -144,7 +145,7 @@ export default function RoutesPage({ onNavigate }) {
       try {
         setLoadingZoneCustomers(true);
         const res = await api.get('/customers', { params: { zone_id: zoneId } });
-        const filtered = Array.isArray(res) ? res.filter(c => String(c.zone_id) === String(zoneId)) : [];
+        const filtered = (Array.isArray(res) ? res.filter(c => String(c.zone_id) === String(zoneId)) : []).sort(compareCustomersByFlatAndBlock);
         setZoneCustomers(prev => ({ ...prev, [zoneId]: filtered }));
       } catch (err) {
         console.error('Fetch zone customers error:', err);
@@ -186,7 +187,7 @@ export default function RoutesPage({ onNavigate }) {
       }
       if (expandedZoneId) {
         const res = await api.get('/customers', { params: { zone_id: expandedZoneId } });
-        const filtered = Array.isArray(res) ? res.filter(c => String(c.zone_id) === String(expandedZoneId)) : [];
+        const filtered = (Array.isArray(res) ? res.filter(c => String(c.zone_id) === String(expandedZoneId)) : []).sort(compareCustomersByFlatAndBlock);
         setZoneCustomers(prev => ({ ...prev, [expandedZoneId]: filtered }));
       }
       await fetchData();

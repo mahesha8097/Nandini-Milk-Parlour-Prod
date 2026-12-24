@@ -4,6 +4,7 @@ const db = require('../config/db');
 const { requireAdmin, verifyToken } = require('../middleware/auth');
 const { calculateDeliveryChargesForCustomerDay } = require('../services/deliveryChargeService');
 const { getLocalDateString } = require('../utils/dateUtils');
+const { compareCustomersByFlatAndBlock } = require('../utils/flatSort');
 const {
   checkCorrectionFinancialSafety,
   correctDelivery,
@@ -647,24 +648,19 @@ router.get('/', verifyToken, async (req, res) => {
           zone_id: bCust.zone_id || null,
           zone_name: bCust.zone_name || 'Bulk & Hotel Orders',
           zone_address: bCust.zone_address || '',
+          zone_route_order: bCust.zone_route_order || 0,
           flat_no: bCust.flat_no || ''
         });
       }
     }
 
-    // Sort deliveries according to delivery sequence (serial_no)
+    // Sort deliveries by Zone route order, then strictly by Block & Flat Number inside each zone
     deliveries.sort((a, b) => {
-      const aSerial = a.customer_serial_no || a.serial_no || 0;
-      const bSerial = b.customer_serial_no || b.serial_no || 0;
-      if (aSerial > 0 && bSerial > 0 && aSerial !== bSerial) {
-        return aSerial - bSerial;
-      }
-      if (aSerial > 0 && bSerial === 0) return -1;
-      if (aSerial === 0 && bSerial > 0) return 1;
-      const aRoute = a.customer_route || '';
-      const bRoute = b.customer_route || '';
-      if (aRoute !== bRoute) return aRoute.localeCompare(bRoute);
-      return (a.customer_name || '').localeCompare(b.customer_name || '');
+      const zOrderDiff = (Number(a.zone_route_order) || 999999) - (Number(b.zone_route_order) || 999999);
+      if (zOrderDiff !== 0) return zOrderDiff;
+      const zIdDiff = (Number(a.zone_id) || 999999) - (Number(b.zone_id) || 999999);
+      if (zIdDiff !== 0) return zIdDiff;
+      return compareCustomersByFlatAndBlock(a, b);
     });
 
     // Attach payments recorded for targetDate (already fetched in parallel above)

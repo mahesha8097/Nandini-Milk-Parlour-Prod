@@ -8,6 +8,7 @@ const {
   isCustomerAuthorized
 } = require('../services/routeAuthService');
 const { calculateDeliveryChargesForCustomerDay } = require('../services/deliveryChargeService');
+const { compareCustomersByFlatAndBlock, resequenceZoneCustomersByFlat } = require('../utils/flatSort');
 
 const path = require('path');
 const fs = require('fs');
@@ -252,6 +253,15 @@ router.get('/', verifyToken, async (req, res) => {
         subscriptions: subs,
         coupon_breakdown: cBreakdown
       };
+    });
+
+    // Sort zones by route_order/id, and customers within each zone strictly by Block & Flat Number
+    enrichedCustomers.sort((a, b) => {
+      const zOrderDiff = (Number(a.zone_route_order) || 999999) - (Number(b.zone_route_order) || 999999);
+      if (zOrderDiff !== 0) return zOrderDiff;
+      const zIdDiff = (Number(a.zone_id) || 999999) - (Number(b.zone_id) || 999999);
+      if (zIdDiff !== 0) return zIdDiff;
+      return compareCustomersByFlatAndBlock(a, b);
     });
 
     res.json(enrichedCustomers);
@@ -524,9 +534,11 @@ router.post('/', requireAdmin, async (req, res) => {
 
     const initAdvance = parseFloat(initial_advance || 0);
     const agentId = req.agentId || 1;
+    const parsedZoneId = zone_id ? parseInt(zone_id, 10) || null : null;
+    const hasExplicitSerial = serial_no !== undefined && serial_no !== '' && serial_no !== null && parseInt(serial_no, 10) > 0;
 
-    let assignedSerial = serial_no !== undefined && serial_no !== '' && serial_no !== null ? parseInt(serial_no) || 0 : 0;
-    if (!assignedSerial && delivery_boy_id) {
+    let assignedSerial = hasExplicitSerial ? parseInt(serial_no, 10) || 0 : 0;
+    if (!assignedSerial && !parsedZoneId && delivery_boy_id) {
       try {
         const maxRow = await db.prepare('SELECT COALESCE(MAX(serial_no), 0) + 1 as next_seq FROM customers WHERE delivery_boy_id = ? AND agent_id = ?').get(delivery_boy_id, agentId);
         assignedSerial = maxRow ? maxRow.next_seq : 1;
@@ -553,7 +565,6 @@ router.post('/', requireAdmin, async (req, res) => {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
       `);
 
-      const parsedZoneId = zone_id ? parseInt(zone_id, 10) || null : null;
       const cleanFlatNo = flat_no ? flat_no.trim() : null;
 
       let assignedRouteName = route || '';
@@ -624,6 +635,14 @@ router.post('/', requireAdmin, async (req, res) => {
             advance_balance_after, pending_balance_after, description, created_at
           ) VALUES (?, date('now', 'localtime'), 'ADVANCE_DEPOSITED', 'INIT', 0, ?, ?, 0, 'Opening Advance Balance', datetime('now', 'localtime'))
         `).run(newCustomerId, initAdvance, initAdvance);
+      }
+
+      if (parsedZoneId && !hasExplicitSerial) {
+        try {
+          await resequenceZoneCustomersByFlat(parsedZoneId, agentId);
+        } catch (seqSyncErr) {
+          console.warn('Auto zone flat resequence notice:', seqSyncErr.message);
+        }
       }
 
       const created = await db.prepare('SELECT * FROM customers WHERE id = ?').get(newCustomerId);
@@ -715,6 +734,11 @@ router.put('/:id', requireAdmin, async (req, res) => {
 
     const oldAdvance = parseFloat(existing.advance_balance || 0);
     const newAdvance = isNaN(targetAdvance) ? oldAdvance : targetAdvance;
+
+    const oldZoneId = existing.zone_id ? parseInt(existing.zone_id, 10) || null : null;
+    const oldFlatNo = existing.flat_no || null;
+    const hasExplicitSerialUpdate = serial_no !== undefined && serial_no !== null && serial_no !== '' &&
+      Number(parseInt(serial_no, 10) || 0) !== Number(existing.serial_no || 0);
 
     const newSerial = serial_no !== undefined && serial_no !== null && serial_no !== ''
       ? (parseInt(serial_no, 10) || 0)
@@ -835,6 +859,20 @@ router.put('/:id', requireAdmin, async (req, res) => {
         );
       } catch (ledgerErr) {
         console.warn('Customer ledger adjustment notice:', ledgerErr.message);
+      }
+    }
+
+    if (!hasExplicitSerialUpdate && (newZoneId !== oldZoneId || newFlatNo !== oldFlatNo)) {
+      const custAgentId = existing.agent_id || req.agentId || 1;
+      try {
+        if (newZoneId) {
+          await resequenceZoneCustomersByFlat(newZoneId, custAgentId);
+        }
+        if (oldZoneId && oldZoneId !== newZoneId) {
+          await resequenceZoneCustomersByFlat(oldZoneId, custAgentId);
+        }
+      } catch (seqSyncErr) {
+        console.warn('Customer update flat resequence notice:', seqSyncErr.message);
       }
     }
 

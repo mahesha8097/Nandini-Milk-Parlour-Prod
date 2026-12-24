@@ -4,6 +4,7 @@ const db = require('../config/db');
 const { requireAdmin, verifyToken } = require('../middleware/auth');
 const { calculateDeliveryChargesForCustomerDay } = require('../services/deliveryChargeService');
 const { getLocalDateString } = require('../utils/dateUtils');
+const { compareCustomersByFlatAndBlock } = require('../utils/flatSort');
 
 /**
  * Recalculate and update pending delivery record for a customer on a given date
@@ -358,6 +359,15 @@ router.get('/', verifyToken, async (req, res) => {
     outerQuery += ` ORDER BY COALESCE(q.zone_route_order, 999) ASC, q.zone_name ASC, q.flat_no ASC, q.customer_serial_no ASC, q.customer_name ASC, q.product_name ASC`;
 
     const items = await db.prepare(outerQuery).all(...outerParams);
+    (items || []).sort((a, b) => {
+      const zOrderDiff = (Number(a.zone_route_order) || 999) - (Number(b.zone_route_order) || 999);
+      if (zOrderDiff !== 0) return zOrderDiff;
+      const zNameCmp = String(a.zone_name || '').localeCompare(String(b.zone_name || ''));
+      if (zNameCmp !== 0) return zNameCmp;
+      const custCmp = compareCustomersByFlatAndBlock(a, b);
+      if (custCmp !== 0) return custCmp;
+      return String(a.product_name || '').localeCompare(String(b.product_name || ''));
+    });
     res.json(items);
   } catch (err) {
     console.error('Fetch daily requirements error:', err);
