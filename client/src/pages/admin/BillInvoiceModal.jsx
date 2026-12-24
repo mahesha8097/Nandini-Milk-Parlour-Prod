@@ -660,8 +660,8 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
                     </div>
                   </div>
 
-                  <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontSize: '0.85rem', fontWeight: '800', color: '#0f172a' }}>
+                  <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                    <div style={{ fontSize: '0.85rem', fontWeight: '800', color: '#0f172a', whiteSpace: 'nowrap' }}>
                       Invoice No: <span style={{ color: '#0054a6' }}>{bill.bill_number}</span>
                     </div>
                     <div style={{ fontSize: '0.78rem', color: '#475569', marginTop: '2px' }}>
@@ -818,131 +818,6 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
             </span>
             <span style={{ fontWeight: '600' }}>₹{productSubtotal.toFixed(2)}</span>
           </div>
-
-          {/* Customer & Delivery Information */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', padding: '10px 12px', background: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0', marginBottom: '14px' }}>
-            <div>
-              <div style={{ fontSize: '0.7rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>BILL TO:</div>
-              <div style={{ fontSize: '0.9rem', fontWeight: '800', color: '#0f172a', marginTop: '2px' }}>{bill.customer_name}</div>
-              <div style={{ fontSize: '0.78rem', color: '#475569' }}>Contact: {bill.customer_phone}</div>
-              <div style={{ fontSize: '0.78rem', color: '#475569' }}>Address: {bill.customer_address}</div>
-            </div>
-
-            <div style={{ textAlign: 'right' }}>
-              <div style={{ fontSize: '0.7rem', fontWeight: '800', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.04em' }}>DELIVERY DETAILS:</div>
-              <div style={{ fontSize: '0.78rem', color: '#475569', marginTop: '2px' }}>
-                Route: <strong>{bill.route || 'General Delivery'}</strong>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', color: '#dc2626', marginBottom: '3px', fontWeight: '700' }}>
-                <span>{isDeliveredBill ? 'Delivered Milk Deducted:' : (isPrepaidBill ? 'Advance Settled / Deducted:' : 'Delivered Milk Deducted:')}</span>
-                <span>₹{advanceAdjusted.toFixed(2)}</span>
-              </div>
-              <div style={{ fontSize: '0.78rem', color: '#475569' }}>
-                Plan: <strong>{bill.billing_type === 'PREPAID' ? 'Prepaid (Advance)' : (bill.billing_type === 'WEEKLY' ? 'Weekly' : 'Postpaid')}</strong>
-              </div>
-              <div style={{ fontSize: '0.78rem', color: '#475569' }}>
-                Schedule: <strong style={{ color: '#0054a6' }}>{bill.total_deliveries_count ? `${bill.total_deliveries_count} Scheduled Days` : 'Monthly'}</strong>
-                {items[0]?.custom_days ? ` (${items[0].custom_days})` : (items[0]?.frequency && items[0]?.frequency !== 'DAILY' ? ` (${items[0].frequency})` : '')}
-              </div>
-            </div>
-          </div>
-
-          {/* Product Item Table (NO GST, Includes MRP & Effective PRICE) */}
-          <div style={{ marginBottom: '8px', overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-            <table style={{ width: '100%', minWidth: '500px', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
-              <thead>
-                <tr style={{ background: '#f1f5f9', borderTop: '1px solid #cbd5e1', borderBottom: '2px solid #cbd5e1' }}>
-                  <th style={{ padding: '6px 8px', textAlign: 'center', width: '36px' }}>#</th>
-                  <th style={{ padding: '6px 8px', textAlign: 'left' }}>ITEM & SCHEDULE</th>
-                  <th style={{ padding: '6px 8px', textAlign: 'center', width: '70px' }}>QUANTITY</th>
-                  <th style={{ padding: '6px 8px', textAlign: 'center', width: '65px' }}>UNIT</th>
-                  <th style={{ padding: '6px 8px', textAlign: 'right', width: '75px' }}>MRP (₹)</th>
-                  <th style={{ padding: '6px 8px', textAlign: 'right', width: '80px' }}>PRICE (₹)</th>
-                  <th style={{ padding: '6px 8px', textAlign: 'right', width: '90px' }}>AMOUNT (₹)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((item, idx) => {
-                  const itemName = item.product_name || item.product_name_snapshot || item.productName || item.name || 'Milk Product';
-                  const unitLabel = item.variant_label || item.variant_snapshot || item.variantLabel || 'Pkt';
-                  const daysCount = Number(item.days_active_in_month || item.scheduled_days_count || item.itemDays || item.days || (item.selected_days || item.selectedDays || []).length || bill.total_deliveries_count || 1);
-                  const perDayQty = Number(item.quantity_per_day || item.quantity || 1);
-                  const qty = Number(item.total_quantity || item.totalQty || (perDayQty * daysCount) || 1);
-                  const baseMrp = Number(item.unit_price ?? item.unit_price_snapshot ?? item.unitPrice ?? item.selling_price ?? item.sellingPrice ?? 0);
-                  const productAmount = Number(item.milkSubtotal ?? item.product_subtotal ?? (baseMrp * qty)) || parseFloat((baseMrp * qty).toFixed(2));
-
-                  return (
-                    <tr key={idx} style={{ borderBottom: '1px solid #e2e8f0' }}>
-                      <td style={{ padding: '6px 8px', textAlign: 'center', color: '#64748b' }}>{idx + 1}</td>
-                      <td style={{ padding: '6px 8px', fontWeight: '600' }}>
-                        <div style={{ color: '#0f172a' }}>{itemName}</div>
-                        <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '2px', fontWeight: 'normal', display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
-                          <span style={{ background: '#f1f5f9', padding: '1px 5px', borderRadius: '4px', border: '1px solid #e2e8f0', color: '#0054a6', fontWeight: '700' }}>
-                            📅 {item.days_active_in_month ? `${item.days_active_in_month} Scheduled Days` : (item.itemDays ? `${item.itemDays} Scheduled Days` : (item.days ? `${item.days} Scheduled Days` : (item.delivered_days_count ? `${item.delivered_days_count} Delivered Days` : (bill.total_deliveries_count ? `${bill.total_deliveries_count} Days` : 'Scheduled'))))}
-                          </span>
-                          <span>
-                            ({perDayQty} {unitLabel}/day)
-                          </span>
-                          {item.custom_days && (
-                            <span style={{ color: '#059669', fontWeight: '700' }}>• {item.custom_days}</span>
-                          )}
-                          {item.frequency && item.frequency !== 'DAILY' && !item.custom_days && (
-                            <span style={{ color: '#059669', fontWeight: '700' }}>• {item.frequency}</span>
-                          )}
-                        </div>
-                      </td>
-                      <td style={{ padding: '6px 8px', textAlign: 'center', fontWeight: '700' }}>{qty}</td>
-                      <td style={{ padding: '6px 8px', textAlign: 'center', color: '#64748b' }}>{unitLabel}</td>
-                      <td style={{ padding: '6px 8px', textAlign: 'right' }}>{baseMrp.toFixed(2)}</td>
-                      <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: '600' }}>{baseMrp.toFixed(2)}</td>
-                      <td style={{ padding: '6px 8px', textAlign: 'right', fontWeight: '700' }}>{productAmount.toFixed(2)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Delivery Schedule Bar */}
-          <div style={{
-            marginTop: '-2px',
-            marginBottom: '14px',
-            padding: '6px 10px',
-            background: '#f8fafc',
-            border: '1px solid #e2e8f0',
-            borderRadius: '4px',
-            fontSize: '0.74rem',
-            color: '#334155',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '6px'
-          }}>
-            <div>
-              🗓️ <strong>Delivery Schedule:</strong> {bill.total_deliveries_count || 30} Scheduled Days for <strong>{bill.billing_month}</strong>
-              {items[0]?.custom_days ? ` • Days: ${items[0].custom_days}` : (items[0]?.frequency === 'DAILY' ? ' • Daily Delivery' : '')}
-            </div>
-            <div style={{ color: '#0054a6', fontWeight: '700' }}>
-              {(() => {
-                const totalLitres = items.reduce((sum, it) => {
-                  const q = Number(it.total_quantity || it.quantity) || 0;
-                  const v = Number(it.unit_volume_litres || it.unit_volume_litres_snapshot) || (String(it.variant_label || it.variant_snapshot || '').toLowerCase().includes('1 l') || String(it.variant_label || it.variant_snapshot || '').toLowerCase().includes('1l') ? 1.0 : 0.5);
-                  return sum + (q * v);
-                }, 0);
-                const totalPkts = items.reduce((s, it) => s + (Number(it.total_quantity || it.quantity) || 0), 0);
-                return totalLitres > 0 ? `Total: ${totalLitres} Litres (${totalPkts} pkts)` : `Total: ${totalPkts} packets`;
-              })()}
-            </div>
-          </div>
-
-          {/* Advance Deduction Banner if applicable */}
-          {advanceAdjusted > 0 && (
-            <div style={{ marginBottom: '12px', padding: '8px 12px', background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '4px', fontSize: '0.75rem', color: '#065f46', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>✓ <strong>Advance Settled:</strong> ₹{advanceAdjusted.toFixed(2)} {isDeliveredBill ? `for ${bill.total_deliveries_count || ''} delivered items has been deducted from advance deposit.` : (isPrepaidBill ? 'has been settled from advance deposit for scheduled deliveries.' : 'for delivered milk has been deducted from advance deposit.')}</span>
-              <span>Customer Remaining Advance: <strong>₹{remainingAdvance.toFixed(2)}</strong></span>
-            </div>
-          )}
 
           {deliveryChargesTotal > 0 && (
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', marginBottom: '4px', color: '#0369a1' }}>
