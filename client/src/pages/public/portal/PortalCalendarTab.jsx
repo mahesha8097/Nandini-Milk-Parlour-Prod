@@ -522,7 +522,7 @@ export default function PortalCalendarTab({
         {activeListDays.length === 0 ? (
           <div style={{ padding: '24px', textAlign: 'center', fontSize: '0.84rem', color: t.textMuted }}>
             {listMode === 'upcoming'
-              ? 'No upcoming scheduled deliveries found for the next 30 days.'
+              ? 'No upcoming scheduled deliveries found for this month.'
               : 'No delivery history found for the selected statement period.'}
           </div>
         ) : (

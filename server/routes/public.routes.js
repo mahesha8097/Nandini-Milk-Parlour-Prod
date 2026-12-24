@@ -1441,7 +1441,11 @@ router.get('/portal', requirePortalToken, async (req, res) => {
     const calMonthDays = new Date(cy, cm, 0).getDate();
     const calStart = `${targetCalYm}-01`;
     const calEnd = `${targetCalYm}-${String(calMonthDays).padStart(2, '0')}`;
-    const upcomingEnd = addDays(todayStr, 30);
+
+    const currentYm = todayStr.slice(0, 7);
+    const [curY, curM] = currentYm.split('-').map(Number);
+    const currentMonthDays = new Date(curY, curM, 0).getDate();
+    const upcomingEnd = `${currentYm}-${String(currentMonthDays).padStart(2, '0')}`;
 
     const calendarDays = await buildCalendarScheduleRange({
       customer,

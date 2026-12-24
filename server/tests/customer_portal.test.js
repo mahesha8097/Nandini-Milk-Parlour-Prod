@@ -130,7 +130,11 @@ async function runTests() {
     if (!portalJson.portal || !Array.isArray(portalJson.portal.calendarDays) || !portalJson.portal.cutoff) {
       throw new Error('Missing portal calendar/cutoff metadata');
     }
-    console.log(`  ✓ Passed: Portal loaded without exposing IDs, advanceBalance=₹${portalJson.customer.advanceBalance}`);
+    const currentYm = todayStr.slice(0, 7);
+    if (!Array.isArray(portalJson.portal.upcomingDays) || portalJson.portal.upcomingDays.some(d => !String(d.date).startsWith(currentYm))) {
+      throw new Error(`Expected upcomingDays to include only current month (${currentYm}), got: ${JSON.stringify((portalJson.portal.upcomingDays || []).map(d => d.date))}`);
+    }
+    console.log(`  ✓ Passed: Portal loaded without exposing IDs, advanceBalance=₹${portalJson.customer.advanceBalance}, upcomingDays scoped to ${currentYm} (${portalJson.portal.upcomingDays.length} days)`);
 
     // [TEST 2] Verify invalid token returns 401
     console.log('[TEST 2] Reject tampered/invalid portal token');
