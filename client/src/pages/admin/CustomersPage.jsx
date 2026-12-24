@@ -725,13 +725,25 @@ export default function CustomersPage({ initialOpenAdd = false }) {
     if (!newZoneName.trim()) return;
     try {
       setCreatingZone(true);
+      const zoneOrderNum = parseInt(newZoneRouteOrder, 10);
       const created = await api.post('/zones', {
         name: newZoneName.trim(),
         address: newZoneAddress.trim(),
-        route_order: parseInt(newZoneRouteOrder, 10) || 0
+        route_order: !Number.isNaN(zoneOrderNum) && zoneOrderNum > 0 ? zoneOrderNum : undefined,
+        position_type: !Number.isNaN(zoneOrderNum) && zoneOrderNum > 0 ? undefined : 'LAST'
       });
       await fetchZones();
-      setFormData((prev) => ({ ...prev, zone_id: created.id }));
+      setFormData((prev) => {
+        const prevZone = zones.find((z) => String(z.id) === String(prev.zone_id));
+        const prevAutoAddr = (prevZone?.address || prevZone?.name || '').trim();
+        const createdAddr = (created.address || created.name || '').trim();
+        const shouldPrefillAddr = !editingCustomer && (!prev.address?.trim() || prev.address.trim() === prevAutoAddr);
+        return {
+          ...prev,
+          zone_id: created.id,
+          address: shouldPrefillAddr && createdAddr ? createdAddr : prev.address
+        };
+      });
       setIsCreateZoneModalOpen(false);
       setNewZoneName('');
       setNewZoneAddress('');
@@ -2568,12 +2580,25 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                       if (mb) autoDboyId = String(mb.id);
                     }
                   }
-                  setFormData((prev) => ({
-                    ...prev,
-                    zone_id: newZId,
-                    route: matchedZone?.route_name || prev.route || '',
-                    delivery_boy_id: autoDboyId || prev.delivery_boy_id || ''
-                  }));
+                  setFormData((prev) => {
+                    const prevZone = zones.find((z) => String(z.id) === String(prev.zone_id));
+                    const prevAutoAddr = (prevZone?.address || prevZone?.name || '').trim();
+                    const nextZoneAddr = (matchedZone?.address || matchedZone?.name || '').trim();
+                    const isAddrEmptyOrAuto = !prev.address?.trim() || prev.address.trim() === prevAutoAddr;
+                    let nextAddress = prev.address;
+                    if (!editingCustomer && isAddrEmptyOrAuto) {
+                      nextAddress = matchedZone ? nextZoneAddr : '';
+                    } else if (editingCustomer && !prev.address?.trim() && matchedZone) {
+                      nextAddress = nextZoneAddr;
+                    }
+                    return {
+                      ...prev,
+                      zone_id: newZId,
+                      address: nextAddress,
+                      route: matchedZone?.route_name || prev.route || '',
+                      delivery_boy_id: autoDboyId || prev.delivery_boy_id || ''
+                    };
+                  });
                 }}
               >
                 <option value="">No Zone (Unassigned / Independent)</option>
