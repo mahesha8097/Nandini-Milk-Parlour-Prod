@@ -1205,11 +1205,46 @@ async function computeLivePortalWalletSummary(customer, basePendingDue = 0, toda
     return a.seq - b.seq;
   });
 
+  let openingCarryover = 0;
+  let currentMonthPaid = 0;
+  const currentMonthEvents = [];
+
+  for (const ev of passbookEvents) {
+    if (ev.date < currentMonthStart) {
+      openingCarryover = parseFloat((openingCarryover + ev.delta).toFixed(2));
+    } else {
+      if (ev.type === 'CREDIT') {
+        currentMonthPaid = parseFloat((currentMonthPaid + ev.amount).toFixed(2));
+      }
+      currentMonthEvents.push(ev);
+    }
+  }
+
+  // Build current-month-only passbook rows starting with Last Month Advance Leftover / Prev Due (if non-zero)
+  const scopedPassbookEvents = [];
+  if (Math.abs(openingCarryover) > 0.009) {
+    scopedPassbookEvents.push({
+      id: `${currentMonthStart}-CARRYOVER`,
+      date: currentMonthStart,
+      type: openingCarryover > 0 ? 'CREDIT' : 'BILL',
+      title: openingCarryover > 0 ? 'Last Month Advance Leftover' : 'Previous Month Due',
+      subtitle: openingCarryover > 0 ? 'Carried forward from last month' : 'Pending balance carried from last month',
+      amount: Math.abs(openingCarryover),
+      delta: openingCarryover
+    });
+  }
+  for (let i = 0; i < currentMonthEvents.length; i++) {
+    scopedPassbookEvents.push({
+      id: `${currentMonthEvents[i].date}-${currentMonthEvents[i].type}-${i}`,
+      ...currentMonthEvents[i]
+    });
+  }
+
   let runningBalance = 0;
-  const historyWithBalance = passbookEvents.map((ev, idx) => {
+  const historyWithBalance = scopedPassbookEvents.map((ev) => {
     runningBalance = parseFloat((runningBalance + ev.delta).toFixed(2));
     return {
-      id: `${ev.date}-${ev.type}-${idx}`,
+      id: ev.id,
       date: ev.date,
       type: ev.type,
       title: ev.title,
@@ -1220,22 +1255,34 @@ async function computeLivePortalWalletSummary(customer, basePendingDue = 0, toda
     };
   });
 
-  const totalConsumed = parseFloat((totalDeliveredAllMonths + unloggedPastMonthsGross).toFixed(2));
+  const lastMonthLeftover = openingCarryover > 0 ? openingCarryover : 0;
   const currentMonthDelivered = parseFloat((deliveredByMonth.get(currentYm) || 0).toFixed(2));
+  const totalConsumed = parseFloat((totalDeliveredAllMonths + unloggedPastMonthsGross).toFixed(2));
   const netWallet = parseFloat((totalFunds - totalConsumed).toFixed(2));
 
   const walletBalance = netWallet > 0 ? netWallet : 0;
   const exhaustedOverdue = netWallet < 0 ? Math.abs(netWallet) : 0;
   const walletPendingDue = parseFloat(Math.max(defaultPending, exhaustedOverdue).toFixed(2));
 
+  let monthLabel = currentYm;
+  try {
+    const [cy, cm] = currentYm.split('-').map(Number);
+    monthLabel = new Date(cy, cm - 1, 1).toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+  } catch (e) {}
+
   return {
     isLivePrepaidWallet: true,
     walletBalance,
     walletPendingDue,
-    totalPaid: totalFunds,
-    totalConsumed,
+    currentMonth: currentYm,
+    currentMonthLabel: monthLabel,
+    lastMonthLeftover,
+    openingCarryover,
+    totalPaid: currentMonthPaid,
+    currentMonthPaid,
+    totalConsumed: currentMonthDelivered,
     currentMonthDelivered,
-    history: historyWithBalance.slice().reverse().slice(0, 90)
+    history: historyWithBalance.slice().reverse()
   };
 }
 

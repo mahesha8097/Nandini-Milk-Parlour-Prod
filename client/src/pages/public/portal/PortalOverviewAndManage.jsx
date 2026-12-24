@@ -216,9 +216,11 @@ export function PortalOverviewTab({
             <div style={{ fontSize: '1.35rem', fontWeight: 900, marginTop: '3px', color: advanceBalance > 0 ? '#86efac' : '#ffffff' }}>
               ₹{advanceBalance.toFixed(2)}
             </div>
-            {walletSummary?.isLivePrepaidWallet && (walletSummary.totalPaid > 0 || walletSummary.totalConsumed > 0) ? (
+            {walletSummary?.isLivePrepaidWallet && (walletSummary.lastMonthLeftover > 0 || walletSummary.totalPaid > 0 || walletSummary.totalConsumed > 0) ? (
               <div style={{ fontSize: '0.67rem', opacity: 0.9, marginTop: '2px' }}>
-                Paid ₹{Number(walletSummary.totalPaid || 0).toFixed(0)} − Delivered ₹{Number(walletSummary.totalConsumed || 0).toFixed(0)}
+                {walletSummary.lastMonthLeftover > 0
+                  ? `Prev Adv ₹${Number(walletSummary.lastMonthLeftover).toFixed(0)} + Paid ₹${Number(walletSummary.totalPaid || 0).toFixed(0)} − Deliv ₹${Number(walletSummary.totalConsumed || 0).toFixed(0)}`
+                  : `Paid ₹${Number(walletSummary.totalPaid || 0).toFixed(0)} − Delivered ₹${Number(walletSummary.totalConsumed || 0).toFixed(0)}`}
               </div>
             ) : (
               <div style={{ fontSize: '0.66rem', opacity: 0.85, marginTop: '2px' }}>
@@ -606,7 +608,7 @@ export function PortalOverviewTab({
                 <div>
                   <div style={{ fontSize: '0.95rem', fontWeight: 900 }}>Demo Wallet — Daily Passbook</div>
                   <div style={{ fontSize: '0.72rem', color: t.textSecondary }}>
-                    Every day's delivery deduction &amp; payments
+                    {walletSummary?.currentMonthLabel ? `${walletSummary.currentMonthLabel} • ` : ''}Daily deductions &amp; payments
                   </div>
                 </div>
               </div>
@@ -640,13 +642,27 @@ export function PortalOverviewTab({
                 borderBottom: `1px solid ${t.border}`
               }}>
                 <div>
-                  <div style={{ fontSize: '0.68rem', color: t.textSecondary, fontWeight: 600 }}>Total Paid</div>
+                  <div style={{ fontSize: '0.68rem', color: t.textSecondary, fontWeight: 600 }}>
+                    Paid ({walletSummary.currentMonthLabel || 'This Month'})
+                  </div>
                   <div style={{ fontSize: '0.92rem', fontWeight: 800, color: t.successText }}>
                     +₹{Number(walletSummary.totalPaid || 0).toFixed(2)}
                   </div>
+                  {Number(walletSummary.lastMonthLeftover || 0) > 0 && (
+                    <div style={{ fontSize: '0.66rem', color: t.successText, fontWeight: 700, marginTop: '1px' }}>
+                      +₹{Number(walletSummary.lastMonthLeftover).toFixed(2)} last mo. Adv
+                    </div>
+                  )}
+                  {Number(walletSummary.openingCarryover || 0) < 0 && (
+                    <div style={{ fontSize: '0.66rem', color: t.dangerText, fontWeight: 700, marginTop: '1px' }}>
+                      −₹{Math.abs(Number(walletSummary.openingCarryover)).toFixed(2)} prev due
+                    </div>
+                  )}
                 </div>
                 <div>
-                  <div style={{ fontSize: '0.68rem', color: t.textSecondary, fontWeight: 600 }}>Total Deducted</div>
+                  <div style={{ fontSize: '0.68rem', color: t.textSecondary, fontWeight: 600 }}>
+                    Deducted ({walletSummary.currentMonthLabel || 'This Month'})
+                  </div>
                   <div style={{ fontSize: '0.92rem', fontWeight: 800, color: t.dangerText }}>
                     −₹{Number(walletSummary.totalConsumed || 0).toFixed(2)}
                   </div>
