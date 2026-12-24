@@ -424,12 +424,62 @@ async function applySubscriptionChangeAction(customer, payload) {
     const prod = await db.prepare('SELECT id FROM products WHERE id = ? AND is_active = 1').get(productId);
     if (!prod) throw new Error('Selected product is not available');
 
-    await db.prepare(`
-      INSERT INTO subscriptions (
-        customer_id, product_id, quantity, frequency, custom_days,
-        start_date, end_date, is_active, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, NULL, ?, NULL, 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
-    `).run(customer.id, productId, qty, frequency || 'DAILY', effectiveDate);
+    if (frequency === 'ONE_DAY' || payload.oneDayOnly) {
+      const existingSub = await db.prepare(`
+        SELECT id, quantity FROM subscriptions
+        WHERE customer_id = ? AND product_id = ? AND is_active = 1
+        ORDER BY id DESC LIMIT 1
+      `).get(customer.id, productId);
+      const normalQty = existingSub ? Number(existingSub.quantity || 0) : 0;
+      const effQty = normalQty + qty;
+      const reqReason = (payload.note || 'One-Day Extra Delivery via Customer Portal').trim().slice(0, 200);
+
+      const existingReq = await db.prepare(`
+        SELECT id FROM daily_delivery_requirements
+        WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
+      `).get(customer.id, productId, effectiveDate);
+
+      if (existingReq) {
+        await db.prepare(`
+          UPDATE daily_delivery_requirements
+          SET requirement_type = 'ADD_EXTRA_QUANTITY',
+              normal_quantity = ?,
+              required_quantity = ?,
+              additional_quantity = ?,
+              effective_quantity = ?,
+              subscription_id = ?,
+              reason = ?,
+              status = 'ACTIVE',
+              updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `).run(normalQty, effQty, qty, effQty, existingSub?.id || null, reqReason, existingReq.id);
+      } else {
+        await db.prepare(`
+          INSERT INTO daily_delivery_requirements (
+            customer_id, product_id, subscription_id, delivery_date, requirement_type,
+            normal_quantity, required_quantity, additional_quantity, effective_quantity,
+            reason, status, created_at, updated_at
+          ) VALUES (
+            ?, ?, ?, ?, 'ADD_EXTRA_QUANTITY',
+            ?, ?, ?, ?,
+            ?, 'ACTIVE', datetime('now', 'localtime'), datetime('now', 'localtime')
+          )
+        `).run(customer.id, productId, existingSub?.id || null, effectiveDate, normalQty, effQty, qty, effQty, reqReason);
+      }
+
+      // Clear any un-delivered PENDING rows for this customer on effectiveDate so combined Milk-rule charges regenerate cleanly
+      await db.prepare(`
+        DELETE FROM deliveries
+        WHERE customer_id = ? AND delivery_date = ? AND status = 'PENDING'
+      `).run(customer.id, effectiveDate);
+    } else {
+      await db.prepare(`
+        INSERT INTO subscriptions (
+          customer_id, product_id, quantity, frequency, custom_days,
+          start_date, end_date, is_active, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, NULL, ?, NULL, 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
+      `).run(customer.id, productId, qty, frequency || 'DAILY', effectiveDate);
+    }
   } else if (actionType === 'REMOVE_PRODUCT') {
     const existing = await db.prepare(`
       SELECT * FROM subscriptions WHERE id = ? AND customer_id = ? AND is_active = 1
@@ -677,15 +727,19 @@ async function handlePortalSubscriptionChange(customer, {
   }
 
   const parsedQty = actionType === 'REMOVE_PRODUCT' ? 0 : Math.max(1, parseInt(quantity, 10) || 1);
+  const isOneDayExtra = actionType === 'ADD_PRODUCT' && String(frequency || '').toUpperCase() === 'ONE_DAY';
+  const oneDayCost = isOneDayExtra
+    ? parseFloat((parsedQty * Number(targetProduct?.selling_price || 0)).toFixed(2))
+    : 0;
 
-  // Build simulated after-state to calculate updated monthly estimate
+  // Build simulated after-state to calculate updated monthly estimate (recurring changes only)
   const beforeEstimate = estimateSubscriptionMonthlySummary(customer, currentSubs);
   let simulatedSubs = currentSubs.map(s => ({ ...s }));
   if (actionType === 'CHANGE_QUANTITY') {
     simulatedSubs = simulatedSubs.map(s => Number(s.id) === Number(targetSub.id)
       ? { ...s, quantity: parsedQty, frequency: frequency || s.frequency }
       : s);
-  } else if (actionType === 'ADD_PRODUCT') {
+  } else if (actionType === 'ADD_PRODUCT' && !isOneDayExtra) {
     simulatedSubs.push({
       id: `new_${targetProduct.id}`,
       product_id: targetProduct.id,
@@ -702,7 +756,9 @@ async function handlePortalSubscriptionChange(customer, {
   } else if (actionType === 'REMOVE_PRODUCT') {
     simulatedSubs = simulatedSubs.filter(s => Number(s.id) !== Number(targetSub.id));
   }
-  const afterEstimate = estimateSubscriptionMonthlySummary(customer, simulatedSubs);
+  const afterEstimate = isOneDayExtra
+    ? beforeEstimate
+    : estimateSubscriptionMonthlySummary(customer, simulatedSubs);
 
   const isDirectAllowed = actionType === 'CHANGE_QUANTITY'
     ? settings.allowDirectQtyChange
@@ -716,8 +772,11 @@ async function handlePortalSubscriptionChange(customer, {
     variantLabel: targetSub?.variant_label || targetProduct?.variant_label,
     previousQuantity: targetSub ? Number(targetSub.quantity) : 0,
     quantity: parsedQty,
-    frequency: frequency || targetSub?.frequency || 'DAILY',
+    frequency: isOneDayExtra ? 'ONE_DAY' : (frequency || targetSub?.frequency || 'DAILY'),
+    oneDayOnly: isOneDayExtra,
+    oneDayCost,
     effectiveDate: effDate,
+    note: (note || '').trim().slice(0, 250),
     beforeEstimate,
     afterEstimate
   };
@@ -743,7 +802,9 @@ async function handlePortalSubscriptionChange(customer, {
       effectiveDate: effDate,
       beforeEstimate,
       afterEstimate,
-      message: `Subscription updated (${payload.productName}) effective ${effDate}. Estimated monthly bill: ₹${afterEstimate.estimatedMonthlyAmount.toFixed(2)}.`
+      message: isOneDayExtra
+        ? `One-day extra delivery added: ${parsedQty}x ${payload.productName} for ${effDate} (₹${oneDayCost.toFixed(2)} — 1 day only, not a subscription).`
+        : `Subscription updated (${payload.productName}) effective ${effDate}. Estimated monthly bill: ₹${afterEstimate.estimatedMonthlyAmount.toFixed(2)}.`
     };
   }
 
@@ -766,7 +827,9 @@ async function handlePortalSubscriptionChange(customer, {
     effectiveDate: effDate,
     beforeEstimate,
     afterEstimate,
-    message: `Subscription change request submitted for ${payload.productName} (effective ${effDate}). Pending parlour admin approval.`
+    message: isOneDayExtra
+      ? `One-day extra delivery request submitted: ${parsedQty}x ${payload.productName} for ${effDate} (1 day only). Pending parlour admin approval.`
+      : `Subscription change request submitted for ${payload.productName} (effective ${effDate}). Pending parlour admin approval.`
   };
 }
 

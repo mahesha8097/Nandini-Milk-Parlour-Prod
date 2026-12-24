@@ -194,7 +194,7 @@ async function buildCalendarScheduleRange({ customer, rangeStart, rangeEnd, toda
 
     const scheduledSubs = (subs || []).filter(s => isSubScheduledOnDate(s, dateStr));
     const skippedByReq = Boolean(activeVacation) && scheduledSubs.length > 0 &&
-      !dayReqs.some(r => r.requirement_type === 'EXTRA_QUANTITY' || r.requirement_type === 'CUSTOM_QUANTITY');
+      !dayReqs.some(r => r.requirement_type === 'EXTRA_QUANTITY' || r.requirement_type === 'CUSTOM_QUANTITY' || r.requirement_type === 'ADD_EXTRA_QUANTITY');
 
     const itemMap = new Map();
     for (const s of scheduledSubs) {

@@ -126,7 +126,27 @@ async function syncDeliveriesForDate(dateStr, deliveryBoyId = null, agentId = nu
 
   const missingCheck = await db.prepare(missingSql).get(...missingParams);
 
+  let extraReqMissingCheck = null;
   if (!missingCheck) {
+    extraReqMissingCheck = await db.prepare(`
+      SELECT r.id
+      FROM daily_delivery_requirements r
+      JOIN customers c ON r.customer_id = c.id
+      WHERE r.delivery_date = ? AND r.status = 'ACTIVE'
+        AND r.requirement_type IN ('ADD_EXTRA_QUANTITY', 'CHANGE_QUANTITY')
+        AND COALESCE(r.effective_quantity, r.required_quantity, 0) > 0
+        AND c.status = 'ACTIVE'
+        AND NOT EXISTS (
+          SELECT 1 FROM deliveries d
+          WHERE d.customer_id = r.customer_id
+            AND d.delivery_date = ?
+            AND d.product_id = COALESCE(r.target_product_id, r.product_id)
+        )
+      LIMIT 1
+    `).get(dateStr, dateStr);
+  }
+
+  if (!missingCheck && !extraReqMissingCheck) {
     return;
   }
 
@@ -163,13 +183,21 @@ async function syncDeliveriesForDate(dateStr, deliveryBoyId = null, agentId = nu
   }
 
   const allSubs = await db.prepare(subQuery).all(...subParams);
-  if (!allSubs || allSubs.length === 0) return;
 
-  // Batch fetch active requirements on this date
+  // Batch fetch active requirements on this date (including standalone 1-day extra products)
   const allReqs = await db.prepare(`
-    SELECT * FROM daily_delivery_requirements
-    WHERE delivery_date = ? AND status = 'ACTIVE'
+    SELECT r.*, p.name as req_product_name, p.category as req_category, p.variant_label as req_variant_label,
+           p.unit_volume_litres as req_unit_volume_litres, p.selling_price as req_selling_price,
+           p.delivery_charge_type as req_delivery_charge_type, p.fixed_delivery_charge as req_fixed_delivery_charge,
+           c.customer_category, c.billing_type, c.delivery_boy_id, c.agent_id as cust_agent_id,
+           c.delivery_charge_type as cust_delivery_charge_type, c.custom_delivery_charges as cust_custom_delivery_charges
+    FROM daily_delivery_requirements r
+    JOIN customers c ON r.customer_id = c.id
+    JOIN products p ON r.product_id = p.id
+    WHERE r.delivery_date = ? AND r.status = 'ACTIVE' AND c.status = 'ACTIVE'
   `).all(dateStr);
+
+  if ((!allSubs || allSubs.length === 0) && (!allReqs || allReqs.length === 0)) return;
 
   // Batch fetch all existing deliveries on this date
   const allExisting = await db.prepare(`
@@ -217,7 +245,7 @@ async function syncDeliveriesForDate(dateStr, deliveryBoyId = null, agentId = nu
 
   // Group subscriptions by customer
   const customerSubsMap = new Map();
-  for (const s of allSubs) {
+  for (const s of (allSubs || [])) {
     if (!customerSubsMap.has(s.customer_id)) {
       customerSubsMap.set(s.customer_id, {
         customer_id: s.customer_id,
@@ -233,9 +261,31 @@ async function syncDeliveriesForDate(dateStr, deliveryBoyId = null, agentId = nu
     customerSubsMap.get(s.customer_id).subs.push(s);
   }
 
+  // Ensure customers with standalone 1-day extra requirements (not in subs) are also included
+  for (const r of (allReqs || [])) {
+    if (!['ADD_EXTRA_QUANTITY', 'CHANGE_QUANTITY'].includes(r.requirement_type)) continue;
+    const reqEffQty = Number(r.effective_quantity ?? r.required_quantity ?? r.additional_quantity ?? 0);
+    if (reqEffQty <= 0) continue;
+    if (agentId && r.cust_agent_id && Number(r.cust_agent_id) !== Number(agentId)) continue;
+    if (!customerSubsMap.has(r.customer_id)) {
+      customerSubsMap.set(r.customer_id, {
+        customer_id: r.customer_id,
+        customer_category: r.customer_category,
+        delivery_charge_type: r.cust_delivery_charge_type || 'STANDARD',
+        custom_delivery_charges: r.cust_custom_delivery_charges,
+        billing_type: r.billing_type,
+        delivery_boy_id: r.delivery_boy_id,
+        agent_id: r.cust_agent_id,
+        subs: []
+      });
+    }
+  }
+
   for (const cust of customerSubsMap.values()) {
     const items = [];
+    const subProductIds = new Set();
     for (const s of cust.subs) {
+      subProductIds.add(Number(s.product_id));
       const reqRow = reqMap.get(`${cust.customer_id}_${s.product_id}`);
       let effQty = s.quantity;
       let isSkipped = false;
@@ -284,6 +334,45 @@ async function syncDeliveriesForDate(dateStr, deliveryBoyId = null, agentId = nu
         isSkipped,
         reqReason,
         baseSubscriptionProductId: s.product_id
+      });
+    }
+
+    // Add standalone 1-day extra products from daily_delivery_requirements not covered by subscriptions
+    for (const r of (allReqs || [])) {
+      if (Number(r.customer_id) !== Number(cust.customer_id)) continue;
+      if (!['ADD_EXTRA_QUANTITY', 'CHANGE_QUANTITY'].includes(r.requirement_type)) continue;
+      const targetProd = (r.target_product_id && targetProdsMap.get(r.target_product_id)) || null;
+      const resolvedProductId = targetProd ? Number(targetProd.id) : Number(r.product_id);
+      if (subProductIds.has(Number(r.product_id)) || subProductIds.has(resolvedProductId)) continue;
+      const effQty = Number(r.effective_quantity ?? r.required_quantity ?? r.additional_quantity ?? 0);
+      if (effQty <= 0) continue;
+
+      const prodName = targetProd ? targetProd.name : r.req_product_name;
+      const prodCat = targetProd ? targetProd.category : r.req_category;
+      const prodVar = targetProd ? targetProd.variant_label : r.req_variant_label;
+      const prodVol = targetProd ? targetProd.unit_volume_litres : r.req_unit_volume_litres;
+      const prodPriceRaw = targetProd ? targetProd.selling_price : r.req_selling_price;
+      const prodDelType = targetProd ? targetProd.delivery_charge_type : r.req_delivery_charge_type;
+      const prodFixedDel = targetProd ? targetProd.fixed_delivery_charge : r.req_fixed_delivery_charge;
+      const effSellingPrice = dateStr < getLocalDateString()
+        ? await getProductPriceForDate(resolvedProductId, dateStr, prodPriceRaw)
+        : prodPriceRaw;
+
+      items.push({
+        subscriptionId: null,
+        productId: resolvedProductId,
+        productName: prodName,
+        category: prodCat,
+        variantLabel: prodVar,
+        unitVolumeLitres: prodVol || getDeliveryUnitVolumeLitres({ product_name_snapshot: prodName, variant_snapshot: prodVar }, { variant_label: prodVar }),
+        quantity: effQty,
+        normalQuantity: 0,
+        sellingPrice: effSellingPrice,
+        deliveryChargeType: prodDelType,
+        fixedDeliveryCharge: prodFixedDel,
+        isSkipped: false,
+        reqReason: r.reason || 'One-Day Extra Delivery',
+        baseSubscriptionProductId: null
       });
     }
 

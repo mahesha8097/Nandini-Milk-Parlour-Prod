@@ -769,7 +769,7 @@ export function PortalManagePlanTab({
   const [qtyEdits, setQtyEdits] = useState({});
   const [newProductId, setNewProductId] = useState('');
   const [newProductQty, setNewProductQty] = useState(1);
-  const [newProductFreq, setNewProductFreq] = useState('DAILY');
+  const [newProductFreq, setNewProductFreq] = useState('ONE_DAY');
   const [changeEffectiveDate, setChangeEffectiveDate] = useState(earliestEffectiveDate);
   const [changeNote, setChangeNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -811,10 +811,10 @@ export function PortalManagePlanTab({
   const autoResumeAfterPause = pauseEnd ? addDaysLocal(pauseEnd, 1) : '';
 
   const subscribedProductIds = new Set((subscriptions || []).map(s => Number(s.productId)));
-  const addableProducts = (() => {
+  const isOneDayAddMode = newProductFreq === 'ONE_DAY';
+  const uniqueDeliveryProducts = (() => {
     const seenKeys = new Set();
     return availableProducts.filter(p => {
-      if (subscribedProductIds.has(Number(p.id))) return false;
       const cat = String(p.category || '').trim().toLowerCase();
       const lname = String(p.name || '').trim().toLowerCase();
       if (cat !== 'milk' && cat !== 'curd') return false;
@@ -825,6 +825,9 @@ export function PortalManagePlanTab({
       return true;
     });
   })();
+  const addableProducts = isOneDayAddMode
+    ? uniqueDeliveryProducts
+    : uniqueDeliveryProducts.filter(p => !subscribedProductIds.has(Number(p.id)));
 
   const handlePrepareQtyChange = (sub, targetQty) => {
     const cleanQty = Math.max(0, Number(targetQty || 0));
@@ -852,8 +855,9 @@ export function PortalManagePlanTab({
   const handlePrepareAddProduct = () => {
     const prod = addableProducts.find(p => String(p.id) === String(newProductId));
     if (!prod || newProductQty < 1) return;
-    const deltaDaily = Number(newProductQty) * Number(prod.selling_price || 0);
-    const afterMonthly = currentMonthlyEstimate + deltaDaily * 30;
+    const isOneDay = newProductFreq === 'ONE_DAY';
+    const oneDayCost = parseFloat((Number(newProductQty) * Number(prod.selling_price || 0)).toFixed(2));
+    const afterMonthly = isOneDay ? currentMonthlyEstimate : (currentMonthlyEstimate + oneDayCost * 30);
     setDraftAction({
       actionType: 'ADD_PRODUCT',
       productId: prod.id,
@@ -862,6 +866,8 @@ export function PortalManagePlanTab({
       oldQty: 0,
       quantity: Number(newProductQty),
       frequency: newProductFreq,
+      oneDayOnly: isOneDay,
+      oneDayCost,
       effectiveDate: changeEffectiveDate,
       note: changeNote,
       beforeMonthly: currentMonthlyEstimate,
@@ -1517,7 +1523,7 @@ export function PortalManagePlanTab({
           </div>
 
           {/* Add Deliverable Product Section */}
-          {addableProducts.length > 0 && (
+          {uniqueDeliveryProducts.length > 0 && (
             <div style={{
               padding: '12px',
               borderRadius: '10px',
@@ -1525,12 +1531,48 @@ export function PortalManagePlanTab({
               border: `1px dashed ${t.controlBorder}`,
               marginBottom: '12px'
             }}>
-              <div style={{ fontSize: '0.8rem', fontWeight: 800, color: t.textPrimary, marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <Plus size={15} color={t.accent} />
-                <span>Add New Product to Daily Subscription</span>
+              <div style={{ fontSize: '0.8rem', fontWeight: 800, color: t.textPrimary, marginBottom: '8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <Plus size={15} color={t.accent} />
+                  <span>{isOneDayAddMode ? 'Add Extra Product for 1 Day Only' : 'Add New Product to Subscription'}</span>
+                </span>
+                <div style={{ display: 'flex', gap: '4px' }}>
+                  <button
+                    type="button"
+                    onClick={() => { setNewProductFreq('ONE_DAY'); }}
+                    style={{
+                      padding: '4px 8px',
+                      borderRadius: '6px',
+                      border: `1px solid ${isOneDayAddMode ? t.accent : t.controlBorder}`,
+                      backgroundColor: isOneDayAddMode ? t.accentSoftBg : t.cardBg,
+                      color: isOneDayAddMode ? t.accent : t.textSecondary,
+                      fontSize: '0.7rem',
+                      fontWeight: 800,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    1 Day Only (Extra)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setNewProductFreq('DAILY'); setNewProductId(''); }}
+                    style={{
+                      padding: '4px 8px',
+                      borderRadius: '6px',
+                      border: `1px solid ${!isOneDayAddMode ? t.accent : t.controlBorder}`,
+                      backgroundColor: !isOneDayAddMode ? t.accentSoftBg : t.cardBg,
+                      color: !isOneDayAddMode ? t.accent : t.textSecondary,
+                      fontSize: '0.7rem',
+                      fontWeight: 800,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Monthly Subscription
+                  </button>
+                </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1.2fr', gap: '8px', marginBottom: '8px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: isOneDayAddMode ? '2fr 1fr' : '2fr 1fr 1.2fr', gap: '8px', marginBottom: '8px' }}>
                 <select
                   value={newProductId}
                   onChange={(e) => setNewProductId(e.target.value)}
@@ -1544,7 +1586,7 @@ export function PortalManagePlanTab({
                     fontWeight: 600
                   }}
                 >
-                  <option value="">Select product...</option>
+                  <option value="">Select Milk / Curd...</option>
                   {addableProducts.map(p => (
                     <option key={p.id} value={p.id}>
                       {p.name} ({p.variant_label}) — ₹{Number(p.selling_price || 0).toFixed(2)}
@@ -1569,25 +1611,33 @@ export function PortalManagePlanTab({
                   }}
                 />
 
-                <select
-                  value={newProductFreq}
-                  onChange={(e) => setNewProductFreq(e.target.value)}
-                  style={{
-                    padding: '8px',
-                    borderRadius: '8px',
-                    border: `1px solid ${t.controlBorder}`,
-                    backgroundColor: t.cardBg,
-                    color: t.textPrimary,
-                    fontSize: '0.8rem',
-                    fontWeight: 600
-                  }}
-                >
-                  <option value="DAILY">Daily</option>
-                  <option value="ALTERNATE">Alternate Days</option>
-                  <option value="WEEKDAYS">Weekdays</option>
-                  <option value="WEEKENDS">Weekends</option>
-                </select>
+                {!isOneDayAddMode && (
+                  <select
+                    value={newProductFreq}
+                    onChange={(e) => setNewProductFreq(e.target.value)}
+                    style={{
+                      padding: '8px',
+                      borderRadius: '8px',
+                      border: `1px solid ${t.controlBorder}`,
+                      backgroundColor: t.cardBg,
+                      color: t.textPrimary,
+                      fontSize: '0.8rem',
+                      fontWeight: 600
+                    }}
+                  >
+                    <option value="DAILY">Daily</option>
+                    <option value="ALTERNATE">Alternate Days</option>
+                    <option value="WEEKDAYS">Weekdays</option>
+                    <option value="WEEKENDS">Weekends</option>
+                  </select>
+                )}
               </div>
+
+              {isOneDayAddMode && (
+                <div style={{ fontSize: '0.72rem', color: t.textSecondary, marginBottom: '8px' }}>
+                  Delivered only on <strong>{formatDisplayDate(changeEffectiveDate)}</strong> as an extra item (does not change your daily subscription).
+                </div>
+              )}
 
               <button
                 type="button"
@@ -1606,7 +1656,7 @@ export function PortalManagePlanTab({
                   opacity: newProductId ? 1 : 0.5
                 }}
               >
-                Preview Estimated Bill & Add Product
+                {isOneDayAddMode ? `Preview 1-Day Extra for ${formatDisplayDate(changeEffectiveDate)}` : 'Preview Estimated Bill & Add Product'}
               </button>
             </div>
           )}
@@ -1635,38 +1685,61 @@ export function PortalManagePlanTab({
 
               <div style={{ fontSize: '0.82rem', color: t.textPrimary, marginBottom: '8px' }}>
                 <strong>
-                  {draftAction.actionType === 'ADD_PRODUCT' && `Add ${draftAction.quantity}x ${draftAction.productName}`}
+                  {draftAction.actionType === 'ADD_PRODUCT' && draftAction.oneDayOnly && `1-Day Extra: ${draftAction.quantity}x ${draftAction.productName} (1 day only)`}
+                  {draftAction.actionType === 'ADD_PRODUCT' && !draftAction.oneDayOnly && `Add ${draftAction.quantity}x ${draftAction.productName}`}
                   {draftAction.actionType === 'REMOVE_PRODUCT' && `Remove ${draftAction.productName}`}
                   {draftAction.actionType === 'CHANGE_QUANTITY' && `Change ${draftAction.productName}: ${draftAction.oldQty} → ${draftAction.quantity} pkts/day`}
                 </strong>
-                {' '}starting <strong>{formatDisplayDate(draftAction.effectiveDate)}</strong>
+                {draftAction.oneDayOnly ? ' on ' : ' starting '}
+                <strong>{formatDisplayDate(draftAction.effectiveDate)}</strong>
               </div>
 
-              <div style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '10px',
-                padding: '8px 10px',
-                borderRadius: '8px',
-                backgroundColor: t.cardBg,
-                marginBottom: '10px',
-                fontSize: '0.8rem'
-              }}>
-                <div>
-                  <span style={{ color: t.textMuted }}>Current Est: </span>
-                  <strong>₹{draftAction.beforeMonthly.toFixed(2)}/mo</strong>
+              {draftAction.oneDayOnly ? (
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px',
+                  padding: '8px 10px',
+                  borderRadius: '8px',
+                  backgroundColor: t.cardBg,
+                  marginBottom: '10px',
+                  fontSize: '0.8rem'
+                }}>
+                  <span style={{ color: t.textSecondary }}>One-Day Extra Product Amount:</span>
+                  <strong style={{ color: t.accent }}>+₹{Number(draftAction.oneDayCost || 0).toFixed(2)} (1 day only)</strong>
                 </div>
-                <ArrowRight size={14} color={t.accent} />
-                <div>
-                  <span style={{ color: t.textMuted }}>New Est: </span>
-                  <strong style={{ color: t.accent }}>₹{draftAction.afterMonthly.toFixed(2)}/mo</strong>
+              ) : (
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  padding: '8px 10px',
+                  borderRadius: '8px',
+                  backgroundColor: t.cardBg,
+                  marginBottom: '10px',
+                  fontSize: '0.8rem'
+                }}>
+                  <div>
+                    <span style={{ color: t.textMuted }}>Current Est: </span>
+                    <strong>₹{draftAction.beforeMonthly.toFixed(2)}/mo</strong>
+                  </div>
+                  <ArrowRight size={14} color={t.accent} />
+                  <div>
+                    <span style={{ color: t.textMuted }}>New Est: </span>
+                    <strong style={{ color: t.accent }}>₹{draftAction.afterMonthly.toFixed(2)}/mo</strong>
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div style={{ fontSize: '0.73rem', color: t.textSecondary, marginBottom: '10px' }}>
-                {draftAction.isDirect
-                  ? 'This update will apply immediately to future deliveries from the effective date.'
-                  : 'Admin approval is enabled for this change type — submitting creates a review request for Nandini Milk Parlour.'}
+                {draftAction.oneDayOnly
+                  ? (draftAction.isDirect
+                      ? 'This extra product will be delivered ONLY on the selected date without changing your permanent subscription.'
+                      : 'Submitting creates a 1-day extra delivery request for Nandini Milk Parlour approval (not a subscription).')
+                  : (draftAction.isDirect
+                      ? 'This update will apply immediately to future deliveries from the effective date.'
+                      : 'Admin approval is enabled for this change type — submitting creates a review request for Nandini Milk Parlour.')}
               </div>
 
               <div style={{ display: 'flex', gap: '8px' }}>
@@ -1751,13 +1824,14 @@ export function PortalManagePlanTab({
                 >
                   <div>
                     <div style={{ fontSize: '0.82rem', fontWeight: 800, color: t.textPrimary }}>
-                      {req.requestType.replace(/_/g, ' ')}
+                      {req.payload?.oneDayOnly ? '1-DAY EXTRA PRODUCT' : req.requestType.replace(/_/g, ' ')}
                       {req.productName ? ` — ${req.productName}` : ''}
                     </div>
                     <div style={{ fontSize: '0.74rem', color: t.textSecondary, marginTop: '2px' }}>
-                      Effective: <strong>{formatDisplayDate(req.effectiveDate)}</strong>
+                      {req.payload?.oneDayOnly ? 'Delivery Date:' : 'Effective:'} <strong>{formatDisplayDate(req.effectiveDate)}</strong>
                       {req.endDate ? ` to ${formatDisplayDate(req.endDate)}` : ''}
                       {req.payload?.quantity ? ` • Qty: ${req.payload.quantity}` : ''}
+                      {req.payload?.oneDayOnly ? ' • 1 Day Only' : ''}
                     </div>
                     {req.adminNote && (
                       <div style={{ fontSize: '0.73rem', color: t.accent, marginTop: '3px', fontWeight: 600 }}>

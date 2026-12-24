@@ -173,10 +173,10 @@ export default function PortalRequestsPage() {
                           {renderBadge(req.status)}
                         </div>
                         <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
-                          <strong>{String(req.request_type || '').replace(/_/g, ' ')}</strong>
+                          <strong>{parsed.oneDayOnly ? '1-DAY EXTRA DELIVERY' : String(req.request_type || '').replace(/_/g, ' ')}</strong>
                           {(req.product_name || parsed.productName) ? ` — ${req.product_name || parsed.productName}` : ''}
                           {parsed.quantity !== undefined ? ` • Qty: ${parsed.quantity}` : ''}
-                          {parsed.frequency ? ` • ${parsed.frequency}` : ''}
+                          {parsed.oneDayOnly ? ' • 1 Day Only (Not a subscription)' : (parsed.frequency ? ` • ${parsed.frequency}` : '')}
                         </div>
                         <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '3px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                           <span><Calendar size={12} style={{ verticalAlign: 'middle' }} /> Effective: <strong>{req.effective_date || '—'}</strong>{req.end_date ? ` to ${req.end_date}` : ''}</span>
