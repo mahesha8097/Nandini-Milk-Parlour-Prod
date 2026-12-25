@@ -622,7 +622,9 @@ export default function CustomerProfileModal({
       isOpen={isOpen}
       onClose={onClose}
       title={customer.name ? `${customer.name} - Customer Profile` : 'Customer Profile'}
-      maxWidth="850px"
+      maxWidth="100vw"
+      backdropClassName="customer-profile-modal-backdrop"
+      dialogClassName="customer-profile-modal-dialog"
     >
       {loading ? (
         <div style={{ padding: '32px', textAlign: 'center' }}>Loading customer details...</div>
