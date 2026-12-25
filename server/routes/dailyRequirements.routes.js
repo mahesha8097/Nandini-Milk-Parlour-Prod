@@ -548,6 +548,16 @@ router.post('/bulk-order', requireAdmin, async (req, res) => {
               updated_at = datetime('now', 'localtime')
           WHERE id = ?
         `).run(finalDboyId, qty, product.selling_price, totalProd, charge, totalAmt, reasonText, existingDel.id);
+        try {
+          const { syncCouponsForDelivery } = require('../services/couponService');
+          await syncCouponsForDelivery(existingDel.id, {
+            reason: 'Daily requirement extra/change synced delivery to PENDING',
+            userId: req.user?.id,
+            actorName: req.user?.name || req.user?.role
+          });
+        } catch (cpnErr) {
+          console.warn('Coupon sync warning on extra requirement update:', cpnErr.message);
+        }
       } else {
         await db.prepare(`
           INSERT INTO deliveries (

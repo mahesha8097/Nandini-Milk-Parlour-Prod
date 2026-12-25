@@ -1,5 +1,49 @@
+const { AsyncLocalStorage } = require('async_hooks');
 const db = require('../config/db');
 const { getLocalDateString } = require('../utils/dateUtils');
+
+const couponLockStore = new AsyncLocalStorage();
+const customerCouponMutex = new Map();
+
+/**
+ * Serializes coupon and delivery-coupon operations per customer across both
+ * concurrent in-process async calls and cross-instance PostgreSQL transactions.
+ */
+async function withCustomerCouponTxLock(customerId, fn) {
+  const lockKey = customerId ? `cust:${customerId}` : 'global';
+  const currentStore = couponLockStore.getStore();
+  if (currentStore && currentStore.has(lockKey)) {
+    return await fn();
+  }
+
+  const nextLocks = new Set(currentStore || []);
+  nextLocks.add(lockKey);
+
+  const prevPromise = customerCouponMutex.get(lockKey) || Promise.resolve();
+  let releaseLock;
+  const lockPromise = new Promise((resolve) => {
+    releaseLock = resolve;
+  });
+  const chainedTail = prevPromise.then(() => lockPromise);
+  customerCouponMutex.set(lockKey, chainedTail);
+
+  await prevPromise;
+  try {
+    return await couponLockStore.run(nextLocks, async () => {
+      return await db.runInTransaction(async () => {
+        if (customerId && typeof db.query === 'function') {
+          await db.prepare('SELECT id FROM customers WHERE id = ? FOR UPDATE').get(customerId);
+        }
+        return await fn();
+      });
+    });
+  } finally {
+    releaseLock();
+    if (customerCouponMutex.get(lockKey) === chainedTail) {
+      customerCouponMutex.delete(lockKey);
+    }
+  }
+}
 
 function diffDaysYmd(laterYmd, earlierYmd) {
   if (!laterYmd || !earlierYmd) return 0;
@@ -303,13 +347,23 @@ function parseVolumeFromText(text) {
   if (!text) return null;
   const t = text.toLowerCase();
 
-  // Check 2 Litre first (so "2L" is not confused with "1L")
-  if (/(?:\b2\s*(?:l|ltr|litre|litres|liter|liters|kg)\b|\b2000\s*(?:ml|g|gm)\b|\b2\.0\s*(?:l|ltr|litre|kg)\b)/i.test(t)) {
+  // Check 3 Litre / 3000 ml first
+  if (/(?:\b3\s*(?:l|ltr|litre|litres|liter|liters|kg)\b|\b3000\s*(?:ml|g|gm)\b|\b3\.0\s*(?:l|ltr|litre|kg)\b|3ltr|3litre|3000ml)/i.test(t)) {
+    return 3.0;
+  }
+
+  // Check 2.5 Litre / 2500 ml
+  if (/(?:\b2\.5\s*(?:l|ltr|litre|litres|liter|liters|kg)\b|\b2500\s*(?:ml|g|gm)\b|2500ml)/i.test(t)) {
+    return 2.5;
+  }
+
+  // Check 2 Litre (so "2L" is not confused with "1L")
+  if (/(?:\b2\s*(?:l|ltr|litre|litres|liter|liters|kg)\b|\b2000\s*(?:ml|g|gm)\b|\b2\.0\s*(?:l|ltr|litre|kg)\b|2ltr|2litre|2000ml)/i.test(t)) {
     return 2.0;
   }
 
   // Check 1.5 Litre (so "1.5L" is not confused with "1L")
-  if (/(?:\b1\.5\s*(?:l|ltr|litre|litres|liter|liters|kg)\b|\b1500\s*(?:ml|g|gm)\b)/i.test(t)) {
+  if (/(?:\b1\.5\s*(?:l|ltr|litre|litres|liter|liters|kg)\b|\b1500\s*(?:ml|g|gm)\b|1500ml)/i.test(t)) {
     return 1.5;
   }
 
@@ -334,6 +388,15 @@ function parseVolumeFromText(text) {
   // Check 200ml / 0.2L
   if (/(?:\b200\s*(?:ml|g|gm)\b|\b0\.2\s*(?:l|ltr|litre|kg)\b|200ml|200g)/i.test(t)) {
     return 0.2;
+  }
+
+  // Generic N Litre fallback (e.g. 4L, 5L)
+  const genericLitreMatch = t.match(/\b(\d+(?:\.\d+)?)\s*(?:l|ltr|litre|litres|liter|liters)\b/i);
+  if (genericLitreMatch) {
+    const parsedL = parseFloat(genericLitreMatch[1]);
+    if (!isNaN(parsedL) && parsedL >= 0.5 && parsedL <= 50) {
+      return parsedL;
+    }
   }
 
   return null;
@@ -404,278 +467,333 @@ function calculateCouponsForDelivery(delivery, product = null) {
 async function syncCouponsForDelivery(deliveryId, options = {}) {
   if (!deliveryId) return null;
 
-  const delivery = await db.prepare('SELECT * FROM deliveries WHERE id = ?').get(deliveryId);
-  if (!delivery || !delivery.customer_id) return null;
+  const delPre = await db.prepare('SELECT id, customer_id FROM deliveries WHERE id = ?').get(deliveryId);
+  if (!delPre || !delPre.customer_id) return null;
 
-  const customer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(delivery.customer_id);
-  if (!customer) return null;
-
-  const hasBooks = await db.prepare('SELECT 1 FROM coupon_books WHERE customer_id = ? LIMIT 1').get(customer.id);
-  const hasCoupons = (parseInt(customer.coupon_balance, 10) || 0) > 0;
-  const hadPastDeduction = await db.prepare(`
-    SELECT 1 FROM coupon_transactions WHERE delivery_id = ? AND transaction_type = 'DELIVERY_USAGE' LIMIT 1
-  `).get(delivery.id);
-
-  if (!hasBooks && !hasCoupons && !hadPastDeduction && customer.billing_type !== 'COUPON') {
-    return null; // Not a coupon customer or no books issued and no past usage
-  }
-
-  // Check if delivery product is coupon-eligible (Milk products or products with a specific coupon book)
-  let isCouponEligible = false;
-  let prodObj = null;
-  if (delivery.product_id) {
-    prodObj = await db.prepare('SELECT id, name, category, variant_label, unit_volume_litres, is_coupon_eligible FROM products WHERE id = ?').get(delivery.product_id);
-    if (prodObj) {
-      isCouponEligible = prodObj.is_coupon_eligible === 1 || prodObj.category === 'Milk' || prodObj.category === 'MILK';
-    } else {
-      isCouponEligible = (delivery.category_snapshot === 'Milk' || delivery.category_snapshot === 'MILK');
+  return await withCustomerCouponTxLock(delPre.customer_id, async () => {
+    if (typeof db.query === 'function') {
+      await db.prepare('SELECT id FROM deliveries WHERE id = ? FOR UPDATE').get(deliveryId);
     }
-  } else if (delivery.category_snapshot) {
-    isCouponEligible = (delivery.category_snapshot === 'Milk' || delivery.category_snapshot === 'MILK');
-  } else if (delivery.product_name_snapshot) {
-    const nameLower = delivery.product_name_snapshot.toLowerCase();
-    isCouponEligible = nameLower.includes('milk') && !nameLower.includes('curd');
-  }
 
-  // Also check if customer holds a coupon book for this product_id or for Curd category (even if currently exhausted or used)
-  if (!isCouponEligible && delivery.product_id) {
-    const isCurd = (delivery.category_snapshot || '').toLowerCase().includes('curd') || 
+    const delivery = await db.prepare('SELECT * FROM deliveries WHERE id = ?').get(deliveryId);
+    if (!delivery || !delivery.customer_id) return null;
+
+    const customer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(delivery.customer_id);
+    if (!customer) return null;
+
+    const hasBooks = await db.prepare('SELECT 1 FROM coupon_books WHERE customer_id = ? LIMIT 1').get(customer.id);
+    const hasCoupons = (parseInt(customer.coupon_balance, 10) || 0) > 0;
+    const hadPastDeduction = await db.prepare(`
+      SELECT 1 FROM coupon_transactions WHERE delivery_id = ? AND transaction_type = 'DELIVERY_USAGE' LIMIT 1
+    `).get(delivery.id);
+
+    if (!hasBooks && !hasCoupons && !hadPastDeduction && customer.billing_type !== 'COUPON') {
+      return null; // Not a coupon customer or no books issued and no past usage
+    }
+
+    // Check if delivery product is coupon-eligible (Milk products or products with a specific coupon book)
+    let isCouponEligible = false;
+    let prodObj = null;
+    if (delivery.product_id) {
+      prodObj = await db.prepare('SELECT id, name, category, variant_label, unit_volume_litres, is_coupon_eligible FROM products WHERE id = ?').get(delivery.product_id);
+      if (prodObj) {
+        isCouponEligible = prodObj.is_coupon_eligible === 1 || prodObj.category === 'Milk' || prodObj.category === 'MILK';
+      } else {
+        isCouponEligible = (delivery.category_snapshot === 'Milk' || delivery.category_snapshot === 'MILK');
+      }
+    } else if (delivery.category_snapshot) {
+      isCouponEligible = (delivery.category_snapshot === 'Milk' || delivery.category_snapshot === 'MILK');
+    } else if (delivery.product_name_snapshot) {
+      const nameLower = delivery.product_name_snapshot.toLowerCase();
+      isCouponEligible = nameLower.includes('milk') && !nameLower.includes('curd');
+    }
+
+    const isCurd = (delivery.category_snapshot || '').toLowerCase().includes('curd') ||
                    (prodObj?.category || '').toLowerCase().includes('curd') ||
                    (delivery.product_name_snapshot || '').toLowerCase().includes('curd');
-    if (isCurd) {
-      const hasCurdBook = await db.prepare(`
-        SELECT 1 FROM coupon_books cb
-        LEFT JOIN products p ON cb.product_id = p.id
-        WHERE cb.customer_id = ? 
-          AND (cb.status = 'ACTIVE' OR cb.used_coupons > 0)
-          AND (cb.product_id = ? OR p.category IN ('Curd', 'CURD') OR p.name LIKE '%curd%')
-        LIMIT 1
-      `).get(customer.id, delivery.product_id);
-      if (hasCurdBook) isCouponEligible = true;
-    } else {
-      const hasProductBook = await db.prepare(`
-        SELECT 1 FROM coupon_books 
-        WHERE customer_id = ? AND product_id = ? 
-          AND (status = 'ACTIVE' OR used_coupons > 0)
-        LIMIT 1
-      `).get(customer.id, delivery.product_id);
-      if (hasProductBook) isCouponEligible = true;
-    }
-  }
 
-  // 1. Determine target coupons to deduct for this delivery
-  let targetCoupons;
-  if (!isCouponEligible) {
-    // Non-coupon products (Curd, Ghee, Sweets, etc. without specific book) NEVER consume coupons!
-    targetCoupons = 0;
-  } else if (options.forceTarget !== undefined) {
-    targetCoupons = Math.max(0, parseInt(options.forceTarget, 10) || 0);
-  } else {
-    const isDelivered = delivery.status === 'DELIVERED';
-    targetCoupons = isDelivered ? calculateCouponsForDelivery(delivery, prodObj) : 0;
-  }
-
-  // 2. Determine current net coupons deducted in coupon_transactions for this delivery
-  const currentCheck = await db.prepare(`
-    SELECT COALESCE(SUM(
-      CASE 
-        WHEN transaction_type = 'DELIVERY_USAGE' THEN ABS(change_amount)
-        WHEN transaction_type = 'DELIVERY_REVERTED' THEN -ABS(change_amount)
-        ELSE 0
-      END
-    ), 0) as net_deducted
-    FROM coupon_transactions
-    WHERE delivery_id = ?
-  `).get(delivery.id);
-
-  const currentNetDeducted = parseInt(currentCheck?.net_deducted, 10) || 0;
-  const diff = targetCoupons - currentNetDeducted;
-
-  const currentBal = parseInt(customer.coupon_balance, 10) || 0;
-
-  if (diff === 0) {
-    return { inSync: true, netDeducted: currentNetDeducted, balanceAfter: currentBal, deducted: 0, restored: 0 };
-  }
-
-  const txDate = delivery.delivery_date || new Date().toISOString().slice(0, 10);
-  const prodId = delivery.product_id ? parseInt(delivery.product_id, 10) : null;
-
-  if (diff > 0) {
-    // Need to deduct `diff` more coupons
-    const qtyToDeduct = diff;
-    let activeBooks = [];
-
-    if (prodId) {
-      const isCurd = (delivery.category_snapshot || '').toLowerCase().includes('curd') || 
-                     (prodObj?.category || '').toLowerCase().includes('curd') ||
-                     (delivery.product_name_snapshot || '').toLowerCase().includes('curd');
-
+    // Also check if customer holds a coupon book for this product_id or for Curd category (even if currently exhausted or used)
+    if (!isCouponEligible && delivery.product_id) {
       if (isCurd) {
-        // For curd deliveries, only deduct from Curd coupon books (or exact product)
-        activeBooks = await db.prepare(`
-          SELECT cb.*, p.category as prod_category, p.name as prod_name
-          FROM coupon_books cb
+        const hasCurdBook = await db.prepare(`
+          SELECT 1 FROM coupon_books cb
           LEFT JOIN products p ON cb.product_id = p.id
-          WHERE cb.customer_id = ? AND cb.status = 'ACTIVE' AND cb.remaining_coupons > 0
-            AND (
-              cb.product_id = ?
-              OR p.category IN ('Curd', 'CURD')
-              OR p.name LIKE '%curd%'
-            )
-          ORDER BY (CASE WHEN cb.product_id = ? THEN 0 ELSE 1 END), cb.issue_date ASC, cb.id ASC
-        `).all(customer.id, prodId, prodId);
+          WHERE cb.customer_id = ? 
+            AND (cb.status = 'ACTIVE' OR cb.used_coupons > 0)
+            AND (cb.product_id = ? OR p.category IN ('Curd', 'CURD') OR LOWER(COALESCE(p.name, '')) LIKE '%curd%')
+          LIMIT 1
+        `).get(customer.id, delivery.product_id);
+        if (hasCurdBook) isCouponEligible = true;
       } else {
-        // For milk deliveries, deduct from exact product, universal book, or milk books
+        const hasProductBook = await db.prepare(`
+          SELECT 1 FROM coupon_books 
+          WHERE customer_id = ? AND product_id = ? 
+            AND (status = 'ACTIVE' OR used_coupons > 0)
+          LIMIT 1
+        `).get(customer.id, delivery.product_id);
+        if (hasProductBook) isCouponEligible = true;
+      }
+    }
+
+    // 1. Determine target coupons to deduct for this delivery
+    let targetCoupons;
+    if (!isCouponEligible) {
+      // Non-coupon products (Curd, Ghee, Sweets, etc. without specific book) NEVER consume coupons!
+      targetCoupons = 0;
+    } else if (options.forceTarget !== undefined) {
+      targetCoupons = Math.max(0, parseInt(options.forceTarget, 10) || 0);
+    } else {
+      const isDelivered = delivery.status === 'DELIVERED';
+      targetCoupons = isDelivered ? calculateCouponsForDelivery(delivery, prodObj) : 0;
+    }
+
+    // 2. Determine current net coupons deducted in coupon_transactions for this delivery
+    const currentCheck = await db.prepare(`
+      SELECT COALESCE(SUM(
+        CASE 
+          WHEN transaction_type = 'DELIVERY_USAGE' THEN ABS(change_amount)
+          WHEN transaction_type = 'DELIVERY_REVERTED' THEN -ABS(change_amount)
+          ELSE 0
+        END
+      ), 0) as net_deducted
+      FROM coupon_transactions
+      WHERE delivery_id = ?
+    `).get(delivery.id);
+
+    const currentNetDeducted = parseInt(currentCheck?.net_deducted, 10) || 0;
+    const currentBal = parseInt(customer.coupon_balance, 10) || 0;
+
+    // Never auto-deduct because of historical negative anomaly, and never re-restore if nothing is owed
+    if (targetCoupons === 0 && currentNetDeducted <= 0) {
+      return { inSync: true, netDeducted: currentNetDeducted, balanceAfter: currentBal, deducted: 0, restored: 0 };
+    }
+
+    const diff = targetCoupons - currentNetDeducted;
+    if (diff === 0) {
+      return { inSync: true, netDeducted: currentNetDeducted, balanceAfter: currentBal, deducted: 0, restored: 0 };
+    }
+
+    const txDate = delivery.delivery_date || new Date().toISOString().slice(0, 10);
+    const prodId = delivery.product_id ? parseInt(delivery.product_id, 10) : null;
+    const prodDisplay = [
+      delivery.product_name_snapshot || prodObj?.name || (isCurd ? 'Curd' : 'Milk'),
+      delivery.variant_snapshot || prodObj?.variant_label || ''
+    ].filter(Boolean).join(' ');
+    const actorText = options.actorName
+      ? `${options.actorName}${options.userId ? ` (User #${options.userId})` : ''}`
+      : (options.userId ? `User #${options.userId}` : (delivery.delivery_boy_id ? `Delivery Boy #${delivery.delivery_boy_id}` : 'System'));
+    const reasonText = options.reason || (diff > 0
+      ? `Delivery #${delivery.id} ${delivery.status}`
+      : `Delivery #${delivery.id} ${delivery.status !== 'DELIVERED' ? `reverted (${delivery.status})` : 'quantity reduced'}`);
+
+    if (diff > 0) {
+      // Need to deduct `diff` more coupons
+      const qtyToDeduct = diff;
+      let activeBooks = [];
+
+      if (prodId) {
+        if (isCurd) {
+          // For curd deliveries, only deduct from Curd coupon books (or exact product)
+          activeBooks = await db.prepare(`
+            SELECT cb.*, p.category as prod_category, p.name as prod_name
+            FROM coupon_books cb
+            LEFT JOIN products p ON cb.product_id = p.id
+            WHERE cb.customer_id = ? AND cb.status = 'ACTIVE' AND cb.remaining_coupons > 0
+              AND (
+                cb.product_id = ?
+                OR p.category IN ('Curd', 'CURD')
+                OR LOWER(COALESCE(p.name, '')) LIKE '%curd%'
+              )
+            ORDER BY (CASE WHEN cb.product_id = ? THEN 0 ELSE 1 END), cb.issue_date ASC, cb.id ASC
+          `).all(customer.id, prodId, prodId);
+        } else {
+          // For milk deliveries, deduct from exact product, universal book, or non-curd milk books
+          activeBooks = await db.prepare(`
+            SELECT cb.*, p.category as prod_category, p.name as prod_name
+            FROM coupon_books cb
+            LEFT JOIN products p ON cb.product_id = p.id
+            WHERE cb.customer_id = ? AND cb.status = 'ACTIVE' AND cb.remaining_coupons > 0
+              AND (
+                cb.product_id = ?
+                OR cb.product_id IS NULL
+                OR (
+                  NOT EXISTS (
+                    SELECT 1 FROM coupon_books cb2 
+                    WHERE cb2.customer_id = cb.customer_id 
+                      AND cb2.status = 'ACTIVE' 
+                      AND cb2.remaining_coupons > 0 
+                      AND (cb2.product_id = ? OR cb2.product_id IS NULL)
+                  )
+                  AND (cb.product_id IS NULL OR p.category IN ('Milk', 'MILK'))
+                  AND LOWER(COALESCE(p.category, '')) NOT LIKE '%curd%'
+                  AND LOWER(COALESCE(p.name, '')) NOT LIKE '%curd%'
+                )
+              )
+            ORDER BY (CASE WHEN cb.product_id = ? THEN 0 WHEN cb.product_id IS NULL THEN 1 ELSE 2 END), cb.issue_date ASC, cb.id ASC
+          `).all(customer.id, prodId, prodId, prodId);
+        }
+      } else {
         activeBooks = await db.prepare(`
           SELECT cb.*, p.category as prod_category, p.name as prod_name
           FROM coupon_books cb
           LEFT JOIN products p ON cb.product_id = p.id
           WHERE cb.customer_id = ? AND cb.status = 'ACTIVE' AND cb.remaining_coupons > 0
-            AND (
-              cb.product_id = ?
-              OR cb.product_id IS NULL
-              OR (
-                NOT EXISTS (
-                  SELECT 1 FROM coupon_books cb2 
-                  WHERE cb2.customer_id = cb.customer_id 
-                    AND cb2.status = 'ACTIVE' 
-                    AND cb2.remaining_coupons > 0 
-                    AND (cb2.product_id = ? OR cb2.product_id IS NULL)
-                )
-                AND (cb.product_id IS NULL OR p.category IN ('Milk', 'MILK'))
-                AND LOWER(COALESCE(p.category, '')) NOT LIKE '%curd%'
-                AND LOWER(COALESCE(p.name, '')) NOT LIKE '%curd%'
-              )
-            )
-          ORDER BY (CASE WHEN cb.product_id = ? THEN 0 WHEN cb.product_id IS NULL THEN 1 ELSE 2 END), cb.issue_date ASC, cb.id ASC
-        `).all(customer.id, prodId, prodId, prodId);
+            AND (cb.product_id IS NULL OR (LOWER(COALESCE(p.category, '')) NOT LIKE '%curd%' AND LOWER(COALESCE(p.name, '')) NOT LIKE '%curd%'))
+          ORDER BY (CASE WHEN cb.product_id IS NULL THEN 0 ELSE 1 END), cb.issue_date ASC, cb.id ASC
+        `).all(customer.id);
       }
-    } else {
-      activeBooks = await db.prepare(`
-        SELECT cb.*, p.category as prod_category, p.name as prod_name
-        FROM coupon_books cb
-        LEFT JOIN products p ON cb.product_id = p.id
-        WHERE cb.customer_id = ? AND cb.status = 'ACTIVE' AND cb.remaining_coupons > 0
-        ORDER BY (CASE WHEN cb.product_id IS NULL THEN 0 ELSE 1 END), cb.issue_date ASC, cb.id ASC
-      `).all(customer.id);
-    }
 
-    const activeBeforeRow = await db.prepare(`
-      SELECT COALESCE(SUM(remaining_coupons), 0) as total_remaining
-      FROM coupon_books
-      WHERE customer_id = ? AND status = 'ACTIVE'
-    `).get(customer.id);
-    const activeRemainingBefore = parseInt(activeBeforeRow?.total_remaining, 10) || 0;
-    const unbookedCarryoverBefore = Math.max(0, currentBal - activeRemainingBefore);
+      const activeBeforeRow = await db.prepare(`
+        SELECT COALESCE(SUM(remaining_coupons), 0) as total_remaining
+        FROM coupon_books
+        WHERE customer_id = ? AND status = 'ACTIVE'
+      `).get(customer.id);
+      const activeRemainingBefore = parseInt(activeBeforeRow?.total_remaining, 10) || 0;
+      const unbookedCarryoverBefore = Math.max(0, currentBal - activeRemainingBefore);
 
-    let remainingToDeduct = qtyToDeduct;
-    let actualDeducted = 0;
-    let unbookedDeducted = 0;
-    const deductionsPerBook = [];
+      let remainingToDeduct = qtyToDeduct;
+      let actualDeducted = 0;
+      let unbookedDeducted = 0;
+      const deductionsPerBook = [];
 
-    for (const book of activeBooks) {
-      if (remainingToDeduct <= 0) break;
-      const canDeduct = Math.min(book.remaining_coupons, remainingToDeduct);
-      if (canDeduct <= 0) continue;
+      for (const book of activeBooks) {
+        if (remainingToDeduct <= 0) break;
+        const canDeduct = Math.min(book.remaining_coupons, remainingToDeduct);
+        if (canDeduct <= 0) continue;
 
-      const newRemaining = Math.max(0, book.remaining_coupons - canDeduct);
-      const newUsed = Math.max(0, book.total_coupons - newRemaining);
-      const newStatus = newRemaining === 0 ? 'EXHAUSTED' : 'ACTIVE';
+        const newRemaining = Math.max(0, book.remaining_coupons - canDeduct);
+        const newUsed = Math.max(0, book.total_coupons - newRemaining);
+        const newStatus = newRemaining === 0 ? 'EXHAUSTED' : 'ACTIVE';
+
+        await db.prepare(`
+          UPDATE coupon_books
+          SET used_coupons = ?, remaining_coupons = ?, status = ?, updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `).run(newUsed, newRemaining, newStatus, book.id);
+
+        deductionsPerBook.push({ bookId: book.id, amount: canDeduct });
+        remainingToDeduct -= canDeduct;
+        actualDeducted += canDeduct;
+      }
+
+      // Only deduct unbooked manual carryover if true unbooked carryover exists (never draw against active books)
+      if (remainingToDeduct > 0 && unbookedCarryoverBefore > 0) {
+        const fromBal = Math.min(remainingToDeduct, unbookedCarryoverBefore);
+        if (fromBal > 0) {
+          deductionsPerBook.push({ bookId: null, amount: fromBal });
+          remainingToDeduct -= fromBal;
+          actualDeducted += fromBal;
+          unbookedDeducted += fromBal;
+        }
+      }
+
+      if (actualDeducted <= 0) {
+        return { inSync: true, netDeducted: currentNetDeducted, balanceAfter: currentBal, deducted: 0, restored: 0 };
+      }
+
+      // Recompute customer balance accurately (active books + remaining unbooked carryover)
+      const bookStats = await db.prepare(`
+        SELECT COALESCE(SUM(remaining_coupons), 0) as total_remaining,
+               COUNT(*) as book_count
+        FROM coupon_books
+        WHERE customer_id = ? AND status = 'ACTIVE'
+      `).get(customer.id);
+
+      const bookTotal = parseInt(bookStats?.total_remaining, 10) || 0;
+      const bookCount = parseInt(bookStats?.book_count, 10) || 0;
+      const remainingUnbooked = Math.max(0, unbookedCarryoverBefore - unbookedDeducted);
+      const newBal = bookCount > 0 ? (bookTotal + remainingUnbooked) : Math.max(0, currentBal - actualDeducted);
 
       await db.prepare(`
-        UPDATE coupon_books
-        SET used_coupons = ?, remaining_coupons = ?, status = ?, updated_at = datetime('now', 'localtime')
+        UPDATE customers
+        SET coupon_balance = ?, updated_at = datetime('now', 'localtime')
         WHERE id = ?
-      `).run(newUsed, newRemaining, newStatus, book.id);
+      `).run(newBal, customer.id);
 
-      deductionsPerBook.push({ bookId: book.id, amount: canDeduct });
-      remainingToDeduct -= canDeduct;
-      actualDeducted += canDeduct;
-    }
-
-    // Only deduct unbooked manual carryover if true unbooked carryover exists (never draw against active books)
-    if (remainingToDeduct > 0 && unbookedCarryoverBefore > 0) {
-      const fromBal = Math.min(remainingToDeduct, unbookedCarryoverBefore);
-      if (fromBal > 0) {
-        deductionsPerBook.push({ bookId: null, amount: fromBal });
-        remainingToDeduct -= fromBal;
-        actualDeducted += fromBal;
-        unbookedDeducted += fromBal;
+      // Insert separate usage transaction for each book used (guarantees 100% reversible tracking)
+      for (const dItem of deductionsPerBook) {
+        await db.prepare(`
+          INSERT INTO coupon_transactions (
+            customer_id, coupon_book_id, delivery_id, change_amount, balance_after,
+            transaction_type, transaction_date, notes, agent_id, created_at
+          ) VALUES (
+            ?, ?, ?, ?, ?,
+            'DELIVERY_USAGE', ?, ?, ?, datetime('now', 'localtime')
+          )
+        `).run(
+          customer.id,
+          dItem.bookId,
+          delivery.id,
+          -dItem.amount,
+          newBal,
+          txDate,
+          `[DEDUCTION] ${delivery.quantity}x ${prodDisplay} (${txDate}) [-${dItem.amount} coupon(s)] | Reason: ${reasonText} | By: ${actorText}`,
+          delivery.agent_id || customer.agent_id || 1
+        );
       }
-    }
 
-    if (actualDeducted <= 0) {
-      return { inSync: true, netDeducted: currentNetDeducted, balanceAfter: currentBal, deducted: 0, restored: 0 };
-    }
+      return { deducted: actualDeducted, restored: 0, balanceAfter: newBal, netDeducted: currentNetDeducted + actualDeducted };
+    } else {
+      // diff < 0: Need to restore `Math.abs(diff)` coupons back
+      const restoreQty = Math.abs(diff);
+      if (restoreQty <= 0) {
+        return { inSync: true, netDeducted: currentNetDeducted, balanceAfter: currentBal, deducted: 0, restored: 0 };
+      }
 
-    // Recompute customer balance accurately (active books + remaining unbooked carryover)
-    const bookStats = await db.prepare(`
-      SELECT COALESCE(SUM(remaining_coupons), 0) as total_remaining,
-             COUNT(*) as book_count
-      FROM coupon_books
-      WHERE customer_id = ? AND status = 'ACTIVE'
-    `).get(customer.id);
+      const activeBeforeRow = await db.prepare(`
+        SELECT COALESCE(SUM(remaining_coupons), 0) as total_remaining
+        FROM coupon_books
+        WHERE customer_id = ? AND status = 'ACTIVE'
+      `).get(customer.id);
+      const activeRemainingBefore = parseInt(activeBeforeRow?.total_remaining, 10) || 0;
+      const unbookedCarryoverBefore = Math.max(0, currentBal - activeRemainingBefore);
 
-    const bookTotal = parseInt(bookStats?.total_remaining, 10) || 0;
-    const bookCount = parseInt(bookStats?.book_count, 10) || 0;
-    const remainingUnbooked = Math.max(0, unbookedCarryoverBefore - unbookedDeducted);
-    const newBal = bookCount > 0 ? (bookTotal + remainingUnbooked) : Math.max(0, currentBal - actualDeducted);
+      // Build chronological un-reverted stack for this delivery so re-deliver + re-revert restores the exact active book(s)
+      const deliveryTxs = await db.prepare(`
+        SELECT id, coupon_book_id, change_amount, transaction_type
+        FROM coupon_transactions
+        WHERE delivery_id = ? AND transaction_type IN ('DELIVERY_USAGE', 'DELIVERY_REVERTED')
+        ORDER BY id ASC
+      `).all(delivery.id);
 
-    await db.prepare(`
-      UPDATE customers
-      SET coupon_balance = ?, updated_at = datetime('now', 'localtime')
-      WHERE id = ?
-    `).run(newBal, customer.id);
+      const unRevertedEntries = [];
+      for (const tx of deliveryTxs) {
+        const qty = Math.abs(parseInt(tx.change_amount, 10) || 0);
+        if (qty <= 0) continue;
+        if (tx.transaction_type === 'DELIVERY_USAGE') {
+          unRevertedEntries.push({ bookId: tx.coupon_book_id || null, qty });
+        } else if (tx.transaction_type === 'DELIVERY_REVERTED') {
+          let rem = qty;
+          for (let i = unRevertedEntries.length - 1; i >= 0 && rem > 0; i--) {
+            if (unRevertedEntries[i].qty <= 0) continue;
+            const take = Math.min(rem, unRevertedEntries[i].qty);
+            unRevertedEntries[i].qty -= take;
+            rem -= take;
+          }
+        }
+      }
 
-    // Insert separate usage transaction for each book used (guarantees 100% reversible tracking)
-    for (const dItem of deductionsPerBook) {
-      await db.prepare(`
-        INSERT INTO coupon_transactions (
-          customer_id, coupon_book_id, delivery_id, change_amount, balance_after,
-          transaction_type, transaction_date, notes, agent_id, created_at
-        ) VALUES (
-          ?, ?, ?, ?, ?,
-          'DELIVERY_USAGE', ?, ?, ?, datetime('now', 'localtime')
-        )
-      `).run(
-        customer.id,
-        dItem.bookId,
-        delivery.id,
-        -dItem.amount,
-        newBal,
-        txDate,
-        `Delivered ${delivery.quantity}x ${delivery.product_name_snapshot || 'Milk'} (${txDate}) [Deducted: ${dItem.amount} coupon(s)]`,
-        delivery.agent_id || customer.agent_id || 1
-      );
-    }
+      let remainingToRestore = restoreQty;
+      let primaryBookId = null;
+      let unbookedToRestore = 0;
 
-    return { deducted: actualDeducted, restored: 0, balanceAfter: newBal, netDeducted: currentNetDeducted + actualDeducted };
-  } else {
-    // diff < 0: Need to restore `Math.abs(diff)` coupons back
-    const restoreQty = Math.abs(diff);
-    if (restoreQty <= 0) {
-      return { inSync: true, netDeducted: currentNetDeducted, balanceAfter: currentBal, deducted: 0, restored: 0 };
-    }
+      // 1. Restore LIFO into the exact un-reverted book(s) or unbooked pool used for this delivery
+      for (let i = unRevertedEntries.length - 1; i >= 0 && remainingToRestore > 0; i--) {
+        const entry = unRevertedEntries[i];
+        if (entry.qty <= 0) continue;
+        const targetTake = Math.min(remainingToRestore, entry.qty);
 
-    let remainingToRestore = restoreQty;
-    let primaryBookId = null;
+        if (entry.bookId === null) {
+          unbookedToRestore += targetTake;
+          remainingToRestore -= targetTake;
+          continue;
+        }
 
-    // 1. Inspect ALL previous DELIVERY_USAGE transactions for this delivery
-    const usageTxs = await db.prepare(`
-      SELECT id, coupon_book_id, ABS(change_amount) as used_qty
-      FROM coupon_transactions
-      WHERE delivery_id = ? AND transaction_type = 'DELIVERY_USAGE'
-      ORDER BY id DESC
-    `).all(delivery.id);
-
-    for (const tx of usageTxs) {
-      if (remainingToRestore <= 0) break;
-      if (tx.coupon_book_id) {
-        const book = await db.prepare('SELECT * FROM coupon_books WHERE id = ?').get(tx.coupon_book_id);
+        const book = await db.prepare('SELECT * FROM coupon_books WHERE id = ?').get(entry.bookId);
         if (book && book.remaining_coupons < book.total_coupons) {
           primaryBookId = primaryBookId || book.id;
           const maxBookCanTake = Math.max(0, book.total_coupons - book.remaining_coupons);
-          const canRestore = Math.min(remainingToRestore, parseInt(tx.used_qty, 10) || 1, maxBookCanTake);
+          const canRestore = Math.min(targetTake, maxBookCanTake);
           if (canRestore > 0) {
             const restoredRemaining = Math.min(book.total_coupons, book.remaining_coupons + canRestore);
             const restoredUsed = Math.max(0, book.total_coupons - restoredRemaining);
@@ -691,86 +809,81 @@ async function syncCouponsForDelivery(deliveryId, options = {}) {
           }
         }
       }
-    }
 
-    // 2. If coupons still need restoration (e.g. single tx logged across multiple books, or books modified since):
-    // Restore to any customer's coupon books that have remaining_coupons < total_coupons (exhausted books restored first to ACTIVE!)
-    if (remainingToRestore > 0) {
-      const availableBooks = await db.prepare(`
-        SELECT * FROM coupon_books
-        WHERE customer_id = ? AND remaining_coupons < total_coupons
-        ORDER BY (CASE WHEN status = 'EXHAUSTED' THEN 0 ELSE 1 END), updated_at DESC, id DESC
-      `).all(customer.id);
+      // 2. Fallback if a book-backed deduction couldn't fit back into its original book (e.g. edited/deleted)
+      if (remainingToRestore > 0) {
+        const availableBooks = await db.prepare(`
+          SELECT * FROM coupon_books
+          WHERE customer_id = ? AND remaining_coupons < total_coupons
+          ORDER BY (CASE WHEN status = 'EXHAUSTED' THEN 0 ELSE 1 END), updated_at DESC, id DESC
+        `).all(customer.id);
 
-      for (const book of availableBooks) {
-        if (remainingToRestore <= 0) break;
-        primaryBookId = primaryBookId || book.id;
-        const maxBookCanTake = Math.max(0, book.total_coupons - book.remaining_coupons);
-        const canRestore = Math.min(remainingToRestore, maxBookCanTake);
-        if (canRestore <= 0) continue;
+        for (const book of availableBooks) {
+          if (remainingToRestore <= 0) break;
+          primaryBookId = primaryBookId || book.id;
+          const maxBookCanTake = Math.max(0, book.total_coupons - book.remaining_coupons);
+          const canRestore = Math.min(remainingToRestore, maxBookCanTake);
+          if (canRestore <= 0) continue;
 
-        const restoredRemaining = Math.min(book.total_coupons, book.remaining_coupons + canRestore);
-        const restoredUsed = Math.max(0, book.total_coupons - restoredRemaining);
-        const restoredStatus = restoredRemaining > 0 ? 'ACTIVE' : 'EXHAUSTED';
+          const restoredRemaining = Math.min(book.total_coupons, book.remaining_coupons + canRestore);
+          const restoredUsed = Math.max(0, book.total_coupons - restoredRemaining);
+          const restoredStatus = restoredRemaining > 0 ? 'ACTIVE' : 'EXHAUSTED';
 
-        await db.prepare(`
-          UPDATE coupon_books
-          SET remaining_coupons = ?, used_coupons = ?, status = ?, updated_at = datetime('now', 'localtime')
-          WHERE id = ?
-        `).run(restoredRemaining, restoredUsed, restoredStatus, book.id);
+          await db.prepare(`
+            UPDATE coupon_books
+            SET remaining_coupons = ?, used_coupons = ?, status = ?, updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+          `).run(restoredRemaining, restoredUsed, restoredStatus, book.id);
 
-        remainingToRestore -= canRestore;
+          remainingToRestore -= canRestore;
+        }
       }
+
+      // 3. Recompute true customer balance (active books + preserved/restored unbooked carryover)
+      const bookStats = await db.prepare(`
+        SELECT COALESCE(SUM(remaining_coupons), 0) as total_remaining,
+               COUNT(*) as book_count
+        FROM coupon_books
+        WHERE customer_id = ? AND status = 'ACTIVE'
+      `).get(customer.id);
+
+      const activeBookTotal = parseInt(bookStats?.total_remaining, 10) || 0;
+      const totalBookCount = parseInt(bookStats?.book_count, 10) || 0;
+      const unbookedAfter = unbookedCarryoverBefore + unbookedToRestore + remainingToRestore;
+      const newBal = totalBookCount > 0
+        ? (activeBookTotal + unbookedAfter)
+        : (currentBal + restoreQty);
+
+      await db.prepare(`
+        UPDATE customers
+        SET coupon_balance = ?, updated_at = datetime('now', 'localtime')
+        WHERE id = ?
+      `).run(newBal, customer.id);
+
+      // 4. Record DELIVERY_REVERTED transaction
+      const lastUsedBookTx = [...unRevertedEntries].reverse().find(e => e.bookId !== null);
+      await db.prepare(`
+        INSERT INTO coupon_transactions (
+          customer_id, coupon_book_id, delivery_id, change_amount, balance_after,
+          transaction_type, transaction_date, notes, agent_id, created_at
+        ) VALUES (
+          ?, ?, ?, ?, ?,
+          'DELIVERY_REVERTED', ?, ?, ?, datetime('now', 'localtime')
+        )
+      `).run(
+        customer.id,
+        primaryBookId || lastUsedBookTx?.bookId || null,
+        delivery.id,
+        restoreQty,
+        newBal,
+        txDate,
+        `[RESTORATION] ${delivery.quantity}x ${prodDisplay} (${txDate}) [+${restoreQty} coupon(s) restored] | Net: ${targetCoupons} | Reason: ${reasonText} | By: ${actorText}`,
+        delivery.agent_id || customer.agent_id || 1
+      );
+
+      return { deducted: 0, restored: restoreQty, balanceAfter: newBal, netDeducted: currentNetDeducted - restoreQty };
     }
-
-    // 3. Recompute true customer balance
-    const bookStats = await db.prepare(`
-      SELECT COALESCE(SUM(remaining_coupons), 0) as total_remaining,
-             COUNT(*) as book_count
-      FROM coupon_books
-      WHERE customer_id = ? AND status = 'ACTIVE'
-    `).get(customer.id);
-
-    const activeBookTotal = parseInt(bookStats?.total_remaining, 10) || 0;
-    const totalBookCount = parseInt(bookStats?.book_count, 10) || 0;
-
-    let newBal;
-    if (totalBookCount > 0) {
-      // Books are tracked: sum of active remaining coupons + any physical unabsorbed remaining
-      newBal = activeBookTotal + remainingToRestore;
-    } else {
-      // Pure physical/unbooked coupon customer: directly add restored coupons to customer balance
-      newBal = currentBal + restoreQty;
-    }
-
-    await db.prepare(`
-      UPDATE customers
-      SET coupon_balance = ?, updated_at = datetime('now', 'localtime')
-      WHERE id = ?
-    `).run(newBal, customer.id);
-
-    // 4. Record DELIVERY_REVERTED transaction
-    await db.prepare(`
-      INSERT INTO coupon_transactions (
-        customer_id, coupon_book_id, delivery_id, change_amount, balance_after,
-        transaction_type, transaction_date, notes, agent_id, created_at
-      ) VALUES (
-        ?, ?, ?, ?, ?,
-        'DELIVERY_REVERTED', ?, ?, ?, datetime('now', 'localtime')
-      )
-    `).run(
-      customer.id,
-      primaryBookId || usageTxs[0]?.coupon_book_id || null,
-      delivery.id,
-      restoreQty,
-      newBal,
-      txDate,
-      `Delivery #${delivery.id} reverted (+${restoreQty} coupon(s) restored) [Net: ${targetCoupons} coupons]`,
-      delivery.agent_id || customer.agent_id || 1
-    );
-
-    return { deducted: 0, restored: restoreQty, balanceAfter: newBal, netDeducted: currentNetDeducted - restoreQty };
-  }
+  });
 }
 
 /**
@@ -1469,5 +1582,8 @@ module.exports = {
   annotateArchivedCouponBooks,
   adjustCouponBalance,
   getCustomerCouponDetails,
-  getCouponMonthEndSummary
+  getCouponMonthEndSummary,
+  withCustomerCouponTxLock,
+  calculateCouponsForDelivery,
+  getDeliveryUnitVolumeLitres
 };

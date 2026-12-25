@@ -20,7 +20,8 @@ const {
   deductCouponsForDelivery,
   revertCouponsForDelivery,
   syncCouponsForDelivery,
-  getDeliveryUnitVolumeLitres
+  getDeliveryUnitVolumeLitres,
+  withCustomerCouponTxLock
 } = require('../services/couponService');
 
 /**
@@ -805,7 +806,16 @@ router.post('/bulk-manage', verifyToken, async (req, res) => {
     const deliveryBoyId = req.user.role === 'DELIVERY_BOY' ? req.user.id : (customer.delivery_boy_id || null);
     const targetDate = delivery_date;
 
-    // 1. Delete previous delivery rows for this customer on this date that are not finalized
+    // 1. Revert any previously deducted coupons before deleting previous delivery rows for this customer on this date
+    const existingToReplace = await db.prepare('SELECT id FROM deliveries WHERE customer_id = ? AND delivery_date = ?').all(customer.id, targetDate);
+    for (const oldDel of existingToReplace) {
+      await syncCouponsForDelivery(oldDel.id, {
+        forceTarget: 0,
+        reason: 'Delivery replaced via bulk product override',
+        userId: req.user?.id,
+        actorName: req.user?.name || req.user?.role
+      });
+    }
     await db.prepare('DELETE FROM deliveries WHERE customer_id = ? AND delivery_date = ?').run(customer.id, targetDate);
 
     // 2. Insert new items
@@ -899,22 +909,22 @@ router.post('/bulk-deliver', verifyToken, async (req, res) => {
       return res.status(400).json({ error: 'No products added yet. Please add products before marking delivered.' });
     }
 
-    await db.prepare(`
-      UPDATE deliveries
-      SET status = 'DELIVERED', updated_at = datetime('now', 'localtime')
-      WHERE customer_id = ? AND delivery_date = ?
-    `).run(customer.id, targetDate);
+    await withCustomerCouponTxLock(customer.id, async () => {
+      await db.prepare(`
+        UPDATE deliveries
+        SET status = 'DELIVERED', updated_at = datetime('now', 'localtime')
+        WHERE customer_id = ? AND delivery_date = ?
+      `).run(customer.id, targetDate);
 
-    // Deduct coupons if customer uses coupons
-    for (const d of existing) {
-      if (d.status !== 'DELIVERED') {
-        try {
-          await deductCouponsForDelivery({ ...d, status: 'DELIVERED' });
-        } catch (cpnErr) {
-          console.warn('Coupon deduction on bulk deliver notice:', cpnErr.message);
-        }
+      // Sync coupons atomically for all deliveries on this date (idempotent)
+      for (const d of existing) {
+        await syncCouponsForDelivery(d.id, {
+          reason: 'Bulk customer delivery marked DELIVERED',
+          userId: req.user?.id,
+          actorName: req.user?.name || req.user?.role
+        });
       }
-    }
+    });
 
     // Refresh monthly bill if exists
     const billingMonth = targetDate.slice(0, 7);
@@ -1048,11 +1058,26 @@ router.put('/:id/status', verifyToken, async (req, res) => {
       }
     }
 
-    await db.prepare(`
-      UPDATE deliveries
-      SET status = ?, notes = ?, updated_at = datetime('now', 'localtime')
-      WHERE id = ?
-    `).run(status, notes !== undefined ? notes : delivery.notes, deliveryId);
+    await withCustomerCouponTxLock(delivery.customer_id, async () => {
+      if (typeof db.query === 'function') {
+        await db.prepare('SELECT id FROM deliveries WHERE id = ? FOR UPDATE').get(deliveryId);
+      }
+
+      await db.prepare(`
+        UPDATE deliveries
+        SET status = ?, notes = ?, updated_at = datetime('now', 'localtime')
+        WHERE id = ?
+      `).run(status, notes !== undefined ? notes : delivery.notes, deliveryId);
+
+      // Handle coupon deduction or restoration atomically inside the same customer/delivery transaction lock
+      await syncCouponsForDelivery(deliveryId, {
+        reason: status === 'DELIVERED'
+          ? `Marked DELIVERED (${req.user?.role || 'USER'})`
+          : `Status updated from ${delivery.status} to ${status}`,
+        userId: req.user?.id,
+        actorName: req.user?.name || req.user?.role
+      });
+    });
 
     // If payment details provided (e.g. daily cash / spot payment collected at location)
     let recordedPayment = null;
@@ -1076,15 +1101,6 @@ router.put('/:id/status', verifyToken, async (req, res) => {
         });
       } catch (payErr) {
         console.error('Payment recording on delivery status update error:', payErr);
-      }
-    }
-
-    // Handle coupon deduction or restoration via idempotent sync (only for COUPON customers)
-    if (delivery.billing_type === 'COUPON') {
-      try {
-        await syncCouponsForDelivery(deliveryId);
-      } catch (cpnErr) {
-        console.warn('Coupon sync warning:', cpnErr.message);
       }
     }
 
@@ -1227,11 +1243,16 @@ router.post('/bulk-status', verifyToken, async (req, res) => {
       }
     }
 
-    // Sync coupons sequentially only for COUPON customers
+    // Sync coupons atomically per customer so bulk retries or concurrent edits never race
     for (const d of authorizedDels) {
-      if (d.billing_type !== 'COUPON') continue;
       try {
-        await syncCouponsForDelivery(d.id);
+        await withCustomerCouponTxLock(d.customer_id, async () => {
+          await syncCouponsForDelivery(d.id, {
+            reason: status === 'DELIVERED' ? `Bulk marked DELIVERED` : `Bulk status updated to ${status}`,
+            userId: req.user?.id,
+            actorName: req.user?.name || req.user?.role
+          });
+        });
       } catch (e) {
         console.warn('Coupon sync warning on bulk status for delivery', d.id, ':', e.message);
       }
@@ -1634,30 +1655,94 @@ router.post('/temporary-change', verifyToken, async (req, res) => {
       }
     }
 
-    // 2. Manage Delivery Row(s) in deliveries table
+    // 2. Manage Delivery Row(s) & Coupon Sync atomically under customer lock so concurrent status clicks never race
     let targetDel = null;
-    if (delivery_id) {
-      targetDel = await db.prepare('SELECT * FROM deliveries WHERE id = ?').get(delivery_id);
-    }
-    if (!targetDel) {
-      targetDel = await db.prepare(`
-        SELECT * FROM deliveries 
-        WHERE customer_id = ? AND (product_id = ? OR product_id = ?) AND delivery_date = ?
-      `).get(customer.id, baseProduct.id, effTargetProdId, targetDate);
-    }
+    await withCustomerCouponTxLock(customer.id, async () => {
+      if (delivery_id) {
+        targetDel = await db.prepare('SELECT * FROM deliveries WHERE id = ?').get(delivery_id);
+      }
+      if (!targetDel) {
+        targetDel = await db.prepare(`
+          SELECT * FROM deliveries 
+          WHERE customer_id = ? AND (product_id = ? OR product_id = ?) AND delivery_date = ?
+        `).get(customer.id, baseProduct.id, effTargetProdId, targetDate);
+      }
 
-    if (targetDel && effTargetProdId !== targetDel.product_id) {
-      // Swapping delivery to new product
-      const existingForNewProd = await db.prepare(`
-        SELECT * FROM deliveries 
-        WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
-      `).get(customer.id, effTargetProdId, targetDate);
+      if (targetDel && typeof db.query === 'function') {
+        await db.prepare('SELECT id FROM deliveries WHERE id = ? FOR UPDATE').get(targetDel.id);
+        targetDel = await db.prepare('SELECT * FROM deliveries WHERE id = ?').get(targetDel.id);
+      }
 
-      const effectiveUnitPrice = (existingForNewProd && Number(existingForNewProd.unit_price_snapshot) > 0)
-        ? Number(existingForNewProd.unit_price_snapshot)
-        : await getProductPriceForDate(targetProduct.id, targetDate, targetProduct.selling_price);
+      if (targetDel && effTargetProdId !== targetDel.product_id) {
+        // Swapping delivery to new product
+        const existingForNewProd = await db.prepare(`
+          SELECT * FROM deliveries 
+          WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
+        `).get(customer.id, effTargetProdId, targetDate);
 
-      if (existingForNewProd) {
+        const effectiveUnitPrice = (existingForNewProd && Number(existingForNewProd.unit_price_snapshot) > 0)
+          ? Number(existingForNewProd.unit_price_snapshot)
+          : await getProductPriceForDate(targetProduct.id, targetDate, targetProduct.selling_price);
+
+        // Restore any coupons deducted on targetDel before replacing/deleting it
+        await syncCouponsForDelivery(targetDel.id, {
+          forceTarget: 0,
+          reason: 'Delivery replaced/deleted during temporary product swap',
+          userId: req.user?.id,
+          actorName: req.user?.name || req.user?.role
+        });
+
+        if (existingForNewProd) {
+          await db.prepare(`
+            UPDATE deliveries
+            SET quantity = ?,
+                unit_price_snapshot = ?,
+                status = ?,
+                notes = ?,
+                updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+          `).run(
+            qty === 0 ? normalQuantity : qty,
+            effectiveUnitPrice,
+            qty === 0 ? 'SKIPPED' : 'PENDING',
+            reasonText || `Product swapped to ${targetProduct.name}`,
+            existingForNewProd.id
+          );
+          await db.prepare('DELETE FROM deliveries WHERE id = ?').run(targetDel.id);
+          targetDel = existingForNewProd;
+        } else {
+          await db.prepare(`
+            UPDATE deliveries
+            SET product_id = ?,
+                product_name_snapshot = ?,
+                category_snapshot = ?,
+                variant_snapshot = ?,
+                unit_volume_litres_snapshot = ?,
+                quantity = ?,
+                unit_price_snapshot = ?,
+                status = ?,
+                notes = ?,
+                updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+          `).run(
+            targetProduct.id,
+            targetProduct.name,
+            targetProduct.category,
+            targetProduct.variant_label,
+            targetProduct.unit_volume_litres || getDeliveryUnitVolumeLitres(null, targetProduct),
+            qty === 0 ? normalQuantity : qty,
+            effectiveUnitPrice,
+            qty === 0 ? 'SKIPPED' : 'PENDING',
+            reasonText || `Product swapped to ${targetProduct.name}`,
+            targetDel.id
+          );
+        }
+      } else if (targetDel) {
+        // Same product, update quantity and status (PRESERVE existing unit_price_snapshot so past price changes are protected)
+        const effectiveUnitPrice = (targetDel && Number(targetDel.unit_price_snapshot) > 0)
+          ? Number(targetDel.unit_price_snapshot)
+          : await getProductPriceForDate(targetProduct.id, targetDate, targetProduct.selling_price);
+
         await db.prepare(`
           UPDATE deliveries
           SET quantity = ?,
@@ -1669,88 +1754,48 @@ router.post('/temporary-change', verifyToken, async (req, res) => {
         `).run(
           qty === 0 ? normalQuantity : qty,
           effectiveUnitPrice,
-          qty === 0 ? 'SKIPPED' : 'PENDING',
-          reasonText || `Product swapped to ${targetProduct.name}`,
-          existingForNewProd.id
-        );
-        await db.prepare('DELETE FROM deliveries WHERE id = ?').run(targetDel.id);
-        targetDel = existingForNewProd;
-      } else {
-        await db.prepare(`
-          UPDATE deliveries
-          SET product_id = ?,
-              product_name_snapshot = ?,
-              category_snapshot = ?,
-              variant_snapshot = ?,
-              unit_volume_litres_snapshot = ?,
-              quantity = ?,
-              unit_price_snapshot = ?,
-              status = ?,
-              notes = ?,
-              updated_at = datetime('now', 'localtime')
-          WHERE id = ?
-        `).run(
-          targetProduct.id,
-          targetProduct.name,
-          targetProduct.category,
-          targetProduct.variant_label,
-          targetProduct.unit_volume_litres || getDeliveryUnitVolumeLitres(null, targetProduct),
-          qty === 0 ? normalQuantity : qty,
-          effectiveUnitPrice,
-          qty === 0 ? 'SKIPPED' : 'PENDING',
-          reasonText || `Product swapped to ${targetProduct.name}`,
+          qty === 0 ? 'SKIPPED' : (targetDel.status === 'SKIPPED' ? 'PENDING' : targetDel.status),
+          reasonText || (qty === 0 ? 'Temporary Skip: Customer requested skip today' : (qty !== normalQuantity ? 'Temporary quantity change' : '')),
           targetDel.id
         );
+      } else {
+        // Insert new delivery row if not present
+        const effectiveUnitPrice = await getProductPriceForDate(targetProduct.id, targetDate, targetProduct.selling_price);
+
+        const insertRes = await db.prepare(`
+          INSERT INTO deliveries (
+            customer_id, delivery_boy_id, delivery_date, product_id,
+            product_name_snapshot, category_snapshot, variant_snapshot,
+            unit_volume_litres_snapshot, quantity, unit_price_snapshot,
+            total_product_amount, delivery_charge_snapshot, total_amount,
+            status, notes, agent_id, created_at, updated_at
+          ) VALUES (
+            ?, ?, ?, ?,
+            ?, ?, ?,
+            ?, ?, ?,
+            0, 0, 0,
+            ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
+          )
+        `).run(
+          customer.id, customer.delivery_boy_id || null, targetDate, targetProduct.id,
+          targetProduct.name, targetProduct.category, targetProduct.variant_label,
+          targetProduct.unit_volume_litres || getDeliveryUnitVolumeLitres(null, targetProduct), qty === 0 ? normalQuantity : qty, effectiveUnitPrice,
+          qty === 0 ? 'SKIPPED' : 'PENDING',
+          reasonText || (qty === 0 ? 'Temporary Skip: Customer requested skip today' : ''),
+          customer.agent_id || req.agentId || 1
+        );
+        targetDel = { id: insertRes.lastInsertRowid };
       }
-    } else if (targetDel) {
-      // Same product, update quantity and status (PRESERVE existing unit_price_snapshot so past price changes are protected)
-      const effectiveUnitPrice = (targetDel && Number(targetDel.unit_price_snapshot) > 0)
-        ? Number(targetDel.unit_price_snapshot)
-        : await getProductPriceForDate(targetProduct.id, targetDate, targetProduct.selling_price);
 
-      await db.prepare(`
-        UPDATE deliveries
-        SET quantity = ?,
-            unit_price_snapshot = ?,
-            status = ?,
-            notes = ?,
-            updated_at = datetime('now', 'localtime')
-        WHERE id = ?
-      `).run(
-        qty === 0 ? normalQuantity : qty,
-        effectiveUnitPrice,
-        qty === 0 ? 'SKIPPED' : (targetDel.status === 'SKIPPED' ? 'PENDING' : targetDel.status),
-        reasonText || (qty === 0 ? 'Temporary Skip: Customer requested skip today' : (qty !== normalQuantity ? 'Temporary quantity change' : '')),
-        targetDel.id
-      );
-    } else {
-      // Insert new delivery row if not present
-      const effectiveUnitPrice = await getProductPriceForDate(targetProduct.id, targetDate, targetProduct.selling_price);
-
-      const insertRes = await db.prepare(`
-        INSERT INTO deliveries (
-          customer_id, delivery_boy_id, delivery_date, product_id,
-          product_name_snapshot, category_snapshot, variant_snapshot,
-          unit_volume_litres_snapshot, quantity, unit_price_snapshot,
-          total_product_amount, delivery_charge_snapshot, total_amount,
-          status, notes, agent_id, created_at, updated_at
-        ) VALUES (
-          ?, ?, ?, ?,
-          ?, ?, ?,
-          ?, ?, ?,
-          0, 0, 0,
-          ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
-        )
-      `).run(
-        customer.id, customer.delivery_boy_id || null, targetDate, targetProduct.id,
-        targetProduct.name, targetProduct.category, targetProduct.variant_label,
-        targetProduct.unit_volume_litres || getDeliveryUnitVolumeLitres(null, targetProduct), qty === 0 ? normalQuantity : qty, effectiveUnitPrice,
-        qty === 0 ? 'SKIPPED' : 'PENDING',
-        reasonText || (qty === 0 ? 'Temporary Skip: Customer requested skip today' : ''),
-        customer.agent_id || req.agentId || 1
-      );
-      targetDel = { id: insertRes.lastInsertRowid };
-    }
+      // Synchronize coupons inside the same lock after delivery row update
+      if (targetDel) {
+        await syncCouponsForDelivery(targetDel.id, {
+          reason: qty === 0 ? 'Temporary skip delivery' : 'Temporary delivery quantity/product change',
+          userId: req.user?.id,
+          actorName: req.user?.name || req.user?.role
+        });
+      }
+    });
 
     // 3. Recalculate delivery charges & totals for all deliveries of this customer on targetDate
     const dayDeliveries = await db.prepare(`
@@ -1824,14 +1869,7 @@ router.post('/temporary-change', verifyToken, async (req, res) => {
       }
     }
 
-    // Synchronize coupons if customer uses coupons or has coupon books / balance
-    if (targetDel) {
-      try {
-        await syncCouponsForDelivery(targetDel.id);
-      } catch (cpnErr) {
-        console.warn('Coupon sync on temporary change warning:', cpnErr.message);
-      }
-    }
+    // Coupon sync already executed atomically above inside withCustomerCouponTxLock
 
     // Fetch and return the updated delivery row by Primary Key
     const updatedDelivery = await db.prepare(`
