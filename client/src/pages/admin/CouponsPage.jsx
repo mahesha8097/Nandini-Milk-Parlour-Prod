@@ -509,7 +509,10 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
     return matchSearch && matchStatus;
   });
 
-  // Filter books (Tab 2)
+  // Filter books (Tab 2) — auto-hide exhausted books older than 7 days after customer's newer book unless 'ARCHIVED' filter selected
+  const archivedBooksCount = allBooks.filter((b) => Boolean(b.is_archived)).length;
+  const visibleBooksCount = allBooks.length - archivedBooksCount;
+
   const filteredBooks = allBooks.filter((book) => {
     const q = bookSearchTerm.toLowerCase();
     const matchSearch =
@@ -518,7 +521,10 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
       (book.customer_phone || '').includes(q) ||
       (book.product_name || '').toLowerCase().includes(q);
 
-    const matchStatus = bookStatusFilter === 'ALL' || book.status === bookStatusFilter;
+    const matchStatus =
+      bookStatusFilter === 'ARCHIVED'
+        ? Boolean(book.is_archived)
+        : (!book.is_archived && (bookStatusFilter === 'ALL' || book.status === bookStatusFilter));
 
     const matchProduct =
       bookProductFilter === 'ALL' ||
@@ -720,8 +726,8 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
           }}
         >
           <BookOpen size={18} />
-          <span className="desktop-only">All Coupon Books (Add / Edit / Modify) ({allBooks.length})</span>
-          <span className="mobile-only">Books ({allBooks.length})</span>
+          <span className="desktop-only">All Coupon Books (Add / Edit / Modify) ({visibleBooksCount})</span>
+          <span className="mobile-only">Books ({visibleBooksCount})</span>
         </button>
       </div>
 
@@ -954,6 +960,24 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
                             <Ticket size={14} />
                             <span>{row.remainingCoupons}</span>
                           </div>
+                          {Number(row.pendingCoupons || 0) > 0 && (
+                            <div
+                              style={{
+                                marginTop: '4px',
+                                fontSize: '11px',
+                                fontWeight: 700,
+                                color: '#b45309',
+                                background: '#fef3c7',
+                                border: '1px solid #fde68a',
+                                borderRadius: '6px',
+                                padding: '2px 7px',
+                                display: 'inline-block'
+                              }}
+                              title="Unrecovered deliveries already made while coupons were 0 — will auto-deduct from next book"
+                            >
+                              Pending Due: -{row.pendingCoupons}
+                            </div>
+                          )}
                         </td>
 
                         <td style={{ padding: '14px 16px', textAlign: 'center' }}>
@@ -1347,7 +1371,7 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
 
               {/* Status Filter */}
               <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '2px', maxWidth: '100%' }}>
-                {['ALL', 'ACTIVE', 'EXHAUSTED', 'CANCELLED'].map((st) => (
+                {['ALL', 'ACTIVE', 'EXHAUSTED', 'CANCELLED', ...(archivedBooksCount > 0 ? ['ARCHIVED'] : [])].map((st) => (
                   <button
                     key={st}
                     onClick={() => setBookStatusFilter(st)}
@@ -1361,12 +1385,12 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
                       border: bookStatusFilter === st ? 'none' : '1px solid var(--border-color)',
                       background:
                         bookStatusFilter === st
-                          ? (st === 'ACTIVE' ? '#16a34a' : st === 'EXHAUSTED' ? '#dc2626' : st === 'CANCELLED' ? '#64748b' : 'var(--primary)')
+                          ? (st === 'ACTIVE' ? '#16a34a' : st === 'EXHAUSTED' ? '#dc2626' : st === 'ARCHIVED' ? '#475569' : st === 'CANCELLED' ? '#64748b' : 'var(--primary)')
                           : 'transparent',
                       color: bookStatusFilter === st ? '#fff' : 'var(--text-secondary)'
                     }}
                   >
-                    {st === 'ALL' ? 'All Status' : st}
+                    {st === 'ALL' ? 'All Status' : st === 'ARCHIVED' ? `Archived (${archivedBooksCount})` : st}
                   </button>
                 ))}
               </div>
@@ -2242,13 +2266,38 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
                   </div>
                 </div>
 
-                <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', fontSize: '12px', color: 'var(--text-secondary)', border: '1px solid #e2e8f0' }}>
-                  {issueForm.is_leftover ? (
-                    <span>💡 <strong>Automatic Balance Sync:</strong> Recording these physical coupons will immediately add <strong>+{issueForm.total_coupons || 0} coupons</strong> to the customer's balance with <strong>₹0.00 price</strong>.</span>
-                  ) : (
-                    <span>💡 <strong>Automatic Balance Sync:</strong> Adding this book will immediately add <strong>+{issueForm.total_coupons || 0} coupons</strong> to the customer's balance and record an advance receipt for <strong>₹{issueForm.price_paid || 0}</strong>.</span>
-                  )}
-                </div>
+                {(() => {
+                  const custReportRow = (summaryData.report || []).find(
+                    (r) => String(r.customerId) === String(issueForm.customer_id)
+                  );
+                  const targetCustObj = allCustomers.find((c) => String(c.id) === String(issueForm.customer_id)) || selectedCustomer;
+                  const newQty = parseInt(issueForm.total_coupons, 10) || 0;
+                  const leftoverBal = Number(custReportRow?.remainingCoupons ?? targetCustObj?.coupon_balance ?? 0) || 0;
+                  const pendingDue = Number(custReportRow?.pendingCoupons || 0) || 0;
+                  const projectedNet = Math.max(0, leftoverBal + newQty - pendingDue);
+                  return (
+                    <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', fontSize: '12px', color: 'var(--text-secondary)', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <div>
+                        {issueForm.is_leftover ? (
+                          <span>💡 <strong>Automatic Balance Sync:</strong> Recording these physical coupons will add <strong>+{newQty} coupons</strong> with <strong>₹0.00 price</strong>.</span>
+                        ) : (
+                          <span>💡 <strong>Automatic Balance Sync:</strong> Adding this book will credit <strong>+{newQty} coupons</strong> and record an advance receipt for <strong>₹{issueForm.price_paid || 0}</strong>.</span>
+                        )}
+                      </div>
+                      {issueForm.customer_id && (leftoverBal > 0 || pendingDue > 0) && (
+                        <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px', padding: '8px 10px', color: '#1e3a8a' }}>
+                          <div style={{ fontWeight: 700, marginBottom: '3px' }}>📊 Carryover &amp; Pending Adjustment Preview:</div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', fontSize: '11.5px' }}>
+                            <span>New Book: <strong>+{newQty}</strong></span>
+                            {leftoverBal > 0 && <span style={{ color: '#15803d' }}>Previous Leftover Balance: <strong>+{leftoverBal}</strong></span>}
+                            {pendingDue > 0 && <span style={{ color: '#b91c1c' }}>Pending Unrecovered Coupons: <strong>-{pendingDue}</strong></span>}
+                            <span>⇒ Net Balance After Save: <strong>{projectedNet} coupons</strong></span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div style={{ marginTop: '24px', display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>

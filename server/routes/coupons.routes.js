@@ -9,7 +9,8 @@ const {
   getCustomerCouponDetails,
   getCouponMonthEndSummary,
   reconcileAllCustomerCoupons,
-  recoverCustomerUnrecoveredDeliveries
+  recoverCustomerUnrecoveredDeliveries,
+  annotateArchivedCouponBooks
 } = require('../services/couponService');
 
 // Get all coupon books with customer and product details (Admin only)
@@ -55,7 +56,7 @@ router.get('/books', requireAdmin, async (req, res) => {
     query += ` ORDER BY cb.issue_date DESC, cb.id DESC`;
 
     const books = await db.prepare(query).all(...params);
-    res.json(books);
+    res.json(annotateArchivedCouponBooks(books || []));
   } catch (err) {
     console.error('Fetch coupon books error:', err);
     res.status(500).json({ error: 'Failed to fetch coupon books' });
@@ -170,12 +171,15 @@ router.post('/issue', verifyToken, async (req, res) => {
       recordedByUserId: req.user?.id || null
     });
 
+    const parts = [`Coupon Book #${result.book.book_number} (${result.book.total_coupons} coupons) issued`];
+    if (result.previousLeftoverCoupons > 0) parts.push(`+${result.previousLeftoverCoupons} leftover carried forward`);
+    if (result.recoveredCoupons > 0) parts.push(`-${result.recoveredCoupons} pending coupons auto-deducted (${result.recoveredDeliveries} deliveries)`);
+    parts.push(`Net balance: ${result.newCouponBalance} coupons`);
+
     res.status(201).json({
-      message: result.recoveredDeliveries > 0
-        ? `Coupon Book #${result.book.book_number} issued! Automatically recovered ${result.recoveredDeliveries} past deliveries (${result.recoveredCoupons} coupons) into this book!`
-        : (isLeftoverCoupon
-          ? `Added ${result.book.total_coupons} leftover physical coupons (₹0.00) for customer!`
-          : `Coupon Book #${result.book.book_number} issued successfully!`),
+      message: isLeftoverCoupon && result.recoveredCoupons === 0
+        ? `Added ${result.book.total_coupons} leftover physical coupons (₹0.00). New balance: ${result.newCouponBalance} coupons.`
+        : parts.join(' • '),
       ...result
     });
   } catch (err) {

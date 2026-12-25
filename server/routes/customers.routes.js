@@ -9,6 +9,7 @@ const {
 } = require('../services/routeAuthService');
 const { calculateDeliveryChargesForCustomerDay } = require('../services/deliveryChargeService');
 const { compareCustomersByFlatAndBlock, resequenceZoneCustomersByFlat } = require('../utils/flatSort');
+const { annotateArchivedCouponBooks } = require('../services/couponService');
 
 const path = require('path');
 const fs = require('fs');
@@ -498,7 +499,7 @@ router.get('/:id', verifyToken, async (req, res) => {
       bills: bills || [],
       payments: payments || [],
       ledger: ledger || [],
-      coupon_books: couponBooks || [],
+      coupon_books: annotateArchivedCouponBooks(couponBooks || []),
       coupon_transactions: couponTransactions || []
     });
   } catch (err) {

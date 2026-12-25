@@ -60,6 +60,7 @@ export default function CustomerProfileModal({
   const [portalTokenOverride, setPortalTokenOverride] = useState('');
   const [portalLinkBusy, setPortalLinkBusy] = useState(false);
   const [portalCopyMsg, setPortalCopyMsg] = useState('');
+  const [showArchivedBooks, setShowArchivedBooks] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -1419,8 +1420,29 @@ export default function CustomerProfileModal({
                     </div>
                   }
                 />
-              ) : (
+              ) : (() => {
+                const allCustBooks = profile.coupon_books || [];
+                const archivedCount = allCustBooks.filter((b) => Boolean(b.is_archived)).length;
+                const displayedCustBooks = showArchivedBooks ? allCustBooks : allCustBooks.filter((b) => !b.is_archived);
+                return (
                 <>
+                  {archivedCount > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', padding: '6px 10px', background: '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '0.78rem' }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>
+                        {showArchivedBooks
+                          ? `Showing all ${allCustBooks.length} books (including ${archivedCount} archived exhausted book${archivedCount > 1 ? 's' : ''})`
+                          : `Hiding ${archivedCount} exhausted book${archivedCount > 1 ? 's' : ''} (>7 days after renewal)`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowArchivedBooks((v) => !v)}
+                        className="btn btn-outline btn-sm"
+                        style={{ padding: '3px 9px', fontSize: '0.74rem' }}
+                      >
+                        {showArchivedBooks ? 'Hide Archived' : `Show Archived (${archivedCount})`}
+                      </button>
+                    </div>
+                  )}
                   <div className="table-container desktop-only">
                     <table className="custom-table">
                       <thead>
@@ -1435,7 +1457,7 @@ export default function CustomerProfileModal({
                         </tr>
                       </thead>
                       <tbody>
-                        {profile.coupon_books.map((b) => (
+                        {displayedCustBooks.map((b) => (
                           <tr key={b.id}>
                             <td style={{ fontWeight: '700', color: 'var(--primary)' }}>
                               {b.book_number}
@@ -1491,7 +1513,7 @@ export default function CustomerProfileModal({
                   </div>
 
                   <div className="mobile-only mobile-card-list">
-                    {profile.coupon_books.map((b) => (
+                    {displayedCustBooks.map((b) => (
                       <div key={b.id} className="mobile-data-card" style={{ padding: '12px' }}>
                         <div className="mobile-card-header">
                           <div>
@@ -1512,7 +1534,8 @@ export default function CustomerProfileModal({
                     ))}
                   </div>
                 </>
-              )}
+                );
+              })()}
 
               {/* Coupon Usage / Deduction History */}
               {profile.coupon_transactions && profile.coupon_transactions.length > 0 && (
