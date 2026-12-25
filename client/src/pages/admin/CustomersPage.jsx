@@ -8,7 +8,6 @@ import {
   Users,
   PlusCircle,
   Search,
-  Filter,
   Eye,
   Edit2,
   Phone,
@@ -21,15 +20,18 @@ import {
   ChevronLeft,
   ChevronRight,
   ShoppingBag,
-  Sparkles,
   Layers,
-  ArrowRight,
   FileSpreadsheet,
   Download,
   Upload,
   Ticket,
   Calendar,
-  Power
+  Power,
+  Tag,
+  Zap,
+  MoreVertical,
+  X,
+  Wallet
 } from 'lucide-react';
 
 function renderBillingBadge(c) {
@@ -42,48 +44,56 @@ function renderBillingBadge(c) {
       : '';
     return (
       <span
-        className="badge"
-        style={{ background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+        className="customers-pill-badge"
+        style={{ background: '#fef3c7', color: '#92400e', borderColor: '#fde68a' }}
         title={isLegacy ? 'Using physical coupons given offline. Payments start from next book.' : `${bal} coupons remaining${breakdownText}.`}
       >
         <Ticket size={11} />
-        {isLegacy ? 'Coupon (Physical Book)' : `Coupon (${bal} left${breakdownText})`}
+        {isLegacy ? 'Coupon (Physical)' : `Coupon (${bal} left)`}
       </span>
     );
   }
   if (c.billing_type === 'DAILY') {
     return (
-      <span className="badge" style={{ background: '#ecfdf5', color: '#065f46', border: '1px solid #a7f3d0' }}>
+      <span className="customers-pill-badge" style={{ background: '#ecfdf5', color: '#065f46', borderColor: '#a7f3d0' }}>
         Daily Payment
       </span>
     );
   }
   if (c.billing_type === 'WEEKLY') {
     return (
-      <span className="badge" style={{ background: '#e0e7ff', color: '#3730a3', border: '1px solid #c7d2fe' }}>
+      <span className="customers-pill-badge" style={{ background: '#eef2ff', color: '#3730a3', borderColor: '#c7d2fe' }}>
         Weekly (Actual)
       </span>
     );
   }
   if (c.billing_type === 'PREPAID') {
-    return <span className="badge badge-success">Prepaid (Advance)</span>;
+    return (
+      <span className="customers-pill-badge" style={{ background: '#f0fdf4', color: '#15803d', borderColor: '#bbf7d0' }}>
+        Prepaid
+      </span>
+    );
   }
-  return <span className="badge badge-warning">Postpaid</span>;
+  return (
+    <span className="customers-pill-badge" style={{ background: '#fffbeb', color: '#b45309', borderColor: '#fde68a' }}>
+      Postpaid
+    </span>
+  );
 }
 
 function renderStatusBadge(c) {
   if ((c.status || 'ACTIVE') !== 'INACTIVE') return null;
   return (
     <span
+      className="customers-pill-badge"
       style={{
         background: '#fee2e2',
         color: '#b91c1c',
-        border: '1px solid #fecaca',
-        borderRadius: '4px',
-        padding: '1px 6px',
-        fontSize: '0.68rem',
-        fontWeight: '800',
-        letterSpacing: '0.03em'
+        borderColor: '#fecaca',
+        fontSize: '0.67rem',
+        fontWeight: '700',
+        height: '20px',
+        padding: '0 6px'
       }}
       title="Inactive customer — daily deliveries & auto-billing stopped"
     >
@@ -99,7 +109,7 @@ function renderDeliveredPriceCell(c) {
 
   if (delPrice <= 0 && days === 0) {
     return (
-      <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)', fontWeight: '600' }}>
+      <span style={{ fontSize: '0.82rem', color: '#94a3b8', fontWeight: '600', fontVariantNumeric: 'tabular-nums' }}>
         ₹0.00
       </span>
     );
@@ -107,11 +117,11 @@ function renderDeliveredPriceCell(c) {
 
   return (
     <div>
-      <div style={{ fontWeight: '800', color: '#0369a1', fontSize: '0.92rem' }}>
+      <div style={{ fontWeight: '700', color: '#0369a1', fontSize: '0.86rem', fontVariantNumeric: 'tabular-nums' }}>
         ₹{delPrice.toFixed(2)}
       </div>
-      <div style={{ fontSize: '0.72rem', color: '#0284c7', fontWeight: '700', marginTop: '2px' }}>
-        {days} {days === 1 ? 'day' : 'days'} ({items} {items === 1 ? 'pkt' : 'pkts'})
+      <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: '500', marginTop: '2px' }}>
+        {days} {days === 1 ? 'day' : 'days'} • {items} {items === 1 ? 'pkt' : 'pkts'}
       </div>
     </div>
   );
@@ -127,11 +137,11 @@ function renderPendingAmountCell(c) {
     if (remainingAdvance >= 0) {
       return (
         <div>
-          <span style={{ fontWeight: '800', color: '#16a34a', fontSize: '0.9rem' }}>
+          <span style={{ fontWeight: '700', color: '#15803d', fontSize: '0.84rem', fontVariantNumeric: 'tabular-nums' }}>
             ₹0.00
           </span>
           <div
-            style={{ fontSize: '0.72rem', color: '#15803d', fontWeight: '700', marginTop: '2px' }}
+            style={{ fontSize: '0.71rem', color: '#15803d', fontWeight: '600', marginTop: '1px' }}
             title={`Advance Paid: ₹${advancePaid.toFixed(2)} minus Delivered Milk: ₹${deliveredMilk.toFixed(2)}`}
           >
             Rem. Adv: ₹{remainingAdvance.toFixed(2)}
@@ -142,10 +152,10 @@ function renderPendingAmountCell(c) {
       const overdue = Math.abs(remainingAdvance);
       return (
         <div>
-          <span style={{ fontWeight: '800', color: '#dc2626', fontSize: '0.9rem' }}>
+          <span style={{ fontWeight: '700', color: '#dc2626', fontSize: '0.84rem', fontVariantNumeric: 'tabular-nums' }}>
             ₹{overdue.toFixed(2)}
           </span>
-          <div style={{ fontSize: '0.72rem', color: '#b91c1c', fontWeight: '700', marginTop: '2px' }}>
+          <div style={{ fontSize: '0.71rem', color: '#b91c1c', fontWeight: '600', marginTop: '1px' }}>
             Adv. Exhausted
           </div>
         </div>
@@ -156,7 +166,7 @@ function renderPendingAmountCell(c) {
   if (c.billing_type === 'COUPON') {
     return (
       <div>
-        <span style={{ fontWeight: '800', color: '#16a34a', fontSize: '0.9rem' }}>
+        <span style={{ fontWeight: '700', color: '#15803d', fontSize: '0.84rem', fontVariantNumeric: 'tabular-nums' }}>
           ₹0.00
         </span>
         <div style={{ fontSize: '0.72rem', color: '#d97706', fontWeight: '700', marginTop: '2px' }}>
@@ -250,6 +260,14 @@ export default function CustomersPage({ initialOpenAdd = false }) {
   const [zones, setZones] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [openActionMenuCustomerId, setOpenActionMenuCustomerId] = useState(null);
+
+  useEffect(() => {
+    if (!openActionMenuCustomerId) return undefined;
+    const handleOutsideClick = () => setOpenActionMenuCustomerId(null);
+    document.addEventListener('click', handleOutsideClick);
+    return () => document.removeEventListener('click', handleOutsideClick);
+  }, [openActionMenuCustomerId]);
 
   // Zone Navigation State (Persisted in localStorage)
   const [viewMode, setViewMode] = useState('ZONES'); // 'ZONES' | 'ALL'
@@ -912,245 +930,499 @@ export default function CustomersPage({ initialOpenAdd = false }) {
   };
 
   const renderCustomerDesktopTable = (rowsList, showZoneBadge = false) => (
-    <div className="table-container desktop-only" style={{ overflowX: 'visible' }}>
-      <table className="custom-table customers-fit-table">
+    <div className="customers-table-card desktop-only">
+      <table className="customers-saas-table">
         <thead>
           <tr>
-            <th style={{ width: '62px', textAlign: 'center' }}>Drop #</th>
-            <th style={{ width: '22%' }}>Customer &amp; Flat</th>
+            <th style={{ width: '64px', textAlign: 'center' }}>Drop #</th>
+            <th style={{ width: '24%' }}>Customer &amp; Flat</th>
             <th style={{ width: '13%' }}>Category &amp; Plan</th>
             <th style={{ width: '14%' }}>Phone &amp; Route</th>
-            <th style={{ width: '13%' }}>Advance &amp; Due</th>
-            <th style={{ width: '10%' }}>Delivered</th>
-            <th style={{ width: '17%' }}>Subscriptions</th>
-            <th style={{ width: '132px', textAlign: 'center' }}>Actions</th>
+            <th style={{ width: '14%' }}>Advance &amp; Due</th>
+            <th style={{ width: '11%' }}>Delivered</th>
+            <th style={{ width: '18%' }}>Subscriptions</th>
+            <th className="customers-actions-col">Actions</th>
           </tr>
         </thead>
         <tbody>
-          {rowsList.map((c) => (
-            <tr key={c.id} id={`customer-row-${c.id}`} style={{ opacity: c.status === 'INACTIVE' ? 0.72 : 1 }}>
-              <td style={{ textAlign: 'center' }}>
-                <input
-                  type="number"
-                  min="1"
-                  className="form-input"
-                  style={{
-                    width: '48px',
-                    padding: '3px 4px',
-                    textAlign: 'center',
-                    fontWeight: '800',
-                    fontSize: '0.8rem',
-                    color: c.serial_no > 0 ? '#0054a6' : 'var(--text-muted)',
-                    borderColor: c.serial_no > 0 ? '#93c5fd' : 'var(--border-color)',
-                    background: c.serial_no > 0 ? '#f0f9ff' : '#ffffff',
-                    borderRadius: '6px'
-                  }}
-                  defaultValue={c.serial_no || ''}
-                  key={`${c.id}-${c.serial_no}`}
-                  onBlur={(e) => {
-                    const val = e.target.value.trim();
-                    if (val !== String(c.serial_no || '')) {
-                      handleQuickSerialUpdate(c.id, val);
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  title="Delivery drop order number. Click to edit."
-                />
-              </td>
-              <td>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
-                  {c.serial_no > 0 && (
-                    <span style={{
-                      background: '#0054a6',
-                      color: '#ffffff',
-                      fontWeight: '800',
-                      fontSize: '0.68rem',
-                      padding: '1px 5px',
-                      borderRadius: '4px'
-                    }}>
-                      #{c.serial_no}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleOpenProfile(c.id, 'overview')}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      padding: 0,
-                      margin: 0,
-                      textAlign: 'left',
-                      fontWeight: '700',
-                      fontSize: '0.83rem',
-                      color: 'var(--text-primary)',
-                      cursor: 'pointer'
+          {rowsList.map((c) => {
+            const isInactive = (c.status || 'ACTIVE') === 'INACTIVE';
+            const isMenuOpen = openActionMenuCustomerId === c.id;
+            const subs = c.subscriptions || [];
+            const fullSubsTooltip = subs.map((s) => `${s.product_name} (${s.variant_label}) × ${s.quantity}`).join(', ');
+            return (
+              <tr
+                key={c.id}
+                id={`customer-row-${c.id}`}
+                className={selectedCustomerId === c.id || editingCustomer?.id === c.id ? 'is-highlighted' : ''}
+                style={{ opacity: isInactive ? 0.72 : 1 }}
+              >
+                <td style={{ textAlign: 'center' }}>
+                  <input
+                    type="number"
+                    min="1"
+                    className={`customers-drop-input ${c.serial_no > 0 ? 'has-seq' : ''}`}
+                    defaultValue={c.serial_no || ''}
+                    key={`${c.id}-${c.serial_no}`}
+                    onBlur={(e) => {
+                      const val = e.target.value.trim();
+                      if (val !== String(c.serial_no || '')) {
+                        handleQuickSerialUpdate(c.id, val);
+                      }
                     }}
-                    title="Click to view full customer profile"
-                  >
-                    {c.name}
-                  </button>
-                  {renderStatusBadge(c)}
-                  {c.flat_no && (
-                    <span style={{
-                      background: '#eff6ff',
-                      color: '#1d4ed8',
-                      border: '1px solid #bfdbfe',
-                      borderRadius: '4px',
-                      padding: '1px 5px',
-                      fontSize: '0.7rem',
-                      fontWeight: '800'
-                    }}>
-                      Flat {c.flat_no}
-                    </span>
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    title="Delivery drop order number. Click to edit."
+                  />
+                </td>
+
+                <td>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                    {c.serial_no > 0 && (
+                      <span
+                        className="customers-pill-badge"
+                        style={{
+                          background: '#1d4ed8',
+                          color: '#ffffff',
+                          fontWeight: '700',
+                          height: '20px',
+                          padding: '0 6px',
+                          fontSize: '0.68rem',
+                          fontVariantNumeric: 'tabular-nums'
+                        }}
+                      >
+                        #{c.serial_no}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenProfile(c.id, 'overview')}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        padding: 0,
+                        margin: 0,
+                        textAlign: 'left',
+                        fontWeight: '600',
+                        fontSize: '0.85rem',
+                        color: '#0f172a',
+                        cursor: 'pointer'
+                      }}
+                      title="View Customer"
+                    >
+                      {c.name}
+                    </button>
+                    {renderStatusBadge(c)}
+                  </div>
+                  {(c.flat_no || (showZoneBadge && c.zone_name)) && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap', marginTop: '4px' }}>
+                      {c.flat_no && (
+                        <span
+                          className="customers-pill-badge"
+                          style={{
+                            background: '#eff6ff',
+                            color: '#1d4ed8',
+                            borderColor: '#bfdbfe',
+                            height: '20px',
+                            padding: '0 6px',
+                            fontSize: '0.69rem'
+                          }}
+                        >
+                          Flat {c.flat_no}
+                        </span>
+                      )}
+                      {showZoneBadge && c.zone_name && (
+                        <span
+                          className="customers-pill-badge"
+                          style={{
+                            background: '#f8fafc',
+                            color: '#475569',
+                            borderColor: '#e2e8f0',
+                            height: '20px',
+                            padding: '0 6px',
+                            fontSize: '0.69rem',
+                            maxWidth: '150px',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis'
+                          }}
+                          title={c.zone_name}
+                        >
+                          <Building2 size={10} style={{ flexShrink: 0 }} />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.zone_name}</span>
+                        </span>
+                      )}
+                    </div>
                   )}
-                  {showZoneBadge && c.zone_name && (
-                    <span style={{
-                      background: '#f8fafc',
-                      color: '#475569',
-                      border: '1px solid #cbd5e1',
-                      borderRadius: '4px',
-                      padding: '1px 5px',
-                      fontSize: '0.68rem',
-                      fontWeight: '600'
-                    }}>
-                      🏢 {c.zone_name}
-                    </span>
+                  {c.address && (
+                    <div
+                      style={{
+                        fontSize: '0.72rem',
+                        color: '#64748b',
+                        marginTop: '3px',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis'
+                      }}
+                      title={c.address}
+                    >
+                      {c.address}
+                    </div>
                   )}
-                </div>
-                {c.address && (
+                </td>
+
+                <td>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
+                    <span
+                      className="customers-pill-badge"
+                      style={
+                        c.customer_category === 'HOUSE'
+                          ? { background: '#eff6ff', color: '#1d4ed8', borderColor: '#bfdbfe' }
+                          : { background: '#eef2ff', color: '#4338ca', borderColor: '#c7d2fe' }
+                      }
+                    >
+                      {c.customer_category === 'HOUSE' ? <Home size={11} /> : <Building2 size={11} />}
+                      {c.customer_category === 'HOUSE' ? 'House' : 'Bulk'}
+                    </span>
+                    {renderBillingBadge(c)}
+                    {c.delivery_charge_type === 'CUSTOM' && (
+                      <span
+                        className="customers-pill-badge"
+                        style={{
+                          background: '#fffbeb',
+                          color: '#b45309',
+                          borderColor: '#fde68a',
+                          fontSize: '0.68rem',
+                          height: '20px'
+                        }}
+                      >
+                        <Tag size={10} /> Special Rate
+                      </span>
+                    )}
+                  </div>
+                </td>
+
+                <td>
+                  <div style={{ fontWeight: '600', fontSize: '0.84rem', color: '#0f172a', fontVariantNumeric: 'tabular-nums' }}>
+                    {c.phone}
+                  </div>
+                  <div style={{ fontSize: '0.73rem', color: '#64748b', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {c.route || 'No Route'}
+                  </div>
                   <div
                     style={{
                       fontSize: '0.72rem',
-                      color: 'var(--text-muted)',
-                      marginTop: '3px',
-                      display: '-webkit-box',
-                      WebkitLineClamp: 2,
-                      WebkitBoxOrient: 'vertical',
-                      overflow: 'hidden'
+                      color: c.delivery_boy_name ? '#475569' : '#94a3b8',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis'
                     }}
-                    title={c.address}
                   >
-                    {c.address}
+                    {c.delivery_boy_name || 'Unassigned'}
                   </div>
-                )}
-              </td>
-              <td>
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
-                  <span className={`badge ${c.customer_category === 'HOUSE' ? 'badge-info' : 'badge-indigo'}`}>
-                    {c.customer_category === 'HOUSE' ? <Home size={11} /> : <Building2 size={11} />}
-                    {c.customer_category === 'HOUSE' ? 'House' : 'Bulk'}
-                  </span>
-                  {renderBillingBadge(c)}
-                  {c.delivery_charge_type === 'CUSTOM' && (
-                    <span style={{
-                      background: '#fffbeb',
-                      color: '#b45309',
-                      border: '1px solid #fde68a',
-                      borderRadius: '4px',
-                      padding: '1px 5px',
-                      fontSize: '0.65rem',
-                      fontWeight: '800'
-                    }}>
-                      🏷️ Special Del Rate
+                </td>
+
+                <td>
+                  <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px', fontSize: '0.73rem', color: '#64748b' }}>
+                    <span>Adv:</span>
+                    <span style={{ fontWeight: '700', color: '#15803d', fontSize: '0.83rem', fontVariantNumeric: 'tabular-nums' }}>
+                      ₹{Number(c.advance_balance || 0).toFixed(2)}
                     </span>
-                  )}
-                </div>
-              </td>
-              <td>
-                <div style={{ fontWeight: '700', fontSize: '0.81rem' }}>{c.phone}</div>
-                <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
-                  {c.route || 'No Route'}
-                </div>
-                <div style={{ fontSize: '0.71rem', color: c.delivery_boy_name ? 'var(--text-primary)' : 'var(--text-muted)' }}>
-                  {c.delivery_boy_name || 'Unassigned'}
-                </div>
-              </td>
-              <td>
-                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontWeight: '600' }}>
-                  Adv: <span style={{ fontWeight: '800', color: '#16a34a' }}>₹{Number(c.advance_balance || 0).toFixed(2)}</span>
-                </div>
-                {(c.billing_type === 'COUPON' || (c.coupon_balance !== undefined && c.coupon_balance > 0)) && (
-                  <div style={{ fontSize: '0.7rem', color: '#92400e', fontWeight: '700', marginTop: '1px', display: 'flex', alignItems: 'center', gap: '3px' }}>
-                    <Ticket size={10} /> {c.coupon_balance || 0} coupons
                   </div>
-                )}
-                <div style={{ marginTop: '3px', borderTop: '1px dashed var(--border-color)', paddingTop: '3px' }}>
-                  {renderPendingAmountCell(c)}
-                </div>
-              </td>
-              <td>
-                {renderDeliveredPriceCell(c)}
-              </td>
-              <td>
-                {c.subscriptions && c.subscriptions.length > 0 ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                    {c.subscriptions.map((s) => (
-                      <span key={s.id} style={{ fontSize: '0.73rem', fontWeight: '600', color: 'var(--primary)', lineHeight: 1.25 }}>
-                        • {s.product_name} ({s.variant_label}) × {s.quantity}
-                      </span>
-                    ))}
+                  {(c.billing_type === 'COUPON' || (c.coupon_balance !== undefined && c.coupon_balance > 0)) && (
+                    <div style={{ fontSize: '0.7rem', color: '#92400e', fontWeight: '600', marginTop: '1px', display: 'flex', alignItems: 'center', gap: '3px' }}>
+                      <Ticket size={10} /> {c.coupon_balance || 0} coupons
+                    </div>
+                  )}
+                  <div style={{ marginTop: '3px', borderTop: '1px dashed #e2e8f0', paddingTop: '3px' }}>
+                    {renderPendingAmountCell(c)}
                   </div>
-                ) : (
-                  <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>No subscriptions</span>
-                )}
-              </td>
-              <td>
-                <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', flexWrap: 'wrap' }}>
-                  <button
-                    onClick={() => handleOpenProfile(c.id, 'overview')}
-                    className="btn btn-outline btn-sm"
-                    style={{ padding: '5px 7px' }}
-                    title="View Full Profile"
-                  >
-                    <Eye size={14} />
-                  </button>
-                  {c.billing_type === 'COUPON' && (
-                    <button
-                      onClick={() => handleOpenProfile(c.id, 'coupons')}
-                      className="btn btn-outline btn-sm"
-                      style={{ padding: '5px 7px', color: '#92400e', borderColor: '#fde68a', background: '#fef3c7' }}
-                      title={`Coupons: ${c.coupon_balance || 0} remaining`}
-                    >
-                      <Ticket size={14} />
-                    </button>
+                </td>
+
+                <td>
+                  {renderDeliveredPriceCell(c)}
+                </td>
+
+                <td>
+                  {subs.length > 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }} title={fullSubsTooltip}>
+                      {subs.slice(0, 3).map((s) => (
+                        <div
+                          key={s.id}
+                          style={{
+                            fontSize: '0.73rem',
+                            fontWeight: '600',
+                            color: '#1d4ed8',
+                            lineHeight: 1.3,
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis'
+                          }}
+                        >
+                          • {s.product_name} ({s.variant_label}) × {s.quantity}
+                        </div>
+                      ))}
+                      {subs.length > 3 && (
+                        <span style={{ fontSize: '0.69rem', color: '#64748b', fontWeight: '600' }}>
+                          +{subs.length - 3} more
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <span style={{ fontSize: '0.74rem', color: '#94a3b8' }}>No subscriptions</span>
                   )}
-                  {c.billing_type === 'WEEKLY' && (
+                </td>
+
+                <td style={{ textAlign: 'right' }}>
+                  <div className="customers-actions-group">
                     <button
-                      onClick={() => handleOpenProfile(c.id, 'bills')}
-                      className="btn btn-outline btn-sm"
-                      style={{ padding: '5px 7px', color: '#4f46e5', borderColor: '#c7d2fe', background: '#e0e7ff' }}
-                      title="Generate Weekly Bill"
+                      type="button"
+                      onClick={() => handleOpenProfile(c.id, 'overview')}
+                      className="customers-action-btn is-blue"
+                      title="View Customer"
+                      aria-label={`View Customer ${c.name}`}
                     >
-                      <Calendar size={14} />
+                      <Eye size={18} />
                     </button>
-                  )}
-                  <button
-                    onClick={() => handleOpenEdit(c)}
-                    className="btn btn-outline btn-sm"
-                    style={{ padding: '5px 7px' }}
-                    title="Edit Customer"
-                  >
-                    <Edit2 size={14} />
-                  </button>
-                  {renderStatusToggleButton(c, false)}
-                  <button
-                    onClick={() => handleDeleteCustomer(c)}
-                    className="btn btn-outline btn-sm"
-                    style={{ padding: '5px 7px', color: '#dc2626', borderColor: '#fca5a5' }}
-                    title={`Delete Customer: ${c.name}`}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              </td>
-            </tr>
-          ))}
+
+                    <button
+                      type="button"
+                      onClick={() => handleOpenEdit(c)}
+                      className="customers-action-btn is-blue"
+                      title="Edit Customer"
+                      aria-label={`Edit Customer ${c.name}`}
+                    >
+                      <Edit2 size={18} />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleCustomerStatus(c)}
+                      className={`customers-action-btn customers-action-inline-secondary ${isInactive ? 'is-green' : 'is-amber'}`}
+                      title={isInactive ? 'Activate Customer' : 'Deactivate Customer'}
+                      aria-label={isInactive ? `Activate Customer ${c.name}` : `Deactivate Customer ${c.name}`}
+                    >
+                      <Power size={18} />
+                    </button>
+
+                    <span className="customers-action-divider" aria-hidden="true" />
+
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteCustomer(c)}
+                      className="customers-action-btn is-red customers-action-inline-secondary"
+                      title="Delete Customer"
+                      aria-label={`Delete Customer ${c.name}`}
+                    >
+                      <Trash2 size={18} />
+                    </button>
+
+                    <div className="customers-action-more-wrap">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenActionMenuCustomerId(isMenuOpen ? null : c.id);
+                        }}
+                        className="customers-action-btn"
+                        title="More Actions"
+                        aria-label={`More actions for ${c.name}`}
+                      >
+                        <MoreVertical size={18} />
+                      </button>
+                      {isMenuOpen && (
+                        <div className="customers-action-dropdown" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            className="customers-action-dropdown-item"
+                            style={{ color: isInactive ? '#15803d' : '#b45309' }}
+                            onClick={() => {
+                              setOpenActionMenuCustomerId(null);
+                              handleToggleCustomerStatus(c);
+                            }}
+                          >
+                            <Power size={15} />
+                            <span>{isInactive ? 'Activate Customer' : 'Deactivate Customer'}</span>
+                          </button>
+                          {c.billing_type === 'COUPON' && (
+                            <button
+                              type="button"
+                              className="customers-action-dropdown-item"
+                              style={{ color: '#92400e' }}
+                              onClick={() => {
+                                setOpenActionMenuCustomerId(null);
+                                handleOpenProfile(c.id, 'coupons');
+                              }}
+                            >
+                              <Ticket size={15} />
+                              <span>Manage Coupons</span>
+                            </button>
+                          )}
+                          {c.billing_type === 'WEEKLY' && (
+                            <button
+                              type="button"
+                              className="customers-action-dropdown-item"
+                              style={{ color: '#4338ca' }}
+                              onClick={() => {
+                                setOpenActionMenuCustomerId(null);
+                                handleOpenProfile(c.id, 'bills');
+                              }}
+                            >
+                              <Calendar size={15} />
+                              <span>Weekly Bills</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="customers-action-dropdown-item"
+                            style={{ color: '#dc2626', borderTop: '1px solid #f1f5f9', marginTop: '2px', paddingTop: '8px' }}
+                            onClick={() => {
+                              setOpenActionMenuCustomerId(null);
+                              handleDeleteCustomer(c);
+                            }}
+                          >
+                            <Trash2 size={15} />
+                            <span>Delete Customer</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
+    </div>
+  );
+
+  const renderFilterToolbar = ({
+    showZoneDropdown = false,
+    categoryAllLabel = 'All Categories',
+    searchPlaceholder = 'Search by customer name, phone, flat #, or address...',
+    targetSequenceList = []
+  }) => (
+    <div className="customers-filter-panel">
+      <div className="customers-search-wrap">
+        <Search
+          size={16}
+          color="#64748b"
+          style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }}
+        />
+        <input
+          type="text"
+          className="customers-search-input"
+          placeholder={searchPlaceholder}
+          value={customerSearch}
+          onChange={(e) => setCustomerSearch(e.target.value)}
+        />
+        {customerSearch && (
+          <button
+            type="button"
+            onClick={() => setCustomerSearch('')}
+            style={{
+              position: 'absolute',
+              right: '8px',
+              top: '50%',
+              transform: 'translateY(-50%)',
+              border: 'none',
+              background: 'transparent',
+              color: '#64748b',
+              cursor: 'pointer',
+              padding: '4px',
+              display: 'inline-flex',
+              alignItems: 'center'
+            }}
+            title="Clear search"
+          >
+            <X size={15} />
+          </button>
+        )}
+      </div>
+
+      <div className="customers-filter-controls">
+        {showZoneDropdown && (
+          <select
+            className="customers-filter-select"
+            value={zoneFilter}
+            onChange={(e) => setZoneFilter(e.target.value)}
+            aria-label="Filter by zone"
+          >
+            <option value="">All Zones</option>
+            <option value="UNASSIGNED">Unassigned Zone</option>
+            {zones.map((z) => (
+              <option key={z.id} value={z.id}>{z.name}</option>
+            ))}
+          </select>
+        )}
+
+        <select
+          className="customers-filter-select"
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          aria-label="Filter by category"
+        >
+          <option value="">{categoryAllLabel}</option>
+          <option value="HOUSE">House Customers</option>
+          <option value="BULK_HOTEL">Bulk / Hotel / Restaurant</option>
+        </select>
+
+        <select
+          className="customers-filter-select"
+          value={billingFilter}
+          onChange={(e) => setBillingFilter(e.target.value)}
+          aria-label="Filter by billing type"
+        >
+          <option value="">All Billing Types</option>
+          <option value="PREPAID">Prepaid (Advance)</option>
+          <option value="POSTPAID">Postpaid</option>
+          <option value="WEEKLY">Weekly (Actual)</option>
+          <option value="DAILY">Daily Payment</option>
+          <option value="COUPON">Coupon Based</option>
+        </select>
+
+        <select
+          className="customers-filter-select"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          aria-label="Filter by status"
+        >
+          <option value="">All Statuses</option>
+          <option value="ACTIVE">Active Only</option>
+          <option value="INACTIVE">Inactive Only</option>
+        </select>
+
+        {deliveryBoys.length > 0 && (
+          <select
+            className="customers-filter-select"
+            value={deliveryBoyFilter}
+            onChange={(e) => setDeliveryBoyFilter(e.target.value)}
+            aria-label="Filter by delivery boy"
+          >
+            <option value="">All Delivery Boys</option>
+            {deliveryBoys.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name} ({b.assigned_route || 'General'})
+              </option>
+            ))}
+          </select>
+        )}
+
+        {targetSequenceList.length > 0 && (
+          <button
+            type="button"
+            onClick={() => handleAutoAssignSequence(targetSequenceList)}
+            className="customers-autoseq-btn"
+            title="Automatically assign sequential drop numbers (1..N) based on Block & Flat order"
+          >
+            <Zap size={14} />
+            <span>Auto-Sequence (1..{targetSequenceList.length})</span>
+          </button>
+        )}
+      </div>
     </div>
   );
 
@@ -1177,206 +1449,154 @@ export default function CustomersPage({ initialOpenAdd = false }) {
   return (
     <div className="page-wrapper">
       {/* Page Header */}
-      <div className="page-header" style={{ marginBottom: '16px' }}>
+      <div className="customers-page-header">
         <div>
-          <h1 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Users size={28} color="var(--primary)" />
-            Customers Management
+          <h1 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <Users size={26} color="#2563eb" />
+            <span>Customers Management</span>
           </h1>
           <p className="page-subtitle">
             Manage apartment, villa, and bulk customer accounts grouped by delivery zones
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
-          <button onClick={fetchCustomers} className="btn btn-outline btn-sm">
-            <RefreshCw size={15} /> Refresh
+        <div className="customers-toolbar">
+          <button type="button" onClick={fetchCustomers} className="customers-toolbar-btn">
+            <RefreshCw size={15} />
+            <span>Refresh</span>
           </button>
           <a
             href="/Nandini_Customers_Bulk_Import_Template.xlsx"
             download="Nandini_Customers_Bulk_Import_Template.xlsx"
-            className="btn btn-outline btn-sm"
-            style={{
-              fontWeight: '700',
-              color: '#16a34a',
-              borderColor: '#86efac',
-              background: '#f0fdf4',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              textDecoration: 'none'
-            }}
+            className="customers-toolbar-btn is-green"
             title="Download Excel Sheet pre-populated with your routes and zones"
           >
             <Download size={15} />
             <span>Download Excel Sheet</span>
           </a>
           <button
+            type="button"
             onClick={() => {
               setIsImportModalOpen(true);
               setImportError('');
               setImportMessage('');
               setImportFile(null);
             }}
-            className="btn btn-outline btn-sm"
-            style={{
-              fontWeight: '700',
-              color: '#0d9488',
-              borderColor: '#99f6e4',
-              background: '#f0fdfa',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}
+            className="customers-toolbar-btn is-teal"
             title="Upload your filled Excel file to import all customers in 1 click"
           >
             <Upload size={15} />
             <span>Import Excel</span>
           </button>
           <button
+            type="button"
             onClick={() => setIsCreateZoneModalOpen(true)}
-            className="btn btn-outline btn-sm"
-            style={{ fontWeight: '700' }}
+            className="customers-toolbar-btn"
           >
-            <Building2 size={15} color="#2563eb" /> New Zone
+            <Building2 size={15} color="#2563eb" />
+            <span>New Zone</span>
           </button>
           <button
+            type="button"
             onClick={() => handleOpenAdd(activeZone?.id)}
-            className="btn btn-primary btn-sm"
-            style={{ fontWeight: '800' }}
+            className="customers-toolbar-btn is-primary"
           >
-            <PlusCircle size={15} /> Add Customer
+            <PlusCircle size={15} />
+            <span>Add Customer</span>
           </button>
         </div>
       </div>
 
-      {/* Top Overview Metric Badges */}
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-        gap: '12px',
-        marginBottom: '20px'
-      }}>
-        <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid #2563eb' }}>
-          <div style={{ fontSize: '0.74rem', color: '#1e40af', fontWeight: '700', textTransform: 'uppercase' }}>
-            Total Customers
+      {/* Top Overview Summary Cards */}
+      <div className="customers-kpi-grid">
+        <div className="customers-kpi-card" style={{ borderLeftColor: '#2563eb' }}>
+          <div className="customers-kpi-head">
+            <span className="customers-kpi-label">Total Customers</span>
+            <Users size={15} color="#2563eb" />
           </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: '800', color: '#1e3a8a', marginTop: '2px' }}>
+          <div className="customers-kpi-value" style={{ color: '#0f172a' }}>
             {totalCustomersCount}
           </div>
-          <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
-            Across {allZoneGroups.length} zones & communities
+          <div className="customers-kpi-sub">
+            Across {allZoneGroups.length} zones &amp; communities
           </div>
         </div>
 
-        <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid #16a34a' }}>
-          <div style={{ fontSize: '0.74rem', color: '#166534', fontWeight: '700', textTransform: 'uppercase' }}>
-            Total Advance Paid
+        <div className="customers-kpi-card" style={{ borderLeftColor: '#16a34a' }}>
+          <div className="customers-kpi-head">
+            <span className="customers-kpi-label">Total Advance Paid</span>
+            <Wallet size={15} color="#16a34a" />
           </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: '800', color: '#15803d', marginTop: '2px' }}>
+          <div className="customers-kpi-value" style={{ color: '#15803d' }}>
             ₹{totalAdvanceAmount.toFixed(2)}
           </div>
-          <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+          <div className="customers-kpi-sub">
             Prepaid account balances
           </div>
         </div>
 
-        <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid #0284c7' }}>
-          <div style={{ fontSize: '0.74rem', color: '#0369a1', fontWeight: '700', textTransform: 'uppercase' }}>
-            Delivered Milk (Month)
+        <div className="customers-kpi-card" style={{ borderLeftColor: '#0284c7' }}>
+          <div className="customers-kpi-head">
+            <span className="customers-kpi-label">Delivered Milk (Month)</span>
+            <Truck size={15} color="#0284c7" />
           </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: '800', color: '#0284c7', marginTop: '2px' }}>
+          <div className="customers-kpi-value" style={{ color: '#0369a1' }}>
             ₹{totalDeliveredMilkAmount.toFixed(2)}
           </div>
-          <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+          <div className="customers-kpi-sub">
             Live delivered milk total
           </div>
         </div>
 
-        <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid #dc2626' }}>
-          <div style={{ fontSize: '0.74rem', color: '#991b1b', fontWeight: '700', textTransform: 'uppercase' }}>
-            Total Pending Amount
+        <div className="customers-kpi-card" style={{ borderLeftColor: '#dc2626' }}>
+          <div className="customers-kpi-head">
+            <span className="customers-kpi-label">Total Pending Amount</span>
+            <ShoppingBag size={15} color="#dc2626" />
           </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: '800', color: '#b91c1c', marginTop: '2px' }}>
+          <div className="customers-kpi-value" style={{ color: '#dc2626' }}>
             ₹{totalPendingAmount.toFixed(2)}
           </div>
-          <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+          <div className="customers-kpi-sub">
             Uncollected dues / bills
           </div>
         </div>
 
-        <div className="card" style={{ padding: '12px 16px', borderLeft: '4px solid #8b5cf6' }}>
-          <div style={{ fontSize: '0.74rem', color: '#6d28d9', fontWeight: '700', textTransform: 'uppercase' }}>
-            Communities & Zones
+        <div className="customers-kpi-card" style={{ borderLeftColor: '#7c3aed' }}>
+          <div className="customers-kpi-head">
+            <span className="customers-kpi-label">Communities &amp; Zones</span>
+            <Building2 size={15} color="#7c3aed" />
           </div>
-          <div style={{ fontSize: '1.45rem', fontWeight: '800', color: '#5b21b6', marginTop: '2px' }}>
+          <div className="customers-kpi-value" style={{ color: '#5b21b6' }}>
             {zones.length}
           </div>
-          <div style={{ fontSize: '0.72rem', color: '#64748b' }}>
+          <div className="customers-kpi-sub">
             Organized delivery complexes
           </div>
         </div>
       </div>
 
-      {/* View Switcher Bar (Zones First vs All Customers Flat View) */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        flexWrap: 'wrap',
-        gap: '12px',
-        marginBottom: '16px'
-      }}>
-        <div style={{ display: 'inline-flex', background: '#e2e8f0', borderRadius: '10px', padding: '3px' }}>
-          <button
-            type="button"
-            onClick={() => {
-              setViewMode('ZONES');
-            }}
-            style={{
-              padding: '6px 14px',
-              borderRadius: '8px',
-              border: 'none',
-              background: viewMode === 'ZONES' ? 'white' : 'transparent',
-              color: viewMode === 'ZONES' ? '#0f172a' : '#64748b',
-              fontWeight: viewMode === 'ZONES' ? '800' : '600',
-              fontSize: '0.85rem',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              boxShadow: viewMode === 'ZONES' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none'
-            }}
-          >
-            <Building2 size={15} color={viewMode === 'ZONES' ? '#2563eb' : '#64748b'} />
-            Organized by Zones
-          </button>
+      {/* View Switcher Bar (Segmented Control) */}
+      <div className="customers-segmented-tabs">
+        <button
+          type="button"
+          onClick={() => setViewMode('ZONES')}
+          className={`customers-segmented-tab ${viewMode === 'ZONES' ? 'is-active' : ''}`}
+        >
+          <Building2 size={15} color={viewMode === 'ZONES' ? '#2563eb' : '#64748b'} />
+          <span>Organized by Zones</span>
+        </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setViewMode('ALL');
-              handleSelectZone(null);
-            }}
-            style={{
-              padding: '6px 14px',
-              borderRadius: '8px',
-              border: 'none',
-              background: viewMode === 'ALL' ? 'white' : 'transparent',
-              color: viewMode === 'ALL' ? '#0f172a' : '#64748b',
-              fontWeight: viewMode === 'ALL' ? '800' : '600',
-              fontSize: '0.85rem',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              boxShadow: viewMode === 'ALL' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none'
-            }}
-          >
-            <Layers size={15} color={viewMode === 'ALL' ? '#2563eb' : '#64748b'} />
-            All Customers (Flat List)
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setViewMode('ALL');
+            handleSelectZone(null);
+          }}
+          className={`customers-segmented-tab ${viewMode === 'ALL' ? 'is-active' : ''}`}
+        >
+          <Layers size={15} color={viewMode === 'ALL' ? '#2563eb' : '#64748b'} />
+          <span>All Customers (Flat List)</span>
+        </button>
       </div>
 
       {/* Main Content Area */}
@@ -1677,111 +1897,12 @@ export default function CustomersPage({ initialOpenAdd = false }) {
           </div>
 
           {/* Active Zone Customer Filter Toolbar */}
-          <div className="card" style={{ padding: '14px 16px' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '12px', alignItems: 'center' }}>
-              {/* Customer Search Box */}
-              <div style={{ position: 'relative' }}>
-                <input
-                  type="text"
-                  className="form-input"
-                  placeholder="Search flat #, customer name, phone..."
-                  value={customerSearch}
-                  onChange={(e) => setCustomerSearch(e.target.value)}
-                  style={{ paddingLeft: '36px' }}
-                />
-                <Search size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
-              </div>
-
-              {/* Category Filter */}
-              <div>
-                <select
-                  className="form-input"
-                  value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value)}
-                  style={{ fontWeight: '700' }}
-                >
-                  <option value="">All Categories ({activeZone.customers.length})</option>
-                  <option value="HOUSE">House Customers</option>
-                  <option value="BULK_HOTEL">Bulk / Hotel / Restaurant</option>
-                </select>
-              </div>
-
-              {/* Billing Scheme Filter */}
-              <div>
-                <select
-                  className="form-input"
-                  value={billingFilter}
-                  onChange={(e) => setBillingFilter(e.target.value)}
-                  style={{ fontWeight: '700' }}
-                >
-                  <option value="">All Billing Types</option>
-                  <option value="PREPAID">Prepaid (Advance)</option>
-                  <option value="POSTPAID">Postpaid</option>
-                  <option value="WEEKLY">Weekly (Actual Delivery)</option>
-                  <option value="DAILY">Daily Payment</option>
-                  <option value="COUPON">Coupon Based</option>
-                </select>
-              </div>
-
-              {/* Status Filter */}
-              <div>
-                <select
-                  className="form-input"
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  style={{ fontWeight: '700' }}
-                >
-                  <option value="">All Statuses</option>
-                  <option value="ACTIVE">Active Only</option>
-                  <option value="INACTIVE">Inactive Only</option>
-                </select>
-              </div>
-
-              {/* Delivery Boy Filter */}
-              {deliveryBoys.length > 0 && (
-                <div>
-                  <select
-                    className="form-input"
-                    value={deliveryBoyFilter}
-                    onChange={(e) => setDeliveryBoyFilter(e.target.value)}
-                  >
-                    <option value="">All Delivery Boys</option>
-                    {deliveryBoys.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name} ({b.assigned_route || 'General'})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {/* Auto Sequence Button */}
-              {filteredActiveZoneCustomers.length > 0 && (
-                <div>
-                  <button
-                    type="button"
-                    onClick={() => handleAutoAssignSequence(filteredActiveZoneCustomers)}
-                    className="btn btn-outline btn-sm"
-                    style={{
-                      width: '100%',
-                      fontWeight: '800',
-                      color: '#0054a6',
-                      borderColor: '#93c5fd',
-                      background: '#eff6ff',
-                      height: '38px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: '6px'
-                    }}
-                    title="Automatically assign drop order 1..N to customers in this zone"
-                  >
-                    ⚡ Auto-Sequence (1..{filteredActiveZoneCustomers.length})
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
+          {renderFilterToolbar({
+            showZoneDropdown: false,
+            categoryAllLabel: `All Categories (${activeZone.customers.length})`,
+            searchPlaceholder: 'Search flat #, customer name, phone...',
+            targetSequenceList: filteredActiveZoneCustomers
+          })}
 
           {/* Customer Table / Cards */}
           {filteredActiveZoneCustomers.length === 0 ? (
@@ -1866,9 +1987,12 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                             borderRadius: '4px',
                             padding: '2px 6px',
                             fontSize: '0.68rem',
-                            fontWeight: '800'
+                            fontWeight: '700',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '3px'
                           }}>
-                            🏷️ Special Del Rate
+                            <Tag size={10} /> Special Rate
                           </span>
                         )}
                       </div>
@@ -1986,104 +2110,12 @@ export default function CustomersPage({ initialOpenAdd = false }) {
         /* ========================================================================= */
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           {/* Filter Bar */}
-          <div className="card" style={{ padding: '16px' }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ position: 'relative', flex: '1 1 280px' }}>
-                <input
-                  type="text"
-                  className="form-input"
-                  placeholder="Search by customer name, phone, or address..."
-                  value={customerSearch}
-                  onChange={(e) => setCustomerSearch(e.target.value)}
-                  style={{ paddingLeft: '36px' }}
-                />
-                <Search size={16} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
-              </div>
-
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                <select
-                  className="form-select"
-                  style={{ width: 'auto', fontSize: '0.813rem' }}
-                  value={zoneFilter}
-                  onChange={(e) => setZoneFilter(e.target.value)}
-                >
-                  <option value="">All Zones</option>
-                  <option value="UNASSIGNED">Unassigned Zone</option>
-                  {zones.map((z) => (
-                    <option key={z.id} value={z.id}>{z.name}</option>
-                  ))}
-                </select>
-
-                <select
-                  className="form-select"
-                  style={{ width: 'auto', fontSize: '0.813rem' }}
-                  value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value)}
-                >
-                  <option value="">All Categories</option>
-                  <option value="HOUSE">House Customers</option>
-                  <option value="BULK_HOTEL">Bulk / Hotel / Restaurant</option>
-                </select>
-
-                <select
-                  className="form-select"
-                  style={{ width: 'auto', fontSize: '0.813rem' }}
-                  value={billingFilter}
-                  onChange={(e) => setBillingFilter(e.target.value)}
-                >
-                  <option value="">All Billing Types</option>
-                  <option value="PREPAID">Prepaid (Advance)</option>
-                  <option value="POSTPAID">Postpaid</option>
-                  <option value="WEEKLY">Weekly (Actual Delivery)</option>
-                  <option value="DAILY">Daily Payment</option>
-                  <option value="COUPON">Coupon Based</option>
-                </select>
-
-                <select
-                  className="form-select"
-                  style={{ width: 'auto', fontSize: '0.813rem', fontWeight: '700' }}
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                >
-                  <option value="">All Statuses</option>
-                  <option value="ACTIVE">Active Only</option>
-                  <option value="INACTIVE">Inactive Only</option>
-                </select>
-
-                <select
-                  className="form-select"
-                  style={{ width: 'auto', fontSize: '0.813rem' }}
-                  value={deliveryBoyFilter}
-                  onChange={(e) => setDeliveryBoyFilter(e.target.value)}
-                >
-                  <option value="">All Delivery Boys</option>
-                  {deliveryBoys.map((dboy) => (
-                    <option key={dboy.id} value={dboy.id}>
-                      {dboy.name} ({dboy.assigned_route || 'All Routes'})
-                    </option>
-                  ))}
-                </select>
-
-                {filteredFlatCustomers.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => handleAutoAssignSequence(filteredFlatCustomers)}
-                    className="btn btn-outline btn-sm"
-                    style={{
-                      fontSize: '0.78rem',
-                      fontWeight: '700',
-                      color: '#0054a6',
-                      borderColor: '#93c5fd',
-                      background: '#eff6ff'
-                    }}
-                    title="Automatically assign sequential drop numbers (1, 2, 3...) to visible customers"
-                  >
-                    ⚡ Auto-Sequence (1..{filteredFlatCustomers.length})
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
+          {renderFilterToolbar({
+            showZoneDropdown: true,
+            categoryAllLabel: 'All Categories',
+            searchPlaceholder: 'Search by customer name, phone, flat #, or address...',
+            targetSequenceList: filteredFlatCustomers
+          })}
 
           {filteredFlatCustomers.length === 0 ? (
             <EmptyState
@@ -2149,7 +2181,8 @@ export default function CustomersPage({ initialOpenAdd = false }) {
 
                     {c.zone_name && (
                       <div style={{ fontSize: '0.78rem', color: '#475569', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                        <span>🏢 {c.zone_name}</span>
+                        <Building2 size={12} color="#64748b" />
+                        <span>{c.zone_name}</span>
                         {c.route && <span>• Route: {c.route}</span>}
                       </div>
                     )}
@@ -2172,9 +2205,12 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                             borderRadius: '4px',
                             padding: '2px 6px',
                             fontSize: '0.68rem',
-                            fontWeight: '800'
+                            fontWeight: '700',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '3px'
                           }}>
-                            🏷️ Special Del Rate
+                            <Tag size={10} /> Special Rate
                           </span>
                         )}
                       </div>

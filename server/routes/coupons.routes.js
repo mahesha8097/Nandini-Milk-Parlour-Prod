@@ -130,7 +130,8 @@ router.post('/issue', verifyToken, async (req, res) => {
       issue_date,
       notes,
       is_leftover,
-      is_opening_balance
+      is_opening_balance,
+      recover_pending
     } = req.body;
 
     if (!customer_id) {
@@ -167,6 +168,7 @@ router.post('/issue', verifyToken, async (req, res) => {
       issueDate: issue_date,
       notes,
       isLeftover: isLeftoverCoupon,
+      recoverPending: Boolean(recover_pending),
       agentId: req.agentId || customer.agent_id || 1,
       recordedByUserId: req.user?.id || null
     });

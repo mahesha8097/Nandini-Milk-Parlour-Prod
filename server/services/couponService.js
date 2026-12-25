@@ -126,7 +126,8 @@ async function issueCouponBook({
   notes = '',
   agentId = 1,
   recordedByUserId = null,
-  isLeftover = false
+  isLeftover = false,
+  recoverPending = false
 }) {
   const customer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customerId);
   if (!customer) {
@@ -279,18 +280,22 @@ async function issueCouponBook({
     );
   }
 
-  // 5. Automatically recover past pending deliveries while preserving any unbooked carryover
-  const recovery = await recoverCustomerUnrecoveredDeliveries(customerId, {
-    preserveUnbookedCarryover: unbookedCarryover
-  });
+  // 5. Optionally recover post-onboarding pending deliveries only when explicitly requested.
+  // By default, a newly added coupon book retains its full added coupon count (plus any existing carryover).
+  let recovery = null;
+  if (recoverPending === true) {
+    recovery = await recoverCustomerUnrecoveredDeliveries(customerId, {
+      preserveUnbookedCarryover: unbookedCarryover
+    });
+  }
 
   const createdBook = await db.prepare('SELECT * FROM coupon_books WHERE id = ?').get(bookId);
   return {
     book: createdBook,
     previousLeftoverCoupons: currentCouponBal,
-    newCouponBalance: recovery.remainingCouponBalance !== undefined ? recovery.remainingCouponBalance : newCouponBal,
-    recoveredDeliveries: recovery.recoveredDeliveriesCount || 0,
-    recoveredCoupons: recovery.recoveredCouponsCount || 0
+    newCouponBalance: recovery && recovery.remainingCouponBalance !== undefined ? recovery.remainingCouponBalance : newCouponBal,
+    recoveredDeliveries: recovery?.recoveredDeliveriesCount || 0,
+    recoveredCoupons: recovery?.recoveredCouponsCount || 0
   };
 }
 
@@ -537,7 +542,9 @@ async function syncCouponsForDelivery(deliveryId, options = {}) {
                     AND cb2.remaining_coupons > 0 
                     AND (cb2.product_id = ? OR cb2.product_id IS NULL)
                 )
-                AND (p.category IN ('Milk', 'MILK') OR p.is_coupon_eligible = 1)
+                AND (cb.product_id IS NULL OR p.category IN ('Milk', 'MILK'))
+                AND LOWER(COALESCE(p.category, '')) NOT LIKE '%curd%'
+                AND LOWER(COALESCE(p.name, '')) NOT LIKE '%curd%'
               )
             )
           ORDER BY (CASE WHEN cb.product_id = ? THEN 0 WHEN cb.product_id IS NULL THEN 1 ELSE 2 END), cb.issue_date ASC, cb.id ASC
@@ -553,8 +560,17 @@ async function syncCouponsForDelivery(deliveryId, options = {}) {
       `).all(customer.id);
     }
 
+    const activeBeforeRow = await db.prepare(`
+      SELECT COALESCE(SUM(remaining_coupons), 0) as total_remaining
+      FROM coupon_books
+      WHERE customer_id = ? AND status = 'ACTIVE'
+    `).get(customer.id);
+    const activeRemainingBefore = parseInt(activeBeforeRow?.total_remaining, 10) || 0;
+    const unbookedCarryoverBefore = Math.max(0, currentBal - activeRemainingBefore);
+
     let remainingToDeduct = qtyToDeduct;
     let actualDeducted = 0;
+    let unbookedDeducted = 0;
     const deductionsPerBook = [];
 
     for (const book of activeBooks) {
@@ -577,13 +593,14 @@ async function syncCouponsForDelivery(deliveryId, options = {}) {
       actualDeducted += canDeduct;
     }
 
-    // If customer has physical/unbooked coupons and no active books remaining
-    if (remainingToDeduct > 0 && currentBal > actualDeducted) {
-      const fromBal = Math.min(remainingToDeduct, currentBal - actualDeducted);
+    // Only deduct unbooked manual carryover if true unbooked carryover exists (never draw against active books)
+    if (remainingToDeduct > 0 && unbookedCarryoverBefore > 0) {
+      const fromBal = Math.min(remainingToDeduct, unbookedCarryoverBefore);
       if (fromBal > 0) {
         deductionsPerBook.push({ bookId: null, amount: fromBal });
         remainingToDeduct -= fromBal;
         actualDeducted += fromBal;
+        unbookedDeducted += fromBal;
       }
     }
 
@@ -591,7 +608,7 @@ async function syncCouponsForDelivery(deliveryId, options = {}) {
       return { inSync: true, netDeducted: currentNetDeducted, balanceAfter: currentBal, deducted: 0, restored: 0 };
     }
 
-    // Recompute customer balance accurately
+    // Recompute customer balance accurately (active books + remaining unbooked carryover)
     const bookStats = await db.prepare(`
       SELECT COALESCE(SUM(remaining_coupons), 0) as total_remaining,
              COUNT(*) as book_count
@@ -601,7 +618,8 @@ async function syncCouponsForDelivery(deliveryId, options = {}) {
 
     const bookTotal = parseInt(bookStats?.total_remaining, 10) || 0;
     const bookCount = parseInt(bookStats?.book_count, 10) || 0;
-    const newBal = bookCount > 0 ? bookTotal : Math.max(0, currentBal - actualDeducted);
+    const remainingUnbooked = Math.max(0, unbookedCarryoverBefore - unbookedDeducted);
+    const newBal = bookCount > 0 ? (bookTotal + remainingUnbooked) : Math.max(0, currentBal - actualDeducted);
 
     await db.prepare(`
       UPDATE customers
@@ -782,8 +800,23 @@ async function revertCouponsForDelivery(deliveryId) {
  * Inspects how many pending/unrecovered coupons a customer currently owes from DELIVERED
  * coupon-eligible milk deliveries where net coupons deducted < required coupons.
  */
+async function getCustomerCouponTrackingStartDate(customerId) {
+  if (!customerId) return null;
+  const row = await db.prepare(`
+    SELECT MIN(issue_date) as first_issue_date
+    FROM coupon_books
+    WHERE customer_id = ? AND status != 'CANCELLED'
+  `).get(customerId);
+  return row?.first_issue_date ? String(row.first_issue_date).slice(0, 10) : null;
+}
+
 async function getCustomerPendingUnrecoveredInfo(customerId) {
   if (!customerId) {
+    return { pendingCouponsCount: 0, pendingDeliveriesCount: 0, pendingByProduct: {} };
+  }
+
+  const trackingStartDate = await getCustomerCouponTrackingStartDate(customerId);
+  if (!trackingStartDate) {
     return { pendingCouponsCount: 0, pendingDeliveriesCount: 0, pendingByProduct: {} };
   }
 
@@ -804,19 +837,23 @@ async function getCustomerPendingUnrecoveredInfo(customerId) {
     FROM deliveries d
     LEFT JOIN products p ON d.product_id = p.id
     WHERE d.customer_id = ? AND d.status = 'DELIVERED' AND d.quantity > 0
-  `).all(customerId);
+      AND d.delivery_date >= ?
+  `).all(customerId, trackingStartDate);
 
   let pendingCouponsCount = 0;
   let pendingDeliveriesCount = 0;
   const pendingByProduct = {};
 
   for (const del of (deliveries || [])) {
-    const isMilkText = String(del.product_name_snapshot || '').toLowerCase().includes('milk') &&
-                       !String(del.product_name_snapshot || '').toLowerCase().includes('curd');
-    const isEligible = del.prod_coupon_eligible === 1 ||
-                       del.prod_category === 'Milk' || del.prod_category === 'MILK' ||
-                       del.category_snapshot === 'Milk' || del.category_snapshot === 'MILK' ||
-                       isMilkText;
+    const prodNameLower = String(del.prod_name || del.product_name_snapshot || '').toLowerCase();
+    const isCurd = String(del.prod_category || del.category_snapshot || '').toLowerCase().includes('curd') || prodNameLower.includes('curd');
+    const isMilkText = prodNameLower.includes('milk') && !isCurd;
+    const isEligible = !isCurd && (
+      del.prod_coupon_eligible === 1 ||
+      del.prod_category === 'Milk' || del.prod_category === 'MILK' ||
+      del.category_snapshot === 'Milk' || del.category_snapshot === 'MILK' ||
+      isMilkText
+    );
     if (!isEligible) continue;
 
     const prodObj = del.prod_name ? {
@@ -842,8 +879,7 @@ async function getCustomerPendingUnrecoveredInfo(customerId) {
 
 /**
  * Automatically recover past deliveries that were delivered while coupon books were exhausted
- * once a new book is added or coupons are replenished.
- * Recovers in chronological order (oldest delivery first), including partially deducted deliveries.
+ * (never reaching back before the customer's first coupon book issue_date).
  */
 async function recoverCustomerUnrecoveredDeliveries(customerId, options = {}) {
   if (!customerId) return { recoveredDeliveriesCount: 0, recoveredCouponsCount: 0 };
@@ -880,11 +916,14 @@ async function recoverCustomerUnrecoveredDeliveries(customerId, options = {}) {
     };
   }
 
-  // Find DELIVERED rows that still have missing or partial coupon deductions
+  const trackingStartDate = options.sinceDate || await getCustomerCouponTrackingStartDate(customerId) || getLocalDateString();
+
+  // Find DELIVERED rows on or after trackingStartDate that still have missing or partial coupon deductions
   const deliveries = await db.prepare(`
     SELECT d.id, d.delivery_date, d.product_id, d.product_name_snapshot, d.category_snapshot,
            d.variant_snapshot, d.unit_volume_litres_snapshot, d.quantity, d.status,
-           p.name as prod_name, p.category as prod_category, p.variant_label as prod_variant, p.unit_volume_litres as prod_vol,
+           p.name as prod_name, p.category as prod_category, p.variant_label as prod_variant,
+           p.unit_volume_litres as prod_vol, p.is_coupon_eligible as prod_coupon_eligible,
            COALESCE((
              SELECT SUM(
                CASE 
@@ -897,13 +936,23 @@ async function recoverCustomerUnrecoveredDeliveries(customerId, options = {}) {
     FROM deliveries d
     LEFT JOIN products p ON d.product_id = p.id
     WHERE d.customer_id = ? AND d.status = 'DELIVERED' AND d.quantity > 0
+      AND d.delivery_date >= ?
     ORDER BY d.delivery_date ASC, d.id ASC
-  `).all(customerId);
+  `).all(customerId, trackingStartDate);
 
   let recoveredDeliveriesCount = 0;
   let recoveredCouponsCount = 0;
 
   for (const del of (deliveries || [])) {
+    const prodNameLower = String(del.prod_name || del.product_name_snapshot || '').toLowerCase();
+    const isCurd = String(del.prod_category || del.category_snapshot || '').toLowerCase().includes('curd') || prodNameLower.includes('curd');
+    const isMilkText = prodNameLower.includes('milk') && !isCurd;
+    const isEligible = del.prod_coupon_eligible === 1 ||
+                       del.prod_category === 'Milk' || del.prod_category === 'MILK' ||
+                       del.category_snapshot === 'Milk' || del.category_snapshot === 'MILK' ||
+                       isMilkText;
+    if (!isEligible) continue;
+
     const reqCoupons = calculateCouponsForDelivery(del, del.prod_name ? {
       name: del.prod_name,
       category: del.prod_category,
@@ -1105,7 +1154,8 @@ async function updateCouponBook({
   issueDate,
   status,
   notes,
-  agentId = 1
+  agentId = 1,
+  recoverPending = false
 }) {
   const book = await db.prepare('SELECT * FROM coupon_books WHERE id = ?').get(bookId);
   if (!book) {
@@ -1181,8 +1231,8 @@ async function updateCouponBook({
     WHERE id = ?
   `).run(updatedBalance, book.customer_id);
 
-  // If coupons are available, recover any unrecovered deliveries automatically
-  if (newRemaining > 0) {
+  // Only recover unrecovered deliveries if explicitly requested (preserve manual remaining edits)
+  if (recoverPending === true && newRemaining > 0) {
     await recoverCustomerUnrecoveredDeliveries(book.customer_id);
   }
 

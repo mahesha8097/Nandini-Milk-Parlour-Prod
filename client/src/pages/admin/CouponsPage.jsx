@@ -78,7 +78,8 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
     payment_method: 'CASH',
     issue_date: new Date().toISOString().slice(0, 10),
     notes: '',
-    is_leftover: false
+    is_leftover: false,
+    recover_pending: false
   });
 
   const [editBookForm, setEditBookForm] = useState({
@@ -233,7 +234,8 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
       payment_method: 'CASH',
       issue_date: new Date().toISOString().slice(0, 10),
       notes: targetCust ? `Coupon Book for ${targetCust.name}` : '',
-      is_leftover: false
+      is_leftover: false,
+      recover_pending: false
     });
     setSelectedCustomer(targetCust);
     setShowIssueModal(true);
@@ -256,7 +258,8 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
       payment_method: 'CASH',
       issue_date: new Date().toISOString().slice(0, 10),
       notes: targetCust ? `Existing physical coupons held by ${targetCust.name} prior to app onboarding` : 'Existing physical coupons held prior to app onboarding',
-      is_leftover: true
+      is_leftover: true,
+      recover_pending: false
     });
     setSelectedCustomer(targetCust);
     setShowIssueModal(true);
@@ -2274,25 +2277,37 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
                   const newQty = parseInt(issueForm.total_coupons, 10) || 0;
                   const leftoverBal = Number(custReportRow?.remainingCoupons ?? targetCustObj?.coupon_balance ?? 0) || 0;
                   const pendingDue = Number(custReportRow?.pendingCoupons || 0) || 0;
-                  const projectedNet = Math.max(0, leftoverBal + newQty - pendingDue);
+                  const deductPending = issueForm.recover_pending ? pendingDue : 0;
+                  const projectedNewBookRem = Math.max(0, newQty - deductPending);
+                  const projectedNet = Math.max(0, leftoverBal + newQty - deductPending);
                   return (
-                    <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', fontSize: '12px', color: 'var(--text-secondary)', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', fontSize: '12px', color: 'var(--text-secondary)', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                       <div>
                         {issueForm.is_leftover ? (
                           <span>💡 <strong>Automatic Balance Sync:</strong> Recording these physical coupons will add <strong>+{newQty} coupons</strong> with <strong>₹0.00 price</strong>.</span>
                         ) : (
-                          <span>💡 <strong>Automatic Balance Sync:</strong> Adding this book will credit <strong>+{newQty} coupons</strong> and record an advance receipt for <strong>₹{issueForm.price_paid || 0}</strong>.</span>
+                          <span>💡 <strong>Automatic Balance Sync:</strong> Adding this book will credit <strong>+{newQty} coupons</strong> (remaining on book: <strong>{projectedNewBookRem}</strong>) and record an advance receipt for <strong>₹{issueForm.price_paid || 0}</strong>.</span>
                         )}
                       </div>
                       {issueForm.customer_id && (leftoverBal > 0 || pendingDue > 0) && (
-                        <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px', padding: '8px 10px', color: '#1e3a8a' }}>
-                          <div style={{ fontWeight: 700, marginBottom: '3px' }}>📊 Carryover &amp; Pending Adjustment Preview:</div>
+                        <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px', padding: '8px 10px', color: '#1e3a8a', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                          <div style={{ fontWeight: 700 }}>📊 Carryover &amp; Pending Balance Preview:</div>
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', fontSize: '11.5px' }}>
                             <span>New Book: <strong>+{newQty}</strong></span>
                             {leftoverBal > 0 && <span style={{ color: '#15803d' }}>Previous Leftover Balance: <strong>+{leftoverBal}</strong></span>}
-                            {pendingDue > 0 && <span style={{ color: '#b91c1c' }}>Pending Unrecovered Coupons: <strong>-{pendingDue}</strong></span>}
+                            {deductPending > 0 && <span style={{ color: '#b91c1c' }}>Deducting Pending: <strong>-{deductPending}</strong></span>}
                             <span>⇒ Net Balance After Save: <strong>{projectedNet} coupons</strong></span>
                           </div>
+                          {pendingDue > 0 && (
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', color: '#991b1b', cursor: 'pointer', marginTop: '2px' }}>
+                              <input
+                                type="checkbox"
+                                checked={Boolean(issueForm.recover_pending)}
+                                onChange={(e) => setIssueForm({ ...issueForm, recover_pending: e.target.checked })}
+                              />
+                              <span>Also deduct <strong>{pendingDue}</strong> pending unrecovered coupons from this book (leave unchecked to keep all {newQty} coupons)</span>
+                            </label>
+                          )}
                         </div>
                       )}
                     </div>
