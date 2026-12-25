@@ -900,19 +900,18 @@ export default function ZonesPage({ onNavigate }) {
               No customers found in <strong>{activeZone.name}</strong>.
             </div>
           ) : (
-            <div className="table-container">
-              <table className="custom-table">
+            <div className="table-container" style={{ overflowX: 'visible' }}>
+              <table className="custom-table customers-fit-table">
                 <thead>
                   <tr>
                     <th style={{ width: '90px' }}>Flat / Unit</th>
-                    <th>Customer Name</th>
-                    <th>Category</th>
-                    <th>Phone & Route</th>
-                    <th>Assigned Delivery Boy</th>
-                    <th>Subscriptions</th>
-                    <th>Advance Balance</th>
-                    <th>Pending Amount</th>
-                    <th style={{ width: '80px', textAlign: 'center' }}>Details</th>
+                    <th style={{ width: '24%' }}>Customer Name</th>
+                    <th style={{ width: '10%' }}>Category</th>
+                    <th style={{ width: '16%' }}>Phone &amp; Route</th>
+                    <th style={{ width: '22%' }}>Subscriptions</th>
+                    <th style={{ width: '10%' }}>Advance</th>
+                    <th style={{ width: '10%' }}>Pending</th>
+                    <th style={{ width: '68px', textAlign: 'center' }}>Details</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -925,9 +924,10 @@ export default function ZonesPage({ onNavigate }) {
                             color: '#1d4ed8',
                             border: '1px solid #bfdbfe',
                             borderRadius: '6px',
-                            padding: '3px 8px',
-                            fontSize: '0.8rem',
-                            fontWeight: '800'
+                            padding: '3px 7px',
+                            fontSize: '0.76rem',
+                            fontWeight: '800',
+                            display: 'inline-block'
                           }}>
                             {c.flat_no}
                           </span>
@@ -936,35 +936,63 @@ export default function ZonesPage({ onNavigate }) {
                         )}
                       </td>
                       <td>
-                        <div style={{ fontWeight: '700', color: 'var(--text-primary)' }}>{c.name}</div>
-                        <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>{c.address}</div>
+                        <button
+                          type="button"
+                          onClick={() => setProfileCustomerId(c.id)}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            padding: 0,
+                            margin: 0,
+                            textAlign: 'left',
+                            fontWeight: '700',
+                            color: 'var(--text-primary)',
+                            cursor: 'pointer'
+                          }}
+                          title="Click to view full customer profile"
+                        >
+                          {c.name}
+                        </button>
+                        {c.address && (
+                          <div
+                            style={{
+                              fontSize: '0.72rem',
+                              color: 'var(--text-muted)',
+                              marginTop: '2px',
+                              display: '-webkit-box',
+                              WebkitLineClamp: 2,
+                              WebkitBoxOrient: 'vertical',
+                              overflow: 'hidden'
+                            }}
+                            title={c.address}
+                          >
+                            {c.address}
+                          </div>
+                        )}
                       </td>
                       <td>
                         <span className={`badge ${c.customer_category === 'HOUSE' ? 'badge-info' : 'badge-indigo'}`}>
-                          {c.customer_category === 'HOUSE' ? <Home size={12} /> : <ShoppingBag size={12} />}
+                          {c.customer_category === 'HOUSE' ? <Home size={11} /> : <ShoppingBag size={11} />}
                           {c.customer_category === 'HOUSE' ? 'House' : 'Bulk'}
                         </span>
                       </td>
                       <td>
-                        <div style={{ fontWeight: '600' }}>{c.phone}</div>
-                        <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>Route: {c.route || 'N/A'}</div>
-                      </td>
-                      <td>
-                        <div style={{ fontSize: '0.813rem', color: c.delivery_boy_name ? 'var(--text-primary)' : 'var(--text-muted)' }}>
-                          {c.delivery_boy_name || 'Unassigned'}
+                        <div style={{ fontWeight: '700' }}>{c.phone}</div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+                          {c.route || 'No Route'} • {c.delivery_boy_name || 'Unassigned'}
                         </div>
                       </td>
                       <td>
                         {c.subscriptions && c.subscriptions.length > 0 ? (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
                             {c.subscriptions.map((s) => (
-                              <span key={s.id} style={{ fontSize: '0.75rem', fontWeight: '600', color: 'var(--primary)' }}>
+                              <span key={s.id} style={{ fontSize: '0.73rem', fontWeight: '600', color: 'var(--primary)', lineHeight: 1.25 }}>
                                 • {s.product_name} ({s.variant_label}) × {s.quantity}
                               </span>
                             ))}
                           </div>
                         ) : (
-                          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>No subscriptions</span>
+                          <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>No subscriptions</span>
                         )}
                       </td>
                       <td>
@@ -982,7 +1010,7 @@ export default function ZonesPage({ onNavigate }) {
                           type="button"
                           onClick={() => setProfileCustomerId(c.id)}
                           className="btn btn-outline btn-sm"
-                          style={{ padding: '6px 10px' }}
+                          style={{ padding: '6px 9px' }}
                           title="View Full Profile"
                         >
                           <Eye size={15} />

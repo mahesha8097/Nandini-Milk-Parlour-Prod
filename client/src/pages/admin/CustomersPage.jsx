@@ -911,6 +911,249 @@ export default function CustomersPage({ initialOpenAdd = false }) {
     );
   };
 
+  const renderCustomerDesktopTable = (rowsList, showZoneBadge = false) => (
+    <div className="table-container desktop-only" style={{ overflowX: 'visible' }}>
+      <table className="custom-table customers-fit-table">
+        <thead>
+          <tr>
+            <th style={{ width: '62px', textAlign: 'center' }}>Drop #</th>
+            <th style={{ width: '22%' }}>Customer &amp; Flat</th>
+            <th style={{ width: '13%' }}>Category &amp; Plan</th>
+            <th style={{ width: '14%' }}>Phone &amp; Route</th>
+            <th style={{ width: '13%' }}>Advance &amp; Due</th>
+            <th style={{ width: '10%' }}>Delivered</th>
+            <th style={{ width: '17%' }}>Subscriptions</th>
+            <th style={{ width: '132px', textAlign: 'center' }}>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rowsList.map((c) => (
+            <tr key={c.id} id={`customer-row-${c.id}`} style={{ opacity: c.status === 'INACTIVE' ? 0.72 : 1 }}>
+              <td style={{ textAlign: 'center' }}>
+                <input
+                  type="number"
+                  min="1"
+                  className="form-input"
+                  style={{
+                    width: '48px',
+                    padding: '3px 4px',
+                    textAlign: 'center',
+                    fontWeight: '800',
+                    fontSize: '0.8rem',
+                    color: c.serial_no > 0 ? '#0054a6' : 'var(--text-muted)',
+                    borderColor: c.serial_no > 0 ? '#93c5fd' : 'var(--border-color)',
+                    background: c.serial_no > 0 ? '#f0f9ff' : '#ffffff',
+                    borderRadius: '6px'
+                  }}
+                  defaultValue={c.serial_no || ''}
+                  key={`${c.id}-${c.serial_no}`}
+                  onBlur={(e) => {
+                    const val = e.target.value.trim();
+                    if (val !== String(c.serial_no || '')) {
+                      handleQuickSerialUpdate(c.id, val);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  title="Delivery drop order number. Click to edit."
+                />
+              </td>
+              <td>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                  {c.serial_no > 0 && (
+                    <span style={{
+                      background: '#0054a6',
+                      color: '#ffffff',
+                      fontWeight: '800',
+                      fontSize: '0.68rem',
+                      padding: '1px 5px',
+                      borderRadius: '4px'
+                    }}>
+                      #{c.serial_no}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleOpenProfile(c.id, 'overview')}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      margin: 0,
+                      textAlign: 'left',
+                      fontWeight: '700',
+                      fontSize: '0.83rem',
+                      color: 'var(--text-primary)',
+                      cursor: 'pointer'
+                    }}
+                    title="Click to view full customer profile"
+                  >
+                    {c.name}
+                  </button>
+                  {renderStatusBadge(c)}
+                  {c.flat_no && (
+                    <span style={{
+                      background: '#eff6ff',
+                      color: '#1d4ed8',
+                      border: '1px solid #bfdbfe',
+                      borderRadius: '4px',
+                      padding: '1px 5px',
+                      fontSize: '0.7rem',
+                      fontWeight: '800'
+                    }}>
+                      Flat {c.flat_no}
+                    </span>
+                  )}
+                  {showZoneBadge && c.zone_name && (
+                    <span style={{
+                      background: '#f8fafc',
+                      color: '#475569',
+                      border: '1px solid #cbd5e1',
+                      borderRadius: '4px',
+                      padding: '1px 5px',
+                      fontSize: '0.68rem',
+                      fontWeight: '600'
+                    }}>
+                      🏢 {c.zone_name}
+                    </span>
+                  )}
+                </div>
+                {c.address && (
+                  <div
+                    style={{
+                      fontSize: '0.72rem',
+                      color: 'var(--text-muted)',
+                      marginTop: '3px',
+                      display: '-webkit-box',
+                      WebkitLineClamp: 2,
+                      WebkitBoxOrient: 'vertical',
+                      overflow: 'hidden'
+                    }}
+                    title={c.address}
+                  >
+                    {c.address}
+                  </div>
+                )}
+              </td>
+              <td>
+                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '4px' }}>
+                  <span className={`badge ${c.customer_category === 'HOUSE' ? 'badge-info' : 'badge-indigo'}`}>
+                    {c.customer_category === 'HOUSE' ? <Home size={11} /> : <Building2 size={11} />}
+                    {c.customer_category === 'HOUSE' ? 'House' : 'Bulk'}
+                  </span>
+                  {renderBillingBadge(c)}
+                  {c.delivery_charge_type === 'CUSTOM' && (
+                    <span style={{
+                      background: '#fffbeb',
+                      color: '#b45309',
+                      border: '1px solid #fde68a',
+                      borderRadius: '4px',
+                      padding: '1px 5px',
+                      fontSize: '0.65rem',
+                      fontWeight: '800'
+                    }}>
+                      🏷️ Special Del Rate
+                    </span>
+                  )}
+                </div>
+              </td>
+              <td>
+                <div style={{ fontWeight: '700', fontSize: '0.81rem' }}>{c.phone}</div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                  {c.route || 'No Route'}
+                </div>
+                <div style={{ fontSize: '0.71rem', color: c.delivery_boy_name ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+                  {c.delivery_boy_name || 'Unassigned'}
+                </div>
+              </td>
+              <td>
+                <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontWeight: '600' }}>
+                  Adv: <span style={{ fontWeight: '800', color: '#16a34a' }}>₹{Number(c.advance_balance || 0).toFixed(2)}</span>
+                </div>
+                {(c.billing_type === 'COUPON' || (c.coupon_balance !== undefined && c.coupon_balance > 0)) && (
+                  <div style={{ fontSize: '0.7rem', color: '#92400e', fontWeight: '700', marginTop: '1px', display: 'flex', alignItems: 'center', gap: '3px' }}>
+                    <Ticket size={10} /> {c.coupon_balance || 0} coupons
+                  </div>
+                )}
+                <div style={{ marginTop: '3px', borderTop: '1px dashed var(--border-color)', paddingTop: '3px' }}>
+                  {renderPendingAmountCell(c)}
+                </div>
+              </td>
+              <td>
+                {renderDeliveredPriceCell(c)}
+              </td>
+              <td>
+                {c.subscriptions && c.subscriptions.length > 0 ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    {c.subscriptions.map((s) => (
+                      <span key={s.id} style={{ fontSize: '0.73rem', fontWeight: '600', color: 'var(--primary)', lineHeight: 1.25 }}>
+                        • {s.product_name} ({s.variant_label}) × {s.quantity}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <span style={{ fontSize: '0.73rem', color: 'var(--text-muted)' }}>No subscriptions</span>
+                )}
+              </td>
+              <td>
+                <div style={{ display: 'flex', gap: '4px', justifyContent: 'center', flexWrap: 'wrap' }}>
+                  <button
+                    onClick={() => handleOpenProfile(c.id, 'overview')}
+                    className="btn btn-outline btn-sm"
+                    style={{ padding: '5px 7px' }}
+                    title="View Full Profile"
+                  >
+                    <Eye size={14} />
+                  </button>
+                  {c.billing_type === 'COUPON' && (
+                    <button
+                      onClick={() => handleOpenProfile(c.id, 'coupons')}
+                      className="btn btn-outline btn-sm"
+                      style={{ padding: '5px 7px', color: '#92400e', borderColor: '#fde68a', background: '#fef3c7' }}
+                      title={`Coupons: ${c.coupon_balance || 0} remaining`}
+                    >
+                      <Ticket size={14} />
+                    </button>
+                  )}
+                  {c.billing_type === 'WEEKLY' && (
+                    <button
+                      onClick={() => handleOpenProfile(c.id, 'bills')}
+                      className="btn btn-outline btn-sm"
+                      style={{ padding: '5px 7px', color: '#4f46e5', borderColor: '#c7d2fe', background: '#e0e7ff' }}
+                      title="Generate Weekly Bill"
+                    >
+                      <Calendar size={14} />
+                    </button>
+                  )}
+                  <button
+                    onClick={() => handleOpenEdit(c)}
+                    className="btn btn-outline btn-sm"
+                    style={{ padding: '5px 7px' }}
+                    title="Edit Customer"
+                  >
+                    <Edit2 size={14} />
+                  </button>
+                  {renderStatusToggleButton(c, false)}
+                  <button
+                    onClick={() => handleDeleteCustomer(c)}
+                    className="btn btn-outline btn-sm"
+                    style={{ padding: '5px 7px', color: '#dc2626', borderColor: '#fca5a5' }}
+                    title={`Delete Customer: ${c.name}`}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+
   const handleDeleteCustomer = async (customer) => {
     if (!window.confirm(`Are you sure you want to delete "${customer.name}"? This will delete the customer profile, subscriptions, and associated history.`)) {
       return;
@@ -1557,188 +1800,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
           ) : (
             <>
               {/* Desktop Table View */}
-              <div className="table-container desktop-only">
-                <table className="custom-table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: '80px', textAlign: 'center' }}>S.No / Drop #</th>
-                      <th>Customer Name & Flat #</th>
-                      <th>Category</th>
-                      <th>Billing</th>
-                      <th>Phone & Route</th>
-                      <th>Delivery Boy</th>
-                      <th>Advance Paid</th>
-                      <th>Delivered Milk Price</th>
-                      <th>Pending Amount</th>
-                      <th>Active Subscriptions</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredActiveZoneCustomers.map((c) => (
-                      <tr key={c.id} id={`customer-row-${c.id}`} style={{ opacity: c.status === 'INACTIVE' ? 0.72 : 1 }}>
-                        <td style={{ textAlign: 'center' }}>
-                          <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-                            <input
-                              type="number"
-                              min="1"
-                              className="form-input"
-                              style={{
-                                width: '56px',
-                                padding: '3px 4px',
-                                textAlign: 'center',
-                                fontWeight: '800',
-                                fontSize: '0.85rem',
-                                color: c.serial_no > 0 ? '#0054a6' : 'var(--text-muted)',
-                                borderColor: c.serial_no > 0 ? '#93c5fd' : 'var(--border-color)',
-                                background: c.serial_no > 0 ? '#f0f9ff' : '#ffffff',
-                                borderRadius: '6px'
-                              }}
-                              defaultValue={c.serial_no || ''}
-                              key={`${c.id}-${c.serial_no}`}
-                              onBlur={(e) => {
-                                const val = e.target.value.trim();
-                                if (val !== String(c.serial_no || '')) {
-                                  handleQuickSerialUpdate(c.id, val);
-                                }
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.currentTarget.blur();
-                                }
-                              }}
-                              title="Delivery drop order number. Click to edit."
-                            />
-                          </div>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                            {c.serial_no > 0 && (
-                              <span style={{
-                                background: '#0054a6',
-                                color: '#ffffff',
-                                fontWeight: '800',
-                                fontSize: '0.7rem',
-                                padding: '1px 6px',
-                                borderRadius: '4px'
-                              }}>
-                                #{c.serial_no}
-                              </span>
-                            )}
-                            <div style={{ fontWeight: '700', color: 'var(--text-primary)' }}>{c.name}</div>
-                            {renderStatusBadge(c)}
-                            {c.flat_no && (
-                              <span style={{
-                                background: '#eff6ff',
-                                color: '#1d4ed8',
-                                border: '1px solid #bfdbfe',
-                                borderRadius: '4px',
-                                padding: '1px 6px',
-                                fontSize: '0.72rem',
-                                fontWeight: '800'
-                              }}>
-                                Flat {c.flat_no}
-                              </span>
-                            )}
-                          </div>
-                          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{c.address}</div>
-                        </td>
-                        <td>
-                          <span className={`badge ${c.customer_category === 'HOUSE' ? 'badge-info' : 'badge-indigo'}`}>
-                            {c.customer_category === 'HOUSE' ? <Home size={12} /> : <Building2 size={12} />}
-                            {c.customer_category === 'HOUSE' ? 'House' : 'Bulk / Hotel'}
-                          </span>
-                        </td>
-                        <td>
-                          {renderBillingBadge(c)}
-                          {c.delivery_charge_type === 'CUSTOM' && (
-                            <div style={{ marginTop: '3px' }}>
-                              <span style={{
-                                background: '#fffbeb',
-                                color: '#b45309',
-                                border: '1px solid #fde68a',
-                                borderRadius: '4px',
-                                padding: '1px 6px',
-                                fontSize: '0.68rem',
-                                fontWeight: '800'
-                              }}>
-                                🏷️ Special Del Rate
-                              </span>
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          <div style={{ fontWeight: '600' }}>{c.phone}</div>
-                          <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Route: {c.route || 'N/A'}</div>
-                        </td>
-                        <td>
-                          <div style={{ fontSize: '0.813rem', color: c.delivery_boy_name ? 'var(--text-primary)' : 'var(--text-muted)' }}>
-                            {c.delivery_boy_name || 'Unassigned'}
-                          </div>
-                        </td>
-                        <td>
-                          <span style={{ fontWeight: '800', color: '#16a34a' }}>
-                            ₹{Number(c.advance_balance || 0).toFixed(2)}
-                          </span>
-                          {(c.billing_type === 'COUPON' || (c.coupon_balance !== undefined && c.coupon_balance > 0)) && (
-                            <div style={{ fontSize: '0.72rem', color: '#92400e', fontWeight: '700', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '3px' }}>
-                              <Ticket size={11} /> {c.coupon_balance || 0} coupons
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          {renderDeliveredPriceCell(c)}
-                        </td>
-                        <td>
-                          {renderPendingAmountCell(c)}
-                        </td>
-                        <td>
-                          {c.subscriptions && c.subscriptions.length > 0 ? (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                              {c.subscriptions.map((s) => (
-                                <span key={s.id} style={{ fontSize: '0.75rem', fontWeight: '600', color: 'var(--primary)' }}>
-                                  • {s.product_name} ({s.variant_label}) × {s.quantity}
-                                </span>
-                              ))}
-                            </div>
-                          ) : (
-                            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>No subscriptions</span>
-                          )}
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: '6px' }}>
-                            <button
-                              onClick={() => handleOpenProfile(c.id, 'overview')}
-                              className="btn btn-outline btn-sm"
-                              style={{ padding: '6px 10px' }}
-                              title="View Full Profile"
-                            >
-                              <Eye size={15} />
-                            </button>
-                            <button
-                              onClick={() => handleOpenEdit(c)}
-                              className="btn btn-outline btn-sm"
-                              style={{ padding: '6px 10px' }}
-                              title="Edit Customer"
-                            >
-                              <Edit2 size={15} />
-                            </button>
-                            {renderStatusToggleButton(c, false)}
-                            <button
-                              onClick={() => handleDeleteCustomer(c)}
-                              className="btn btn-outline btn-sm"
-                              style={{ padding: '6px 10px', color: '#dc2626', borderColor: '#fca5a5' }}
-                              title={`Delete Customer: ${c.name}`}
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              {renderCustomerDesktopTable(filteredActiveZoneCustomers, false)}
 
               {/* Mobile-Only Customer Card List */}
               <div className="mobile-only mobile-card-list">
@@ -2037,221 +2099,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
           ) : (
             <>
               {/* Desktop Table View */}
-              <div className="table-container desktop-only">
-                <table className="custom-table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: '80px', textAlign: 'center' }}>S.No / Drop #</th>
-                      <th>Customer Name</th>
-                      <th>Category</th>
-                      <th>Billing</th>
-                      <th>Phone & Route</th>
-                      <th>Delivery Boy</th>
-                      <th>Advance Paid</th>
-                      <th>Delivered Milk Price</th>
-                      <th>Pending Amount</th>
-                      <th>Active Subscriptions</th>
-                      <th>Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredFlatCustomers.map((c) => (
-                      <tr key={c.id} id={`customer-row-${c.id}`} style={{ opacity: c.status === 'INACTIVE' ? 0.72 : 1 }}>
-                        <td style={{ textAlign: 'center' }}>
-                          <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
-                            <input
-                              type="number"
-                              min="1"
-                              className="form-input"
-                              style={{
-                                width: '56px',
-                                padding: '3px 4px',
-                                textAlign: 'center',
-                                fontWeight: '800',
-                                fontSize: '0.85rem',
-                                color: c.serial_no > 0 ? '#0054a6' : 'var(--text-muted)',
-                                borderColor: c.serial_no > 0 ? '#93c5fd' : 'var(--border-color)',
-                                background: c.serial_no > 0 ? '#f0f9ff' : '#ffffff',
-                                borderRadius: '6px'
-                              }}
-                              defaultValue={c.serial_no || ''}
-                              key={`${c.id}-${c.serial_no}`}
-                              onBlur={(e) => {
-                                const val = e.target.value.trim();
-                                if (val !== String(c.serial_no || '')) {
-                                  handleQuickSerialUpdate(c.id, val);
-                                }
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.currentTarget.blur();
-                                }
-                              }}
-                              title="Delivery drop order number. Click to edit."
-                            />
-                          </div>
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                            {c.serial_no > 0 && (
-                              <span style={{
-                                background: '#0054a6',
-                                color: '#ffffff',
-                                fontWeight: '800',
-                                fontSize: '0.7rem',
-                                padding: '1px 6px',
-                                borderRadius: '4px'
-                              }}>
-                                #{c.serial_no}
-                              </span>
-                            )}
-                            <div style={{ fontWeight: '700', color: 'var(--text-primary)' }}>{c.name}</div>
-                            {renderStatusBadge(c)}
-                            {c.flat_no && (
-                              <span style={{
-                                background: '#eff6ff',
-                                color: '#1d4ed8',
-                                border: '1px solid #bfdbfe',
-                                borderRadius: '4px',
-                                padding: '1px 6px',
-                                fontSize: '0.72rem',
-                                fontWeight: '800'
-                              }}>
-                                Flat {c.flat_no}
-                              </span>
-                            )}
-                            {c.zone_name && (
-                              <span style={{
-                                background: '#f8fafc',
-                                color: '#475569',
-                                border: '1px solid #cbd5e1',
-                                borderRadius: '4px',
-                                padding: '1px 6px',
-                                fontSize: '0.72rem',
-                                fontWeight: '600'
-                              }}>
-                                🏢 {c.zone_name}
-                              </span>
-                            )}
-                          </div>
-                          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>{c.address}</div>
-                        </td>
-                        <td>
-                          <span className={`badge ${c.customer_category === 'HOUSE' ? 'badge-info' : 'badge-indigo'}`}>
-                            {c.customer_category === 'HOUSE' ? <Home size={12} /> : <Building2 size={12} />}
-                            {c.customer_category === 'HOUSE' ? 'House' : 'Bulk / Hotel'}
-                          </span>
-                        </td>
-                        <td>
-                          {renderBillingBadge(c)}
-                          {c.delivery_charge_type === 'CUSTOM' && (
-                            <div style={{ marginTop: '3px' }}>
-                              <span style={{
-                                background: '#fffbeb',
-                                color: '#b45309',
-                                border: '1px solid #fde68a',
-                                borderRadius: '4px',
-                                padding: '1px 6px',
-                                fontSize: '0.68rem',
-                                fontWeight: '800'
-                              }}>
-                                🏷️ Special Del Rate
-                              </span>
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          <div style={{ fontWeight: '600' }}>{c.phone}</div>
-                          <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Route: {c.route || 'N/A'}</div>
-                        </td>
-                        <td>
-                          <div style={{ fontSize: '0.813rem', color: c.delivery_boy_name ? 'var(--text-primary)' : 'var(--text-muted)' }}>
-                            {c.delivery_boy_name || 'Unassigned'}
-                          </div>
-                        </td>
-                        <td>
-                          <span style={{ fontWeight: '800', color: '#16a34a' }}>
-                            ₹{Number(c.advance_balance || 0).toFixed(2)}
-                          </span>
-                          {(c.billing_type === 'COUPON' || (c.coupon_balance !== undefined && c.coupon_balance > 0)) && (
-                            <div style={{ fontSize: '0.72rem', color: '#92400e', fontWeight: '700', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '3px' }}>
-                              <Ticket size={11} /> {c.coupon_balance || 0} coupons
-                            </div>
-                          )}
-                        </td>
-                        <td>
-                          {renderDeliveredPriceCell(c)}
-                        </td>
-                        <td>
-                          {renderPendingAmountCell(c)}
-                        </td>
-                        <td>
-                          {c.subscriptions && c.subscriptions.length > 0 ? (
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                              {c.subscriptions.map((s) => (
-                                <span key={s.id} style={{ fontSize: '0.75rem', fontWeight: '600', color: 'var(--primary)' }}>
-                                  • {s.product_name} ({s.variant_label}) × {s.quantity}
-                                </span>
-                              ))}
-                            </div>
-                          ) : (
-                            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>No subscriptions</span>
-                          )}
-                        </td>
-                        <td>
-                          <div style={{ display: 'flex', gap: '6px' }}>
-                            <button
-                              onClick={() => handleOpenProfile(c.id, 'overview')}
-                              className="btn btn-outline btn-sm"
-                              style={{ padding: '6px 10px' }}
-                              title="View Full Profile"
-                            >
-                              <Eye size={15} />
-                            </button>
-                            {c.billing_type === 'COUPON' && (
-                              <button
-                                onClick={() => handleOpenProfile(c.id, 'coupons')}
-                                className="btn btn-outline btn-sm"
-                                style={{ padding: '6px 10px', color: '#92400e', borderColor: '#fde68a', background: '#fef3c7' }}
-                                title={`Coupons: ${c.coupon_balance || 0} remaining. Click to manage/issue coupon books.`}
-                              >
-                                <Ticket size={15} />
-                              </button>
-                            )}
-                            {c.billing_type === 'WEEKLY' && (
-                              <button
-                                onClick={() => handleOpenProfile(c.id, 'bills')}
-                                className="btn btn-outline btn-sm"
-                                style={{ padding: '6px 10px', color: '#4f46e5', borderColor: '#c7d2fe', background: '#e0e7ff' }}
-                                title="Generate Weekly Bill (Selection Calendar / Merge Invoices)"
-                              >
-                                <Calendar size={15} />
-                              </button>
-                            )}
-                            <button
-                              onClick={() => handleOpenEdit(c)}
-                              className="btn btn-outline btn-sm"
-                              style={{ padding: '6px 10px' }}
-                              title="Edit Customer"
-                            >
-                              <Edit2 size={15} />
-                            </button>
-                            {renderStatusToggleButton(c, false)}
-                            <button
-                              onClick={() => handleDeleteCustomer(c)}
-                              className="btn btn-outline btn-sm"
-                              style={{ padding: '6px 10px', color: '#dc2626', borderColor: '#fca5a5' }}
-                              title={`Delete Customer: ${c.name}`}
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              {renderCustomerDesktopTable(filteredFlatCustomers, true)}
 
               {/* Mobile-Only Customer Card List */}
               <div className="mobile-only mobile-card-list">

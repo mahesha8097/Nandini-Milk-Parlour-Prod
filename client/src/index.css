@@ -813,6 +813,35 @@ h1, h2, h3, h4, h5, h6 {
   background-color: var(--bg-table-hover);
 }
 
+/* Compact full-fit customer tables (no horizontal scrollbar needed on desktop) */
+.customers-fit-table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.customers-fit-table th {
+  padding: 10px 8px;
+  font-size: 0.76rem;
+  white-space: normal;
+  line-height: 1.25;
+  vertical-align: middle;
+}
+
+.customers-fit-table td {
+  padding: 10px 8px;
+  font-size: 0.81rem;
+  vertical-align: middle;
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
+.customers-fit-table .badge {
+  white-space: normal;
+  line-height: 1.2;
+  padding: 3px 7px;
+  font-size: 0.71rem;
+}
+
 /* Badges & Status */
 .badge {
   display: inline-flex;
