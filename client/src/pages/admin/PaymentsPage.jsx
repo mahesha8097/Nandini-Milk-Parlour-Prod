@@ -7,8 +7,6 @@ import CustomerProfileModal from './CustomerProfileModal';
 import {
   CreditCard,
   PlusCircle,
-  Calendar,
-  Filter,
   RefreshCw,
   Search,
   CheckCircle2,
@@ -23,13 +21,10 @@ import {
   Building2,
   Phone,
   Eye,
-  Receipt,
-  ExternalLink,
-  MessageCircle,
-  ArrowUpDown
+  MessageCircle
 } from 'lucide-react';
 import { getLocalDateString } from '../../utils/dateUtils';
-import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
+import { buildWhatsAppBillingMessage, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
 
 function createPaymentIdempotencyKey() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

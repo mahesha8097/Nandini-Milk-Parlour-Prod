@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
-  ChevronLeft, ChevronRight, Calendar as CalendarIcon, Clock, CheckCircle2,
+  ChevronLeft, ChevronRight, Calendar as CalendarIcon,
   PauseCircle, PlayCircle, Milk, ChevronDown, ChevronUp
 } from 'lucide-react';
 

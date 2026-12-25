@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import Modal from '../common/Modal';
 import { formatDisplayDate } from '../../utils/dateUtils';
-import { AlertCircle, CheckCircle2, XCircle } from 'lucide-react';
+import { AlertCircle, XCircle } from 'lucide-react';
 
 export default function SkipConfirmModal({ isOpen, onClose, target, onConfirm }) {
   const [reason, setReason] = useState('');

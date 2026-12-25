@@ -302,8 +302,6 @@ router.get('/excel-reports/download', requireAdmin, async (req, res) => {
 
 const {
   getKolkataDateString,
-  generateDailyReportData,
-  buildDailyReportHtml,
   sendDailyReportEmail,
   getEmailReportLogs,
   previewReport,

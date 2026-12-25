@@ -10,28 +10,18 @@ import {
   ChevronDown,
   ChevronUp,
   Plus,
-  AlertCircle,
   Bell,
-  CheckCircle2,
   XCircle,
   ExternalLink,
   Download,
   Trash2,
   Search,
-  Filter,
-  MapPin,
-  Phone,
-  User,
-  Clock,
   Sparkles,
-  RefreshCw,
-  Info
+  RefreshCw
 } from 'lucide-react';
 import { getLocalDateString, formatDisplayDate } from '../../utils/dateUtils';
 import {
   addDays,
-  generateGoogleCalendarPauseUrl,
-  generateGoogleCalendarResumeUrl,
   downloadIcsFile
 } from '../../utils/calendarUtils';
 
@@ -49,7 +39,7 @@ export default function DeliveryCalendarPage() {
   const [customers, setCustomers] = useState([]);
   const [routes, setRoutes] = useState([]);
   const [notifications, setNotifications] = useState({ pausedToday: [], resumingTomorrow: [] });
-  const [loading, setLoading] = useState(true);
+  const [, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
 
@@ -404,8 +394,6 @@ export default function DeliveryCalendarPage() {
     });
   }, [vacations, searchQuery, routeFilter, selectedDateFilter]);
 
-  // Selected Customer for form helper
-  const formCustomer = customers.find(c => String(c.id) === String(scheduleForm.customer_id));
   const calculatedResumeDate = scheduleForm.end_date ? addDays(scheduleForm.end_date, 1) : '';
   const calculatedAlertDate = scheduleForm.end_date || '';
 
@@ -1233,7 +1221,6 @@ export default function DeliveryCalendarPage() {
               {filteredVacationsList.map((v) => {
                 const isActive = v.start_date <= todayStr && v.end_date >= todayStr;
                 const isUpcoming = v.start_date > todayStr;
-                const isEnded = v.end_date < todayStr;
 
                 return (
                   <div

@@ -547,7 +547,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
         map.get(`zone_${c.zone_id}`).customers.push(c);
       } else if (c.zone_name) {
         let found = false;
-        for (const [k, zObj] of map.entries()) {
+        for (const [, zObj] of map.entries()) {
           if (zObj.name.toLowerCase() === c.zone_name.toLowerCase()) {
             zObj.customers.push(c);
             found = true;

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../../api/client';
 import EmptyState from '../../components/common/EmptyState';
-import { FileBarChart, Calendar, RefreshCw, CheckCircle2 } from 'lucide-react';
+import { FileBarChart, Calendar } from 'lucide-react';
 import { getLocalDateString } from '../../utils/dateUtils';
 
 export default function DeliveryBoyHistory() {
@@ -26,9 +26,6 @@ export default function DeliveryBoyHistory() {
   useEffect(() => {
     fetchHistory();
   }, [selectedDate]);
-
-  const completed = deliveries.filter((d) => d.status === 'DELIVERED');
-  const skipped = deliveries.filter((d) => d.status === 'SKIPPED');
 
   return (
     <div className="page-wrapper">

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   User, MapPin, Phone, Truck, CreditCard, Wallet, PauseCircle, PlayCircle,
-  Edit3, Plus, Trash2, CheckCircle2, Clock, AlertCircle, Calendar, Milk,
+  Edit3, Plus, Trash2, Calendar, Milk,
   ShieldCheck, ArrowRight, X, Sparkles, Info
 } from 'lucide-react';
 
@@ -752,7 +752,6 @@ export function PortalOverviewTab({
 
 export function PortalManagePlanTab({
   t,
-  customer,
   subscriptions,
   portal,
   onPauseSubmit,
@@ -762,7 +761,8 @@ export function PortalManagePlanTab({
 }) {
   const cutoff = portal?.cutoff || {};
   const permissions = portal?.permissions || {};
-  const earliestEffectiveDate = cutoff.earliestEffectiveDate || addDaysLocal(new Date().toISOString().slice(0, 10), 1);
+  const [defaultTomorrowDate] = useState(() => addDaysLocal(new Date().toISOString().slice(0, 10), 1));
+  const earliestEffectiveDate = cutoff.earliestEffectiveDate || defaultTomorrowDate;
   const activeVacations = portal?.activeVacations || [];
   const availableProducts = portal?.availableProducts || [];
   const recentRequests = portal?.recentRequests || [];

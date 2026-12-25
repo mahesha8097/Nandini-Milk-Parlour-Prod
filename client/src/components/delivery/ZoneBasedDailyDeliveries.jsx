@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useDeferredValue, useRef } from 'react';
 import { api } from '../../api/client';
 import Modal from '../common/Modal';
-import EmptyState from '../common/EmptyState';
 import CustomerSearchSelect from '../common/CustomerSearchSelect';
 import ProductPacketImage from '../ProductPacketImage';
 import DeliveryCorrectionModal from './DeliveryCorrectionModal';
@@ -24,19 +23,15 @@ import {
   Minus,
   Package,
   ShoppingBag,
-  Sparkles,
   MapPin,
   ArrowLeft,
   ArrowRight,
-  Filter,
   Check,
   AlertCircle,
   AlertTriangle,
   Bell,
   ExternalLink,
-  FileText,
   Layers,
-  Home,
   CheckCheck,
   UserPlus,
   Trash2,
@@ -46,8 +41,7 @@ import {
   Route as RouteIcon
 } from 'lucide-react';
 import { getLocalDateString, formatDisplayDate } from '../../utils/dateUtils';
-import { generateGoogleCalendarPauseUrl, generateGoogleCalendarResumeUrl } from '../../utils/calendarUtils';
-import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
+import { buildWhatsAppBillingMessage, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
 import { compareCustomersByFlatAndBlock, compareZonesByOrder } from '../../utils/flatSort';
 import ZonePlacementPicker from '../common/ZonePlacementPicker';
 
@@ -123,8 +117,8 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
   const [routes, setRoutes] = useState([]);
   const [selectedRouteId, setSelectedRouteId] = useState('ALL');
   const [selectedDate, setSelectedDate] = useState(getLocalDateString());
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [, setLoading] = useState(true);
+  const [, setError] = useState('');
   const [toastMessage, setToastMessage] = useState('');
 
   // Zone selection & filtering state (persisted in localStorage across page reloads)
@@ -142,7 +136,6 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
   const [customerSearchQuery, setCustomerSearchQuery] = useState('');
   const deferredCustomerSearch = useDeferredValue(customerSearchQuery);
   const [routeSortOrder, setRouteSortOrder] = useState('ROUTE_ORDER'); // 'ROUTE_ORDER' | 'NAME' | 'PENDING'
-  const [selectedRouteFilter, setSelectedRouteFilter] = useState('ALL');
   const [customerStatusFilter, setCustomerStatusFilter] = useState('ALL'); // 'ALL' | 'PENDING' | 'DELIVERED' | 'SPECIAL' | 'SKIPPED'
   const [customerCategoryTab, setCustomerCategoryTab] = useState('ALL'); // 'ALL' | 'HOUSE' | 'BULK'
   const [dboyFilter, setDboyFilter] = useState('');
@@ -649,7 +642,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
       } else if (del.zone_name) {
         // Match by zone_name if zone_id didn't match directly
         let found = false;
-        for (const [k, zObj] of map.entries()) {
+        for (const [, zObj] of map.entries()) {
           if (zObj.name.toLowerCase() === del.zone_name.toLowerCase()) {
             zObj.deliveries.push(del);
             found = true;
@@ -692,7 +685,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
       let skippedStops = 0;
       let pendingStops = 0;
 
-      for (const [custId, items] of custMap.entries()) {
+      for (const [, items] of custMap.entries()) {
         const isBulk = items[0]?.customer_category === 'BULK_HOTEL';
         const validItems = items.filter((it) => !it.id?.toString().startsWith('bulk_empty_'));
 
@@ -925,10 +918,6 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     return null;
   }, [currentCustomerIndex, zoneDeliveryQueue]);
 
-  const isLastCustomerInZone = useMemo(() => {
-    return currentCustomerIndex >= 0 && currentCustomerIndex === zoneDeliveryQueue.length - 1;
-  }, [currentCustomerIndex, zoneDeliveryQueue]);
-
   // Current zone index and next zone in sequence
   const currentZoneIndex = useMemo(() => {
     if (!activeZone || displayedZones.length === 0) return -1;
@@ -979,38 +968,6 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
       }
       return next;
     });
-  };
-
-  // Mark delivery DELIVERED (0ms optimistic update, zero redundant full-day refresh)
-  const handleMarkDelivered = async (deliveryId) => {
-    // 1. Instant optimistic update (0ms UI latency)
-    setDeliveries((prev) =>
-      prev.map((d) =>
-        d.id === deliveryId
-          ? { ...d, status: 'DELIVERED', delivered_at: new Date().toISOString() }
-          : d
-      )
-    );
-
-    try {
-      const updated = await api.put(`/deliveries/${deliveryId}/status`, { status: 'DELIVERED' });
-      showToast('Delivery marked as DELIVERED!');
-      if (updated && updated.id) {
-        setDeliveries((prev) =>
-          prev.map((d) => (d.id === deliveryId ? { ...d, ...updated } : d))
-        );
-      } else {
-        refreshDeliveriesOnly();
-      }
-    } catch (err) {
-      // Revert on error
-      setDeliveries((prev) =>
-        prev.map((d) =>
-          d.id === deliveryId ? { ...d, status: 'PENDING', delivered_at: null } : d
-        )
-      );
-      alert(err.message || 'Failed to update delivery');
-    }
   };
 
   // Revert delivery to PENDING
@@ -1227,7 +1184,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     if (customer.delivery_charge_type === 'CUSTOM') {
       let slabs = customer.custom_delivery_charges;
       if (typeof slabs === 'string') {
-        try { slabs = JSON.parse(slabs); } catch (e) { slabs = null; }
+        try { slabs = JSON.parse(slabs); } catch { slabs = null; }
       }
       const slabsList = [];
       if (Array.isArray(slabs)) {
@@ -1510,34 +1467,6 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
         localStorage.removeItem('nandini_selected_zone_key');
       } catch {}
       showToast('🎉 All deliveries across all zones completed! Great work!');
-    }
-  };
-
-  // One-click Deliver single item & immediately jump to next customer or next zone (0ms transition)
-  const handleDeliverSingleItemAndGoNext = (item, customerName) => {
-    if (activeCustomer?.billing_type === 'DAILY' && (!activeCustomer.paidTodayAmount || activeCustomer.paidTodayAmount <= 0)) {
-      handleOpenDailyPaymentModal(activeCustomer);
-      return;
-    }
-    handleDeliverSingleItem(item, customerName);
-    if (nextCustomer) {
-      setSelectedCustomerId(nextCustomer.customer_id);
-    } else {
-      handleDoneAndMoveToNextZone();
-    }
-  };
-
-  // One-click Deliver customer group & jump to next customer or next zone (0ms transition)
-  const handleDeliverCustomerGroupAndGoNext = (group) => {
-    if (group?.billing_type === 'DAILY' && (!group.paidTodayAmount || group.paidTodayAmount <= 0)) {
-      handleOpenDailyPaymentModal(group);
-      return;
-    }
-    handleDeliverCustomerGroup(group);
-    if (nextCustomer) {
-      setSelectedCustomerId(nextCustomer.customer_id);
-    } else {
-      handleDoneAndMoveToNextZone();
     }
   };
 
@@ -1872,7 +1801,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     setIsSkipOpen(true);
   };
 
-  const handleConfirmSkip = async ({ reason, applyToRemainingMonth }) => {
+  const handleConfirmSkip = async ({ reason }) => {
     if (!selectedSkipTarget) return;
     const itemsToSkip = selectedSkipTarget.items ? selectedSkipTarget.items : [selectedSkipTarget];
     const itemIds = new Set(itemsToSkip.map((it) => it.id));
@@ -1989,17 +1918,6 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
       refreshDeliveriesOnly();
     } catch (err) {
       alert(err.message || 'Failed to mark bulk delivery as delivered.');
-    }
-  };
-
-  // Helper formatting for timestamps
-  const formatTime = (isoString) => {
-    if (!isoString) return '';
-    try {
-      const d = new Date(isoString);
-      return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    } catch {
-      return '';
     }
   };
 
@@ -5736,8 +5654,8 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
           {/* Bottom Action Bar (Docked in flex layout with Safe Area padding) */}
           <div className="select-products-footer-bar">
             {(() => {
-              const selectedEntries = Object.entries(extraQuantities).filter(([_, q]) => q > 0);
-              const totalCount = selectedEntries.reduce((sum, [_, q]) => sum + q, 0);
+              const selectedEntries = Object.entries(extraQuantities).filter(([, q]) => q > 0);
+              const totalCount = selectedEntries.reduce((sum, [, q]) => sum + q, 0);
               const totalAmount = selectedEntries.reduce((sum, [pId, q]) => {
                 const prod = products.find((p) => p.id === parseInt(pId, 10));
                 return sum + (prod ? prod.selling_price * q : 0);

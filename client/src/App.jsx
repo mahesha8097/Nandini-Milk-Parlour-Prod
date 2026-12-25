@@ -70,8 +70,7 @@ import {
   PackageCheck,
   Receipt,
   UserCheck,
-  RefreshCw,
-  Ticket
+  RefreshCw
 } from 'lucide-react';
 
 const VALID_ADMIN_TABS = [

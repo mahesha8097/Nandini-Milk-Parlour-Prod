@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
-  ArrowLeft, ChevronRight, ChevronDown, ChevronUp, Download, Printer, 
+  ArrowLeft, ChevronRight, ChevronDown, Download, Printer, 
   CheckCircle2, Clock, AlertCircle, Calendar, CreditCard, 
-  Smartphone, Milk, MapPin, Phone, FileText, Copy, QrCode, Check,
+  Smartphone, Milk, MapPin, FileText, Copy, QrCode, Check,
   Home, Sliders, X
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
@@ -32,6 +32,7 @@ export default function CustomerStatementView() {
       return false;
     }
   });
+  const [defaultTodayStr] = useState(() => new Date().toISOString().slice(0, 10));
   const invoiceRef = useRef(null);
   const monthlyInvoiceRef = useRef(null);
 
@@ -506,7 +507,7 @@ export default function CustomerStatementView() {
       try {
         printIframe.contentWindow.focus();
         printIframe.contentWindow.print();
-      } catch (err) {
+      } catch {
         window.print();
       }
     };
@@ -665,7 +666,7 @@ export default function CustomerStatementView() {
     ? `upi://pay?pa=${encodeURIComponent(parlour.upiId)}&pn=${encodeURIComponent(parlour.businessName || 'Mahesha')}&am=${encodeURIComponent(netPayableValue || 0)}&cu=INR&tn=${encodeURIComponent('Milk Bill Payment')}`
     : null;
 
-  const todayStr = data.todayStr || (new Date().toISOString().slice(0, 10));
+  const todayStr = data.todayStr || defaultTodayStr;
   const yDate = new Date(todayStr + 'T12:00:00Z');
   yDate.setUTCDate(yDate.getUTCDate() - 1);
   const yesterdayStr = yDate.toISOString().slice(0, 10);
@@ -744,9 +745,6 @@ export default function CustomerStatementView() {
 
   const invoiceNumberStr = bill?.billNumber || `NB-${(bill?.billingMonth || selectedMonth || '202611').replace('-', '')}-${String(customer?.id || '0749').padStart(4, '0')}`;
   const invoiceDateStr = bill?.billDate || (selectedMonth ? `${selectedMonth}-01` : '2026-11-01');
-  const invoiceTimeStr = bill?.createdAt
-    ? new Date(bill.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
-    : (bill?.created_at ? new Date(bill.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '18:33');
   const totalVolumeStr = (() => {
     if (!invoiceItems || invoiceItems.length === 0) return `${summary.totalScheduledItems || summary.totalDeliveredItems || 0} pkts`;
     const totalLitres = invoiceItems.reduce((sum, it) => {

@@ -5,7 +5,6 @@ import {
   FileBarChart,
   Download,
   Calendar,
-  Filter,
   RefreshCw,
   TrendingUp,
   CreditCard,
@@ -19,13 +18,11 @@ import {
   AlertTriangle,
   Clock,
   X,
-  ExternalLink,
   ShieldCheck,
   ChevronDown,
   ChevronRight,
   Info,
   Sliders,
-  Building,
   AlertCircle,
   FileSpreadsheet
 } from 'lucide-react';
@@ -39,10 +36,11 @@ export default function ReportsPage() {
   // 1. STANDARD TABULAR AUDIT REPORTS STATE
   // =========================================================================
   const [standardReportType, setStandardReportType] = useState('DAILY_SALES');
-  const now = new Date();
-  const firstOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-  const [standardStartDate, setStandardStartDate] = useState(getLocalDateString(firstOfMonth));
-  const [standardEndDate, setStandardEndDate] = useState(getLocalDateString(now));
+  const [standardStartDate, setStandardStartDate] = useState(() => {
+    const now = new Date();
+    return getLocalDateString(new Date(now.getFullYear(), now.getMonth(), 1));
+  });
+  const [standardEndDate, setStandardEndDate] = useState(() => getLocalDateString(new Date()));
   const [standardReportData, setStandardReportData] = useState(null);
   const [standardLoading, setStandardLoading] = useState(true);
   const [standardError, setStandardError] = useState('');
@@ -59,9 +57,12 @@ export default function ReportsPage() {
   const [periodMode, setPeriodMode] = useState('PRESET'); // 'PRESET' | 'SPECIFIC_DATE' | 'MONTH' | 'CUSTOM_RANGE'
   const [activePreset, setActivePreset] = useState('TODAY'); // 'TODAY' | 'YESTERDAY' | 'CURRENT_MONTH' | 'PREVIOUS_MONTH'
   
-  const [reportStartDate, setReportStartDate] = useState(getLocalDateString(now));
-  const [reportEndDate, setReportEndDate] = useState(getLocalDateString(now));
-  const [selectedMonth, setSelectedMonth] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
+  const [reportStartDate, setReportStartDate] = useState(() => getLocalDateString(new Date()));
+  const [reportEndDate, setReportEndDate] = useState(() => getLocalDateString(new Date()));
+  const [selectedMonth, setSelectedMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
   const [recipientEmail, setRecipientEmail] = useState('');
   
   // Execution & Action Results
@@ -70,14 +71,13 @@ export default function ReportsPage() {
 
   // Advanced / Diagnostics Accordion State (Collapsed by default)
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [forceResend, setForceResend] = useState(false);
 
   // Preview Modal State
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
   const [previewHtml, setPreviewHtml] = useState('');
-  const [previewData, setPreviewData] = useState(null);
+  const [, setPreviewData] = useState(null);
   const [previewTitle, setPreviewTitle] = useState('');
   const [previewPeriodText, setPreviewPeriodText] = useState('');
 
@@ -90,7 +90,10 @@ export default function ReportsPage() {
   // =========================================================================
   const [excelReports, setExcelReports] = useState([]);
   const [loadingExcelReports, setLoadingExcelReports] = useState(false);
-  const [selectedExcelMonth, setSelectedExcelMonth] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
+  const [selectedExcelMonth, setSelectedExcelMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  });
   const [generatingExcel, setGeneratingExcel] = useState(false);
   const [excelGenMessage, setExcelGenMessage] = useState(null);
 
@@ -248,14 +251,6 @@ export default function ReportsPage() {
     }
   };
 
-  useEffect(() => {
-    if (activeTab === 'EMAIL_REPORTS') {
-      fetchEmailStatus();
-    } else if (activeTab === 'EXCEL_EXPORTS') {
-      fetchExcelReports();
-    }
-  }, [activeTab]);
-
   // =========================================================================
   // ACTIONS: EXCEL EXPORTS & MONTHLY WORKBOOKS
   // =========================================================================
@@ -270,6 +265,14 @@ export default function ReportsPage() {
       setLoadingExcelReports(false);
     }
   };
+
+  useEffect(() => {
+    if (activeTab === 'EMAIL_REPORTS') {
+      fetchEmailStatus();
+    } else if (activeTab === 'EXCEL_EXPORTS') {
+      fetchExcelReports();
+    }
+  }, [activeTab]);
 
   const handleGenerateExcelReport = async () => {
     try {
@@ -1567,7 +1570,7 @@ export default function ReportsPage() {
                     {(() => {
                       try {
                         return JSON.stringify(JSON.parse(selectedLog.report_summary_json), null, 2);
-                      } catch (e) {
+                      } catch {
                         return selectedLog.report_summary_json;
                       }
                     })()}

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../../api/client';
 import { useTheme } from '../../context/ThemeContext';
-import { Settings, Shield, Database, Save, CheckCircle2, AlertCircle, Sun, Moon, Monitor, Palette } from 'lucide-react';
+import { Settings, Shield, Save, CheckCircle2, AlertCircle, Sun, Moon, Monitor, Palette } from 'lucide-react';
 
 export default function SettingsPage() {
   const { theme, setTheme } = useTheme();
@@ -17,7 +17,7 @@ export default function SettingsPage() {
     portal_change_cutoff_hour: '21',
     portal_allow_legacy_id_links: 'true'
   });
-  const [loading, setLoading] = useState(true);
+  const [, setLoading] = useState(true);
   const [success, setSuccess] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);

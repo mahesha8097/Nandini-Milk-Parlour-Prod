@@ -1,13 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { api } from '../../api/client';
 import Modal from '../../components/common/Modal';
-import EmptyState from '../../components/common/EmptyState';
 import CustomerProfileModal from './CustomerProfileModal';
 import ZonePlacementPicker from '../../components/common/ZonePlacementPicker';
 import { compareCustomersByFlatAndBlock, compareZonesByOrder } from '../../utils/flatSort';
 import {
   Building2,
-  Users,
   PlusCircle,
   Search,
   MapPin,
@@ -17,11 +15,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Eye,
-  Phone,
   Home,
   ShoppingBag,
   Sparkles,
-  ArrowRight,
   Route as RouteIcon
 } from 'lucide-react';
 
@@ -196,7 +192,7 @@ export default function ZonesPage({ onNavigate }) {
         map.get(`zone_${c.zone_id}`).customers.push(c);
       } else if (c.zone_name) {
         let found = false;
-        for (const [k, zObj] of map.entries()) {
+        for (const [, zObj] of map.entries()) {
           if (zObj.name.toLowerCase() === c.zone_name.toLowerCase()) {
             zObj.customers.push(c);
             found = true;

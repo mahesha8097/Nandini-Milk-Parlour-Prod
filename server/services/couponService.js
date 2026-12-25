@@ -1583,7 +1583,5 @@ module.exports = {
   adjustCouponBalance,
   getCustomerCouponDetails,
   getCouponMonthEndSummary,
-  withCustomerCouponTxLock,
-  calculateCouponsForDelivery,
-  getDeliveryUnitVolumeLitres
+  withCustomerCouponTxLock
 };

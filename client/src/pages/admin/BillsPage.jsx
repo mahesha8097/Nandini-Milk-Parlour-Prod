@@ -7,21 +7,16 @@ import CustomerSearchSelect from '../../components/common/CustomerSearchSelect';
 import {
   Receipt,
   Calendar,
-  Filter,
   Eye,
   PlayCircle,
-  RefreshCw,
   Ban,
   RotateCcw,
-  CheckCircle2,
-  AlertCircle,
   Edit2,
   Trash2,
   Clock,
   Ticket,
   Search,
   X,
-  Download,
   FileSpreadsheet,
   Layers
 } from 'lucide-react';
@@ -33,7 +28,7 @@ export default function BillsPage() {
   };
 
   const [bills, setBills] = useState([]);
-  const [monthFilter, setMonthFilter] = useState(new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [monthFilter, setMonthFilter] = useState(() => new Date().toISOString().slice(0, 7)); // YYYY-MM
   const [statusFilter, setStatusFilter] = useState('');
   const [billingTypeFilter, setBillingTypeFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');

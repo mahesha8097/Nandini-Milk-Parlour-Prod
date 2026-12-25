@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { api } from '../../api/client';
 import {
   Smartphone, CheckCircle2, XCircle, Clock, Shield, RefreshCw,
-  FileText, User, Calendar, AlertCircle
+  Calendar, AlertCircle
 } from 'lucide-react';
 
 export default function PortalRequestsPage() {

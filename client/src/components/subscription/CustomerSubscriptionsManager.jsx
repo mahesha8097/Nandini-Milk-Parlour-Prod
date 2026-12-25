@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import ProductPacketImage from '../ProductPacketImage';
 import Modal from '../common/Modal';
 import { api } from '../../api/client';
-import { getLocalDateString, formatDisplayDate } from '../../utils/dateUtils';
+import { getLocalDateString } from '../../utils/dateUtils';
 import {
   Calendar,
   Clock,
@@ -11,15 +11,12 @@ import {
   Check,
   CheckCircle2,
   Pause,
-  Play,
   Plus,
   Minus,
   X,
   AlertTriangle,
   Sparkles,
-  Sliders,
-  PlusCircle,
-  HelpCircle
+  PlusCircle
 } from 'lucide-react';
 
 export default function CustomerSubscriptionsManager({
@@ -92,7 +89,7 @@ export default function CustomerSubscriptionsManager({
   };
 
   // Handle Save / Submit of subscription changes
-  const handleSaveSubscription = async (e, returnSuccess = false) => {
+  const handleSaveSubscription = async (e) => {
     if (e) e.preventDefault();
     const qty = parseInt(subForm.quantity, 10);
     if (isNaN(qty) || qty <= 0) {

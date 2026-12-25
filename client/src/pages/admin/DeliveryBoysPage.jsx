@@ -5,7 +5,6 @@ import EmptyState from '../../components/common/EmptyState';
 import {
   Truck,
   PlusCircle,
-  KeyRound,
   Edit2,
   Trash2,
   Phone,
@@ -190,13 +189,13 @@ export default function DeliveryBoysPage({ initialOpenAdd = false }) {
     const matchesStatus =
       statusFilter === 'ALL' ||
       (statusFilter === 'ACTIVE' && Boolean(dboy.is_active)) ||
-      (statusFilter === 'INACTIVE' && !Boolean(dboy.is_active));
+      (statusFilter === 'INACTIVE' && !dboy.is_active);
 
     return matchesSearch && matchesStatus;
   });
 
   const activeCount = deliveryBoys.filter((b) => Boolean(b.is_active)).length;
-  const inactiveCount = deliveryBoys.filter((b) => !Boolean(b.is_active)).length;
+  const inactiveCount = deliveryBoys.filter((b) => !b.is_active).length;
 
   return (
     <div className="page-wrapper" style={{ padding: '24px', maxWidth: '1440px', margin: '0 auto' }}>

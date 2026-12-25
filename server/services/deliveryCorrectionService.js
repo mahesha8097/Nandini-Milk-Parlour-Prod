@@ -1,7 +1,6 @@
 const db = require('../config/db');
 const { calculateDeliveryChargesForCustomerDay } = require('./deliveryChargeService');
 const { generateBillForCustomer } = require('./billingService');
-const { deductCouponsForDelivery, revertCouponsForDelivery } = require('./couponService');
 
 /**
  * Checks whether a delivery can be safely corrected without compromising finalized/paid financial history.
@@ -144,8 +143,6 @@ async function correctDelivery({ deliveryId, correctedQuantity, status, reason, 
   }
 
   let targetNewTotalAmount = 0;
-  let targetNewDelCharge = 0;
-  let targetNewProductAmount = 0;
 
   // 4. Update all deliveries for this customer on this date
   for (const d of dayDeliveries) {
@@ -172,8 +169,6 @@ async function correctDelivery({ deliveryId, correctedQuantity, status, reason, 
 
       if (isTarget) {
         targetNewTotalAmount = 0;
-        targetNewDelCharge = 0;
-        targetNewProductAmount = 0;
       }
     } else {
       const calc = calculatedCharges.find(c => c.deliveryId === d.id);
@@ -186,8 +181,6 @@ async function correctDelivery({ deliveryId, correctedQuantity, status, reason, 
         const corrTag = cleanReason ? `[Correction: ${cleanReason}]` : '[Corrected]';
         itemNote = itemNote ? `${itemNote} ${corrTag}` : corrTag;
         targetNewTotalAmount = totAmt;
-        targetNewDelCharge = delCharge;
-        targetNewProductAmount = productAmt;
       }
 
       await db.prepare(`
