@@ -10,7 +10,6 @@ function ProductPacketImage({
   size = 48,
   style = {},
   className = '',
-  category,
   productName,
   imageUrl
 }) {
@@ -21,23 +20,17 @@ function ProductPacketImage({
 
   // Determine fallback image source based on Nandini product branding
   let defaultPacketSrc = '/images/products/toned-blue.jpg';
-  let badgeTheme = { bg: '#e0f2fe', border: '#0284c7', text: '#0369a1', label: 'TONED' };
 
   if (name.includes('shubham') || name.includes('orange')) {
     defaultPacketSrc = '/images/products/orange-shubham.jpg';
-    badgeTheme = { bg: '#ffedd5', border: '#ea580c', text: '#c2410c', label: 'SHUBHAM' };
   } else if (name.includes('samruddhi') || name.includes('red')) {
     defaultPacketSrc = '/images/products/samruddhi-red.jpg';
-    badgeTheme = { bg: '#fee2e2', border: '#dc2626', text: '#b91c1c', label: 'SAMRUDDHI' };
   } else if (name.includes('curd') || name.includes('dahi') || name.includes('mosaru')) {
     defaultPacketSrc = '/images/products/curd-dahi.jpg';
-    badgeTheme = { bg: '#ecfeff', border: '#06b6d4', text: '#0e7490', label: 'CURD' };
   } else if (name.includes('cow')) {
     defaultPacketSrc = '/images/products/toned-blue.jpg';
-    badgeTheme = { bg: '#e0f2fe', border: '#0284c7', text: '#0369a1', label: 'COW MILK' };
   } else if (name.includes('special') || name.includes('green') || name.includes('homo')) {
     defaultPacketSrc = '/images/products/special-green.jpg';
-    badgeTheme = { bg: '#dcfce7', border: '#16a34a', text: '#15803d', label: 'SPECIAL' };
   }
 
   const finalSrc = !imageFailed && rawUrl ? rawUrl : defaultPacketSrc;

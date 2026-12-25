@@ -5,20 +5,11 @@ import StatCard from '../../components/common/StatCard';
 import EmptyState from '../../components/common/EmptyState';
 import ProductPacketImage from '../../components/ProductPacketImage';
 import {
-  Truck,
   PackageCheck,
   CheckCircle2,
-  XCircle,
-  Clock,
-  RefreshCw,
   Users,
-  MapPin,
-  Phone,
   ArrowRight,
   AlertTriangle,
-  ClipboardList,
-  TrendingUp,
-  PlusCircle,
   Bell
 } from 'lucide-react';
 import { getLocalDateString, formatDisplayDate } from '../../utils/dateUtils';
@@ -226,7 +217,6 @@ export default function DeliveryBoyDashboard({ onNavigate }) {
             {specialRequirements.map((req) => {
               const isSkipped = req.requirement_type === 'SKIP_DELIVERY';
               const isQtyChange = req.requirement_type === 'CHANGE_QUANTITY';
-              const isExtra = req.requirement_type === 'ADD_EXTRA_QUANTITY';
 
               return (
                 <div

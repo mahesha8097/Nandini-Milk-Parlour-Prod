@@ -1,38 +1,26 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { api } from '../../api/client';
 import Modal from '../../components/common/Modal';
-import EmptyState from '../../components/common/EmptyState';
 import {
   ClipboardList,
   Calendar,
+  MapPin,
   Search,
-  Filter,
   CheckCircle2,
-  AlertTriangle,
   XCircle,
   TrendingUp,
   PlusCircle,
   Save,
   RotateCcw,
-  User,
-  MapPin,
-  Truck,
   RefreshCw,
   Sparkles,
   ShoppingBag,
-  Info,
   Trash2,
   Plus,
-  Minus,
   Building2,
   Package,
-  ChevronDown,
-  ChevronUp,
   ChevronLeft,
-  ChevronRight,
-  Home,
-  Layers,
-  ArrowRight
+  ChevronRight
 } from 'lucide-react';
 import { getLocalDateString } from '../../utils/dateUtils';
 
@@ -494,7 +482,7 @@ export default function DailyRequirementsPage() {
         map.get(`zone_${it.zone_id}`).items.push(it);
       } else if (it.zone_name) {
         let found = false;
-        for (const [k, zObj] of map.entries()) {
+        for (const [, zObj] of map.entries()) {
           if (zObj.name.toLowerCase() === it.zone_name.toLowerCase()) {
             zObj.items.push(it);
             found = true;

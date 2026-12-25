@@ -1,9 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../config/db');
-const { verifyToken, requireAdmin } = require('../middleware/auth');
+const { verifyToken } = require('../middleware/auth');
 const { getLocalDateString } = require('../utils/dateUtils');
-const { calculateDeliveryChargesForCustomerDay } = require('../services/deliveryChargeService');
 
 /**
  * Helper to add days to a YYYY-MM-DD string
@@ -144,7 +143,7 @@ router.get('/notifications', verifyToken, async (req, res) => {
  */
 router.get('/events', verifyToken, async (req, res) => {
   try {
-    const { month, start_date, end_date, customer_id, route_id, zone_id } = req.query;
+    const { month, start_date, end_date, customer_id, zone_id } = req.query;
     const agentId = req.agentId || 1;
     const isDeliveryBoy = req.user.role === 'DELIVERY_BOY';
 

@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const db = require('../config/db');
-const { requireAdmin, verifyToken } = require('../middleware/auth');
+const { requireAdmin } = require('../middleware/auth');
 const { getLocalDateString } = require('../utils/dateUtils');
 
 // Get all Delivery Boys (Admin only)

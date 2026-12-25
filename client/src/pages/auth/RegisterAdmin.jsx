@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { Store, User, Lock, Phone, Mail, AlertCircle, ArrowRight, CheckCircle2 } from 'lucide-react';
+import { Store, AlertCircle, ArrowRight, CheckCircle2 } from 'lucide-react';
 
 export default function RegisterAdmin({ onGoToLogin }) {
   const { registerAdmin } = useAuth();

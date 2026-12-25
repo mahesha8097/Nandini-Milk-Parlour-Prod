@@ -8,8 +8,33 @@ const {
   runMonthlyBillGeneration
 } = require('../services/billingService');
 
+function installDeterministicClock(isoString) {
+  const RealDate = global.Date;
+  const fixedMs = new RealDate(isoString).getTime();
+
+  class MockDate extends RealDate {
+    constructor(...args) {
+      if (args.length === 0) {
+        super(fixedMs);
+      } else {
+        super(...args);
+      }
+    }
+    static now() {
+      return fixedMs;
+    }
+  }
+
+  global.Date = MockDate;
+  return () => {
+    global.Date = RealDate;
+  };
+}
+
 async function runTests() {
   console.log('=== Running Advance Bill & Subscription Modification Test Suite ===\n');
+  const restoreClock = installDeterministicClock('2026-11-02T10:00:00+05:30');
+  try {
 
   // Find an active product
   const product = await db.prepare('SELECT * FROM products WHERE is_active = 1 LIMIT 1').get();
@@ -168,6 +193,9 @@ async function runTests() {
   console.log('\n================================================================');
   console.log(' ALL ADVANCE BILL SUBSCRIPTION MODIFICATION TESTS PASSED! ✓');
   console.log('================================================================\n');
+  } finally {
+    restoreClock();
+  }
 }
 
 runTests().catch(err => {

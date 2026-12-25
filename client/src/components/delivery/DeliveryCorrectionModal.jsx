@@ -9,10 +9,7 @@ import {
   Lock,
   Minus,
   Plus,
-  RotateCcw,
-  ShieldAlert,
-  Sparkles,
-  XCircle
+  Sparkles
 } from 'lucide-react';
 
 export default function DeliveryCorrectionModal({ isOpen, onClose, delivery, onSaveSuccess }) {
@@ -23,18 +20,6 @@ export default function DeliveryCorrectionModal({ isOpen, onClose, delivery, onS
   const [checkingSafety, setCheckingSafety] = useState(false);
   const [safetyInfo, setSafetyInfo] = useState(null);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (isOpen && delivery) {
-      const initQty = delivery.quantity ?? 1;
-      setCorrectedQty(initQty);
-      setNewStatus(delivery.status === 'SKIPPED' || initQty === 0 ? 'SKIPPED' : 'DELIVERED');
-      setReason('');
-      setError('');
-      setSafetyInfo(null);
-      checkSafety(delivery.id);
-    }
-  }, [isOpen, delivery]);
 
   const checkSafety = async (deliveryId) => {
     try {
@@ -48,6 +33,18 @@ export default function DeliveryCorrectionModal({ isOpen, onClose, delivery, onS
       setCheckingSafety(false);
     }
   };
+
+  useEffect(() => {
+    if (isOpen && delivery) {
+      const initQty = delivery.quantity ?? 1;
+      setCorrectedQty(initQty);
+      setNewStatus(delivery.status === 'SKIPPED' || initQty === 0 ? 'SKIPPED' : 'DELIVERED');
+      setReason('');
+      setError('');
+      setSafetyInfo(null);
+      checkSafety(delivery.id);
+    }
+  }, [isOpen, delivery]);
 
   if (!isOpen || !delivery) return null;
 

@@ -2,11 +2,6 @@ const express = require('express');
 const router = express.Router();
 const db = require('../config/db');
 const { requireAdmin } = require('../middleware/auth');
-const {
-  generateAdvanceBillForPrepaidCustomer,
-  generatePostpaidBill,
-  runMonthlyBillGeneration
-} = require('../services/billingService');
 
 // Get bills (Admin only - filtered by month, customer_id, status, billing_type)
 router.get('/', requireAdmin, async (req, res) => {
@@ -219,9 +214,9 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
       const perDayQty = Number(it.quantity_per_day || it.quantity || 1);
       const tQty = Number(it.total_quantity || it.totalQty || (perDayQty * daysCount) || 1);
       const vLabel = it.variant_label || it.variant_snapshot || it.variantLabel || 'Pkt';
-      const subtotal = Number(it.product_subtotal ?? it.milkSubtotal ?? (uPrice * tQty) ?? 0);
-      const delCharge = Number(it.delivery_charges_total ?? it.deliveryChargeTotal ?? 0);
-      const lTotal = Number(it.total_line_amount ?? it.lineTotal ?? (subtotal + delCharge) ?? 0);
+      const subtotal = Number(it.product_subtotal ?? it.milkSubtotal ?? (uPrice * tQty)) || 0;
+      const delCharge = Number(it.delivery_charges_total ?? it.deliveryChargeTotal ?? 0) || 0;
+      const lTotal = Number(it.total_line_amount ?? it.lineTotal ?? (subtotal + delCharge)) || 0;
       const dChargeType = it.delivery_charge_type || it.deliveryChargeType || 'MILK_RULE';
       const fDelCharge = Number(it.fixed_delivery_charge ?? it.fixedDeliveryCharge ?? 0) || 0;
       const uVol = Number(it.unit_volume_litres ?? it.unitVolumeLitres) || 0.5;
@@ -754,9 +749,9 @@ router.get('/:id', requireAdmin, async (req, res) => {
       const perDayQty = Number(it.quantity_per_day || it.quantity || 1);
       const tQty = Number(it.total_quantity || it.totalQty || (perDayQty * daysCount) || 1);
       const vLabel = it.variant_label || it.variant_snapshot || it.variantLabel || 'Pkt';
-      const subtotal = Number(it.product_subtotal ?? it.milkSubtotal ?? (uPrice * tQty) ?? 0);
-      const delCharge = Number(it.delivery_charges_total ?? it.deliveryChargeTotal ?? 0);
-      const lTotal = Number(it.total_line_amount ?? it.lineTotal ?? (subtotal + delCharge) ?? 0);
+      const subtotal = Number(it.product_subtotal ?? it.milkSubtotal ?? (uPrice * tQty)) || 0;
+      const delCharge = Number(it.delivery_charges_total ?? it.deliveryChargeTotal ?? 0) || 0;
+      const lTotal = Number(it.total_line_amount ?? it.lineTotal ?? (subtotal + delCharge)) || 0;
       const dChargeType = it.delivery_charge_type || it.deliveryChargeType || 'MILK_RULE';
       const fDelCharge = Number(it.fixed_delivery_charge ?? it.fixedDeliveryCharge ?? 0) || 0;
       const uVol = Number(it.unit_volume_litres ?? it.unitVolumeLitres) || 0.5;

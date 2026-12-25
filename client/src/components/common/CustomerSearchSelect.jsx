@@ -85,20 +85,6 @@ export default function CustomerSearchSelect({
     }, 50);
   };
 
-  const handleClearSelected = (e) => {
-    e.stopPropagation();
-    if (onChange) {
-      onChange('', null);
-    }
-    setSearchQuery('');
-    setIsOpen(true);
-    setTimeout(() => {
-      if (inputRef.current) {
-        inputRef.current.focus();
-      }
-    }, 50);
-  };
-
   return (
     <div ref={containerRef} style={{ position: 'relative', width: '100%' }}>
       {/* Hidden input for HTML form validation */}

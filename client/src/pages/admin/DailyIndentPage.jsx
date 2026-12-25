@@ -1,22 +1,17 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { api } from '../../api/client';
-import { getLocalDateString, formatDisplayDate } from '../../utils/dateUtils';
+import { getLocalDateString } from '../../utils/dateUtils';
 import {
-  Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
   Plus,
   Minus,
   Save,
   CheckCircle2,
-  Package,
   Search,
   ArrowLeft,
   Edit3,
-  TrendingUp,
-  Boxes,
   ChevronRight as ChevronRightIcon,
-  DollarSign,
   X
 } from 'lucide-react';
 
@@ -57,8 +52,8 @@ export default function DailyIndentPage() {
   // Data states
   const [calendarData, setCalendarData] = useState(null);
   const [dailySummary, setDailySummary] = useState(null);
-  const [activeRoutes, setActiveRoutes] = useState([]);
-  const [currentIndent, setCurrentIndent] = useState(null);
+  const [, setActiveRoutes] = useState([]);
+  const [, setCurrentIndent] = useState(null);
   const [indentItems, setIndentItems] = useState([]);
 
   // Search & Filter states across views
@@ -73,7 +68,7 @@ export default function DailyIndentPage() {
   const [notes, setNotes] = useState('');
 
   // Loading & notification
-  const [loading, setLoading] = useState(true);
+  const [, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
 
@@ -94,11 +89,6 @@ export default function DailyIndentPage() {
     if (!selectedDate.startsWith(newMonthStr)) {
       setSelectedDate(`${newMonthStr}-01`);
     }
-  };
-
-  const handleGoToToday = () => {
-    setActiveMonthStr(todayStr.substring(0, 7));
-    setSelectedDate(todayStr);
   };
 
   // Fetch Calendar and Daily Summary

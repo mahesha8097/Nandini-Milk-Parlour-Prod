@@ -12,18 +12,12 @@ import {
   Calendar,
   PlusCircle,
   RefreshCw,
-  Clock,
-  CheckCircle2,
-  XCircle,
   ShoppingBag,
   Truck,
   Receipt,
   CalendarRange,
   BarChart3,
-  Layers,
-  ArrowUpRight,
-  Percent,
-  Check
+  Layers
 } from 'lucide-react';
 
 const formatMoneyINR = (val) => {

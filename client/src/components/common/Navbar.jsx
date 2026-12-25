@@ -1,6 +1,6 @@
 import React from 'react';
 import { useAuth } from '../../context/AuthContext';
-import { Menu, LogOut, User, Shield, Truck } from 'lucide-react';
+import { Menu, LogOut, Shield, Truck } from 'lucide-react';
 
 export default function Navbar({ onToggleSidebar }) {
   const { user, logout } = useAuth();

@@ -5,8 +5,6 @@ import EmptyState from '../../components/common/EmptyState';
 import {
   Wallet,
   PlusCircle,
-  Calendar,
-  Filter,
   RefreshCw,
   Trash2,
   Tag

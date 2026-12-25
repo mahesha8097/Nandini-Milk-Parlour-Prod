@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../config/db');
-const { requireAdmin, verifyToken } = require('../middleware/auth');
+const { verifyToken } = require('../middleware/auth');
 const { calculateDeliveryChargesForCustomerDay } = require('../services/deliveryChargeService');
 const { getLocalDateString } = require('../utils/dateUtils');
 const { compareCustomersByFlatAndBlock } = require('../utils/flatSort');
@@ -17,8 +17,6 @@ const {
   getDeliveryBoyAssignedRouteIds
 } = require('../services/routeAuthService');
 const {
-  deductCouponsForDelivery,
-  revertCouponsForDelivery,
   syncCouponsForDelivery,
   getDeliveryUnitVolumeLitres,
   withCustomerCouponTxLock

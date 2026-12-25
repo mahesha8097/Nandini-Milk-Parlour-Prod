@@ -10,40 +10,35 @@ import {
   RefreshCw,
   BookOpen,
   ArrowDownLeft,
-  ArrowUpRight,
   User,
   Phone,
   Building2,
-  DollarSign,
   History,
   Sliders,
   X,
-  FileSpreadsheet,
   Edit,
   Trash2,
   Milk,
-  Check,
-  Filter,
   MessageCircle
 } from 'lucide-react';
 import CustomerSearchSelect from '../../components/common/CustomerSearchSelect';
-import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp, formatShortDate, formatMonthName } from '../../utils/whatsappMessageHelper';
+import { buildWhatsAppBillingMessage, openWhatsApp, formatShortDate, formatMonthName } from '../../utils/whatsappMessageHelper';
 
-export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
+export default function CouponsPage({ initialCustomerId = null }) {
   const [activeTab, setActiveTab] = useState('CUSTOMERS'); // 'CUSTOMERS' or 'BOOKS'
   const [loading, setLoading] = useState(true);
   const [booksLoading, setBooksLoading] = useState(false);
   const [reconciling, setReconciling] = useState(false);
 
   // Month-end report data
-  const [summaryData, setSummaryData] = useState({
+  const [summaryData, setSummaryData] = useState(() => ({
     targetMonth: new Date().toISOString().slice(0, 7),
     totalCouponCustomers: 0,
     totalRemainingCoupons: 0,
     totalUsedThisMonth: 0,
     report: []
-  });
-  const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7));
+  }));
+  const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL'); // ALL, ACTIVE, LOW, EXHAUSTED
 
@@ -69,7 +64,7 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
   const [historyLoading, setHistoryLoading] = useState(false);
 
   // Form states
-  const [issueForm, setIssueForm] = useState({
+  const [issueForm, setIssueForm] = useState(() => ({
     customer_id: '',
     product_id: '',
     book_number: '',
@@ -80,7 +75,7 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
     notes: '',
     is_leftover: false,
     recover_pending: false
-  });
+  }));
 
   const [editBookForm, setEditBookForm] = useState({
     id: null,
@@ -106,22 +101,6 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
 
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState({ type: '', text: '' });
-
-  useEffect(() => {
-    fetchSummary();
-    fetchCustomers();
-    fetchProducts();
-    fetchBooks();
-  }, [selectedMonth]);
-
-  useEffect(() => {
-    if (initialCustomerId && allCustomers.length > 0) {
-      const target = allCustomers.find(c => c.id === parseInt(initialCustomerId, 10));
-      if (target) {
-        handleOpenIssueModal(target);
-      }
-    }
-  }, [initialCustomerId, allCustomers]);
 
   const fetchSummary = async () => {
     try {
@@ -165,6 +144,13 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
       setBooksLoading(false);
     }
   };
+
+  useEffect(() => {
+    fetchSummary();
+    fetchCustomers();
+    fetchProducts();
+    fetchBooks();
+  }, [selectedMonth]);
 
   const fetchCustomerHistory = async (customerId) => {
     try {
@@ -330,6 +316,15 @@ export default function CouponsPage({ onNavigate, initialCustomerId = null }) {
 
     openWhatsApp(phone, msg);
   };
+
+  useEffect(() => {
+    if (initialCustomerId && allCustomers.length > 0) {
+      const target = allCustomers.find(c => c.id === parseInt(initialCustomerId, 10));
+      if (target) {
+        handleOpenIssueModal(target);
+      }
+    }
+  }, [initialCustomerId, allCustomers]);
 
   const handleOpenEditModal = (book) => {
     setEditBookForm({

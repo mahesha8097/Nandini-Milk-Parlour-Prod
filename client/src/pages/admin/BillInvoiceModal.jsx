@@ -167,7 +167,7 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
       invoiceBlobRef.current = null;
       cachedInvoiceKeyRef.current = '';
       setCopiedBlob(null);
-      const res = await api.post(`/bills/${billId}/regenerate`, { billingBasis: basis });
+      await api.post(`/bills/${billId}/regenerate`, { billingBasis: basis });
       const basisDesc = basis === 'DELIVERIES' ? 'using actual deliveries marked till today' : 'successfully';
       setSuccessMsg(`Invoice recalculated ${basisDesc}!`);
       await fetchBill();
@@ -212,7 +212,6 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
   const remainingAdvance = bill.customer_advance_balance !== undefined ? (Number(bill.customer_advance_balance) || 0) : 0;
   const totalAdvancePaid = parseFloat((remainingAdvance + advanceAdjusted).toFixed(2));
   const hasAdvance = totalAdvancePaid > 0 || advanceAdjusted > 0 || isPrepaidBill;
-  const currentPending = bill.customer_pending_balance !== undefined ? (Number(bill.customer_pending_balance) || 0) : (previousDue + netPayable);
   const unpaidBillPortion = Math.max(0, parseFloat((netPayable - paidAmount).toFixed(2)));
   const totalAmountToPay = Math.max(0, parseFloat((unpaidBillPortion + (previousDue || 0)).toFixed(2)));
   const isFullyPaid = (bill.status === 'PAID' || bill.status === 'ADVANCE_PAID') && totalAmountToPay === 0;
@@ -413,9 +412,10 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
     }
 
     // Save phone to customer if it wasn't saved before
-    if (bill.customer_id && (!bill.customer_phone || bill.customer_phone !== cleanPhone.slice(-10))) {
-      api.put(`/customers/${bill.customer_id}`, { phone: cleanPhone.slice(-10) }).catch(e => console.warn('Saved phone update note:', e));
-      bill.customer_phone = cleanPhone.slice(-10);
+    const normalizedPhone = cleanPhone.slice(-10);
+    if (bill.customer_id && (!bill.customer_phone || bill.customer_phone !== normalizedPhone)) {
+      api.put(`/customers/${bill.customer_id}`, { phone: normalizedPhone }).catch(e => console.warn('Saved phone update note:', e));
+      setData((prev) => prev ? { ...prev, bill: { ...(prev.bill || {}), customer_phone: normalizedPhone } } : prev);
     }
 
     const hostOrigin = (window.location.origin && !window.location.origin.includes('localhost'))
@@ -1043,7 +1043,7 @@ maxWidth = "480px"
                 new ClipboardItem({ 'image/png': copiedBlob })
               ]);
               setToastMsg('📋 Invoice picture copied to clipboard again!');
-            } catch (e) {
+            } catch {
               alert('Could not copy to clipboard. Please use Download Picture.');
             }
           }}

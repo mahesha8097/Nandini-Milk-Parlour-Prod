@@ -2,12 +2,11 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { api } from '../../api/client';
 import html2canvas from 'html2canvas';
 import { saveCanvasAsPdf } from '../../utils/invoicePdfHelper';
-import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
+import { buildWhatsAppBillingMessage, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
 import {
   RotateCcw,
   Printer,
   User,
-  Package,
   Plus,
   Minus,
   Edit3,
@@ -22,10 +21,6 @@ import {
   Sparkles,
   Search,
   X,
-  ChevronDown,
-  Building2,
-  MapPin,
-  Route as RouteIcon,
   FileSpreadsheet,
   Copy,
   FileText
@@ -52,7 +47,7 @@ export const parseCustomDays = (customDays) => {
     try {
       const parsed = JSON.parse(customDays);
       if (Array.isArray(parsed)) return parsed.map(Number).filter(n => !isNaN(n));
-    } catch (e) { }
+    } catch { /* ignore invalid JSON */ }
 
     const parts = customDays.split(',').map(s => s.trim().toUpperCase());
     const dayMap = {
@@ -73,7 +68,7 @@ export const parseCustomDays = (customDays) => {
   return null;
 };
 
-export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, onNavigate, isModal = false }) {
+export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, isModal = false }) {
   const [customers, setCustomers] = useState([]);
   const [products, setProducts] = useState([]);
   const [businessProfile, setBusinessProfile] = useState({});
@@ -442,7 +437,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
           if (pid) ids.add(pid);
         });
       }
-    } catch (e) {}
+    } catch { /* ignore */ }
     return ids;
   };
 
@@ -491,7 +486,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
           dayQuantities: {}
         })));
       }
-    } catch (e) {}
+    } catch { /* ignore */ }
   };
 
   const loadCustomerMonthBills = (cust, prodList, yearMonth) => {
@@ -2845,7 +2840,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, on
                       new ClipboardItem({ 'image/png': copiedBlob })
                     ]);
                     setToastMsg('📋 Invoice picture copied to clipboard again!');
-                  } catch (e) {
+                  } catch {
                     alert('Could not copy to clipboard. Please use Download Picture.');
                   }
                 }}

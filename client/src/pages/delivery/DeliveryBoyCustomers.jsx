@@ -3,7 +3,7 @@ import { api } from '../../api/client';
 import EmptyState from '../../components/common/EmptyState';
 import Modal from '../../components/common/Modal';
 import CustomerSubscriptionsManager from '../../components/subscription/CustomerSubscriptionsManager';
-import { Users, Phone, MapPin, Search, RefreshCw, Calendar, Edit3 } from 'lucide-react';
+import { Users, Phone, MapPin, Search, RefreshCw, Edit3 } from 'lucide-react';
 
 export default function DeliveryBoyCustomers() {
   const [customers, setCustomers] = useState([]);

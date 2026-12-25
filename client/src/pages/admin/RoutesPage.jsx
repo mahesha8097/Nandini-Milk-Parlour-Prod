@@ -19,23 +19,17 @@ import {
   ChevronRight,
   Eye,
   Phone,
-  CheckCircle2,
-  XCircle,
-  AlertCircle,
   Sparkles,
-  Layers,
-  ArrowRight,
   Plus,
   X,
-  UserCheck,
   ArrowRightLeft
 } from 'lucide-react';
 
-export default function RoutesPage({ onNavigate }) {
+export default function RoutesPage() {
   const [routes, setRoutes] = useState([]);
   const [deliveryBoys, setDeliveryBoys] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [, setError] = useState('');
   const [toastMessage, setToastMessage] = useState('');
 
   // Search & Filter
@@ -46,7 +40,7 @@ export default function RoutesPage({ onNavigate }) {
   // Route Detail / Manage View
   const [selectedRouteId, setSelectedRouteId] = useState(null);
   const [selectedRouteDetail, setSelectedRouteDetail] = useState(null);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const [, setDetailLoading] = useState(false);
 
   // Expanded Zone for Customers View inside Route Details
   const [expandedZoneId, setExpandedZoneId] = useState(null);
@@ -60,7 +54,6 @@ export default function RoutesPage({ onNavigate }) {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isAddZonesModalOpen, setIsAddZonesModalOpen] = useState(false);
-  const [isAssignDboyModalOpen, setIsAssignDboyModalOpen] = useState(false);
 
   // Form states
   const [createForm, setCreateForm] = useState({ name: '', description: '', delivery_boy_id: '', status: 'ACTIVE' });

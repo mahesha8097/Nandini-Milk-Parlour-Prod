@@ -10,13 +10,11 @@ import {
   AlertCircle,
   Save,
   QrCode,
-  FileText,
   Upload,
   Trash2,
   PenTool,
   Image as ImageIcon,
-  Milk,
-  RefreshCw
+  Milk
 } from 'lucide-react';
 
 export default function AdminProfilePage() {
@@ -48,7 +46,7 @@ export default function AdminProfilePage() {
     confirmPassword: ''
   });
 
-  const [loading, setLoading] = useState(true);
+  const [, setLoading] = useState(true);
   const [profileSuccess, setProfileSuccess] = useState('');
   const [profileError, setProfileError] = useState('');
   const [passwordSuccess, setPasswordSuccess] = useState('');
@@ -89,7 +87,7 @@ export default function AdminProfilePage() {
           incharge_name: res.incharge_name || ''
         });
       }
-    } catch (err) {
+    } catch {
       setProfileError('Failed to load business profile.');
     } finally {
       setLoading(false);
@@ -145,7 +143,7 @@ export default function AdminProfilePage() {
       setProfile(updated);
       await api.put('/profile', updated);
       setProfileSuccess('Business logo removed.');
-    } catch (err) {
+    } catch {
       setProfileError('Failed to remove business logo.');
     }
   };
@@ -226,7 +224,7 @@ export default function AdminProfilePage() {
       setProfile(updated);
       await api.put('/profile', updated);
       setProfileSuccess('Signature removed.');
-    } catch (err) {
+    } catch {
       setProfileError('Failed to remove signature.');
     }
   };
@@ -237,7 +235,7 @@ export default function AdminProfilePage() {
       setProfile(updated);
       await api.put('/profile', updated);
       setProfileSuccess('UPI QR code removed.');
-    } catch (err) {
+    } catch {
       setProfileError('Failed to remove UPI QR code.');
     }
   };

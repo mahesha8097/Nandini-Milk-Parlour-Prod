@@ -290,7 +290,7 @@ export default function CustomerProfileModal({
     if (!profile?.deliveries || !weeklyDates.startDate || !weeklyDates.endDate) return null;
     const start = weeklyDates.startDate;
     const end = weeklyDates.endDate;
-    const matching = profile.deliveries.filter(d => 
+    const matching = profile.deliveries.filter(d =>
       d.delivery_date >= start && d.delivery_date <= end && (d.status === 'DELIVERED' || Number(d.delivered_quantity) > 0)
     );
     const totalQty = matching.reduce((sum, d) => sum + (parseFloat(d.delivered_quantity) || 0), 0);
@@ -511,19 +511,19 @@ export default function CustomerProfileModal({
       } else {
         const payload = subItems.length > 1
           ? {
-              items: subItems.map(it => ({
-                product_id: it.product_id,
-                quantity: parseInt(it.quantity) || 1,
-                start_date: subForm.start_date,
-                frequency: 'DAILY'
-              }))
-            }
+            items: subItems.map(it => ({
+              product_id: it.product_id,
+              quantity: parseInt(it.quantity) || 1,
+              start_date: subForm.start_date,
+              frequency: 'DAILY'
+            }))
+          }
           : {
-              product_id: subItems[0]?.product_id || subForm.product_id,
-              quantity: parseInt(subItems[0]?.quantity || subForm.quantity) || 1,
-              frequency: 'DAILY',
-              start_date: subForm.start_date
-            };
+            product_id: subItems[0]?.product_id || subForm.product_id,
+            quantity: parseInt(subItems[0]?.quantity || subForm.quantity) || 1,
+            frequency: 'DAILY',
+            start_date: subForm.start_date
+          };
         await api.post(`/customers/${customerId}/subscriptions`, payload);
       }
       setShowAddSub(false);
@@ -715,7 +715,7 @@ export default function CustomerProfileModal({
               {customer.billing_type === 'PREPAID' ? (
                 <div>
                   <div style={{ fontSize: '1.25rem', fontWeight: '800', color: (Number(customer.advance_balance || 0) - Number(customer.delivered_milk_price || 0)) < 0 ? '#dc2626' : '#16a34a', marginTop: '2px' }}>
-                    {(Number(customer.advance_balance || 0) - Number(customer.delivered_milk_price || 0)) < 0 
+                    {(Number(customer.advance_balance || 0) - Number(customer.delivered_milk_price || 0)) < 0
                       ? `₹${formatMoney(Math.abs(Number(customer.advance_balance || 0) - Number(customer.delivered_milk_price || 0)))}`
                       : '₹0.00'}
                   </div>
@@ -1363,8 +1363,8 @@ export default function CustomerProfileModal({
                         {couponLoading
                           ? 'Saving...'
                           : couponForm.is_leftover
-                          ? `Record ${couponForm.total_coupons || 0} Leftover Coupons (₹0)`
-                          : 'Issue Book & Add Coupons'}
+                            ? `Record ${couponForm.total_coupons || 0} Leftover Coupons (₹0)`
+                            : 'Issue Book & Add Coupons'}
                       </button>
                     </div>
                   </form>
@@ -1425,115 +1425,115 @@ export default function CustomerProfileModal({
                 const archivedCount = allCustBooks.filter((b) => Boolean(b.is_archived)).length;
                 const displayedCustBooks = showArchivedBooks ? allCustBooks : allCustBooks.filter((b) => !b.is_archived);
                 return (
-                <>
-                  {archivedCount > 0 && (
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', padding: '6px 10px', background: '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '0.78rem' }}>
-                      <span style={{ color: 'var(--text-secondary)' }}>
-                        {showArchivedBooks
-                          ? `Showing all ${allCustBooks.length} books (including ${archivedCount} archived exhausted book${archivedCount > 1 ? 's' : ''})`
-                          : `Hiding ${archivedCount} exhausted book${archivedCount > 1 ? 's' : ''} (>7 days after renewal)`}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowArchivedBooks((v) => !v)}
-                        className="btn btn-outline btn-sm"
-                        style={{ padding: '3px 9px', fontSize: '0.74rem' }}
-                      >
-                        {showArchivedBooks ? 'Hide Archived' : `Show Archived (${archivedCount})`}
-                      </button>
-                    </div>
-                  )}
-                  <div className="table-container desktop-only">
-                    <table className="custom-table">
-                      <thead>
-                        <tr>
-                          <th>Book #</th>
-                          <th>Issue Date</th>
-                          <th>Total Coupons</th>
-                          <th>Used</th>
-                          <th>Remaining</th>
-                          <th>Price Paid</th>
-                          <th>Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {displayedCustBooks.map((b) => (
-                          <tr key={b.id}>
-                            <td style={{ fontWeight: '700', color: 'var(--primary)' }}>
-                              {b.book_number}
-                              {b.notes && (
-                                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '400' }}>
-                                  {b.notes}
-                                </div>
-                              )}
-                            </td>
-                            <td>{b.issue_date}</td>
-                            <td><span style={{ fontWeight: '700' }}>{b.total_coupons}</span></td>
-                            <td style={{ color: '#dc2626', fontWeight: '700' }}>{b.used_coupons}</td>
-                            <td>
-                              <span style={{
-                                fontWeight: '800',
-                                color: b.remaining_coupons > 0 ? '#16a34a' : 'var(--text-muted)',
-                                background: b.remaining_coupons > 0 ? '#f0fdf4' : '#f1f5f9',
-                                padding: '2px 8px',
-                                borderRadius: '6px'
-                              }}>
-                                {b.remaining_coupons} left
-                              </span>
-                            </td>
-                            <td style={{ fontWeight: '700' }}>
-                              {(!b.price_paid || parseFloat(b.price_paid) === 0) ? (
-                                <span style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '3px',
-                                  padding: '2px 6px',
-                                  borderRadius: '4px',
-                                  fontSize: '0.75rem',
-                                  fontWeight: '600',
-                                  background: '#ecfdf5',
-                                  color: '#047857',
-                                  border: '1px solid #a7f3d0'
-                                }}>
-                                  🎟️ Pre-App (₹0)
-                                </span>
-                              ) : (
-                                `₹${parseFloat(b.price_paid).toFixed(2)}`
-                              )}
-                            </td>
-                            <td>
-                              <span className={`badge ${b.status === 'ACTIVE' ? 'badge-success' : 'badge-gray'}`}>
-                                {b.status}
-                              </span>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  <div className="mobile-only mobile-card-list">
-                    {displayedCustBooks.map((b) => (
-                      <div key={b.id} className="mobile-data-card" style={{ padding: '12px' }}>
-                        <div className="mobile-card-header">
-                          <div>
-                            <span style={{ fontWeight: '800', color: 'var(--primary)', fontFamily: 'monospace', fontSize: '0.82rem' }}>{b.book_number}</span>
-                            <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Issued: {b.issue_date}</div>
-                          </div>
-                          <span className={`badge ${b.status === 'ACTIVE' ? 'badge-success' : 'badge-gray'}`}>
-                            {b.status}
-                          </span>
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px', background: '#f8fafc', borderRadius: '8px', fontSize: '0.8rem', marginTop: '6px' }}>
-                          <div>Total: <strong>{b.total_coupons}</strong></div>
-                          <div style={{ color: '#dc2626' }}>Used: <strong>{b.used_coupons}</strong></div>
-                          <div style={{ color: '#166534' }}>Left: <strong>{b.remaining_coupons}</strong></div>
-                          <div>Paid: <strong>{(!b.price_paid || parseFloat(b.price_paid) === 0) ? '₹0 (Pre-App)' : `₹${parseFloat(b.price_paid).toFixed(2)}`}</strong></div>
-                        </div>
+                  <>
+                    {archivedCount > 0 && (
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', padding: '6px 10px', background: '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '0.78rem' }}>
+                        <span style={{ color: 'var(--text-secondary)' }}>
+                          {showArchivedBooks
+                            ? `Showing all ${allCustBooks.length} books (including ${archivedCount} archived exhausted book${archivedCount > 1 ? 's' : ''})`
+                            : `Hiding ${archivedCount} exhausted book${archivedCount > 1 ? 's' : ''} (>7 days after renewal)`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowArchivedBooks((v) => !v)}
+                          className="btn btn-outline btn-sm"
+                          style={{ padding: '3px 9px', fontSize: '0.74rem' }}
+                        >
+                          {showArchivedBooks ? 'Hide Archived' : `Show Archived (${archivedCount})`}
+                        </button>
                       </div>
-                    ))}
-                  </div>
-                </>
+                    )}
+                    <div className="table-container desktop-only">
+                      <table className="custom-table">
+                        <thead>
+                          <tr>
+                            <th>Book #</th>
+                            <th>Issue Date</th>
+                            <th>Total Coupons</th>
+                            <th>Used</th>
+                            <th>Remaining</th>
+                            <th>Price Paid</th>
+                            <th>Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {displayedCustBooks.map((b) => (
+                            <tr key={b.id}>
+                              <td style={{ fontWeight: '700', color: 'var(--primary)' }}>
+                                {b.book_number}
+                                {b.notes && (
+                                  <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '400' }}>
+                                    {b.notes}
+                                  </div>
+                                )}
+                              </td>
+                              <td>{b.issue_date}</td>
+                              <td><span style={{ fontWeight: '700' }}>{b.total_coupons}</span></td>
+                              <td style={{ color: '#dc2626', fontWeight: '700' }}>{b.used_coupons}</td>
+                              <td>
+                                <span style={{
+                                  fontWeight: '800',
+                                  color: b.remaining_coupons > 0 ? '#16a34a' : 'var(--text-muted)',
+                                  background: b.remaining_coupons > 0 ? '#f0fdf4' : '#f1f5f9',
+                                  padding: '2px 8px',
+                                  borderRadius: '6px'
+                                }}>
+                                  {b.remaining_coupons} left
+                                </span>
+                              </td>
+                              <td style={{ fontWeight: '700' }}>
+                                {(!b.price_paid || parseFloat(b.price_paid) === 0) ? (
+                                  <span style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '3px',
+                                    padding: '2px 6px',
+                                    borderRadius: '4px',
+                                    fontSize: '0.75rem',
+                                    fontWeight: '600',
+                                    background: '#ecfdf5',
+                                    color: '#047857',
+                                    border: '1px solid #a7f3d0'
+                                  }}>
+                                    🎟️ Pre-App (₹0)
+                                  </span>
+                                ) : (
+                                  `₹${parseFloat(b.price_paid).toFixed(2)}`
+                                )}
+                              </td>
+                              <td>
+                                <span className={`badge ${b.status === 'ACTIVE' ? 'badge-success' : 'badge-gray'}`}>
+                                  {b.status}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="mobile-only mobile-card-list">
+                      {displayedCustBooks.map((b) => (
+                        <div key={b.id} className="mobile-data-card" style={{ padding: '12px' }}>
+                          <div className="mobile-card-header">
+                            <div>
+                              <span style={{ fontWeight: '800', color: 'var(--primary)', fontFamily: 'monospace', fontSize: '0.82rem' }}>{b.book_number}</span>
+                              <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>Issued: {b.issue_date}</div>
+                            </div>
+                            <span className={`badge ${b.status === 'ACTIVE' ? 'badge-success' : 'badge-gray'}`}>
+                              {b.status}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px', background: '#f8fafc', borderRadius: '8px', fontSize: '0.8rem', marginTop: '6px' }}>
+                            <div>Total: <strong>{b.total_coupons}</strong></div>
+                            <div style={{ color: '#dc2626' }}>Used: <strong>{b.used_coupons}</strong></div>
+                            <div style={{ color: '#166534' }}>Left: <strong>{b.remaining_coupons}</strong></div>
+                            <div>Paid: <strong>{(!b.price_paid || parseFloat(b.price_paid) === 0) ? '₹0 (Pre-App)' : `₹${parseFloat(b.price_paid).toFixed(2)}`}</strong></div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </>
                 );
               })()}
 

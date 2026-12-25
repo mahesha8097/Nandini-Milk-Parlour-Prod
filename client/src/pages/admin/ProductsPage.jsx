@@ -9,8 +9,6 @@ import {
   CheckCircle2,
   XCircle,
   RefreshCw,
-  Tag,
-  ShieldAlert,
   Upload,
   Trash2,
   Image as ImageIcon,
@@ -66,7 +64,7 @@ export default function ProductsPage({ initialOpenAdd = false }) {
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [deleteHasDeliveries, setDeleteHasDeliveries] = useState(false);
-  const [deleteDeliveryCount, setDeleteDeliveryCount] = useState(0);
+  const [, setDeleteDeliveryCount] = useState(0);
   const [allowCascade, setAllowCascade] = useState(false);
   const [deleting, setDeleting] = useState(false);
 

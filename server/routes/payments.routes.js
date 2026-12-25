@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../config/db');
-const { requireAdmin, verifyToken } = require('../middleware/auth');
+const { requireAdmin } = require('../middleware/auth');
 const { 
   recordPaymentTransaction,
   updatePaymentTransaction,
