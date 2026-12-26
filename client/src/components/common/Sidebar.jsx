@@ -73,18 +73,13 @@ export default function Sidebar({ currentTab, setCurrentTab, isOpen, onClose }) 
       {/* Mobile Backdrop */}
       {isOpen && (
         <div
+          className="sidebar-backdrop"
           onClick={onClose}
-          style={{
-            position: 'fixed',
-            inset: 0,
-            background: 'rgba(0,0,0,0.5)',
-            zIndex: 49,
-            display: 'block'
-          }}
         />
       )}
 
       <aside
+        className={`app-sidebar ${isOpen ? 'open' : ''}`}
         style={{
           width: '260px',
           background: 'var(--bg-sidebar)',
@@ -173,7 +168,9 @@ export default function Sidebar({ currentTab, setCurrentTab, isOpen, onClose }) 
                     if (!e.ctrlKey && !e.metaKey && e.button === 0) {
                       e.preventDefault();
                       setCurrentTab(item.id);
-                      onClose();
+                      if (window.innerWidth <= 768) {
+                        onClose();
+                      }
                     }
                   }}
                   style={{

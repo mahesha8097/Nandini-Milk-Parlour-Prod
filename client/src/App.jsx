@@ -271,7 +271,7 @@ function MainApplication() {
   };
 
   return (
-    <div className="app-container">
+    <div className={`app-container ${sidebarOpen ? 'sidebar-open' : ''}`}>
       {/* Sidebar (Desktop & Mobile Drawer) */}
       <Sidebar
         currentTab={currentTab}
