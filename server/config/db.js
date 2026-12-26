@@ -1486,9 +1486,11 @@ if (isProduction && process.env.DATABASE_URL) {
       const hasRouteId = indentTableInfo.some(col => col.name === 'route_id');
       const hasShift = indentTableInfo.some(col => col.name === 'shift');
       const indentSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='daily_indents'").get()?.sql || '';
-      const needsMigration = !hasRouteId || !hasShift || (!indentSql.includes('UNIQUE(agent_id, indent_date, route_id, shift)') && indentSql.includes('UNIQUE(agent_id, indent_date)'));
+      const needsMigration = !hasRouteId || !hasShift || indentSql.includes('REFERENCES routes(id)') || (!indentSql.includes('UNIQUE(agent_id, indent_date, route_id, shift)') && indentSql.includes('UNIQUE(agent_id, indent_date)'));
 
       if (needsMigration) {
+        const routeSelect = hasRouteId ? "COALESCE(route_id, 1), COALESCE(route_name, 'Route 1')" : "1, 'Route 1'";
+        const shiftSelect = hasShift ? "COALESCE(shift, 'AM')" : "'AM'";
         db.exec('PRAGMA foreign_keys=OFF;');
         db.exec('BEGIN TRANSACTION;');
         db.exec(`
@@ -1525,7 +1527,7 @@ if (isProduction && process.env.DATABASE_URL) {
           )
           SELECT 
             id, COALESCE(agent_id, 1), indent_date,
-            1, 'Route 1', 'AM',
+            ${routeSelect}, ${shiftSelect},
             invoice_no, supplier_name,
             crate_deposit_amount, other_charges, total_inward_amount, total_sales_amount,
             total_procurement_cost, total_margin_profit, total_damage_loss, total_missing_loss,

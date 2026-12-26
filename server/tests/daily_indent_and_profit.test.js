@@ -96,8 +96,66 @@ async function runTests() {
     console.log(`  Monthly Sales: ₹${summary.monthly.sales} | Monthly Net Profit: ₹${summary.monthly.netProfit}`);
     console.log('  ✓ Passed: Aggregations for Day, Week, and Month verified cleanly.\n');
 
-    // [TEST 5] Clean up test records
-    console.log('[TEST 5] Clean up test records');
+    // [TEST 5] Verify AM -> 151 and PM -> 144 Shift-to-Route Mapping
+    console.log('[TEST 5] Verify AM -> 151 and PM -> 144 shift-to-route enforcement');
+    await db.prepare('DELETE FROM business_profile WHERE agent_id = ?').run(testAgentId);
+    await db.prepare(`
+      INSERT INTO business_profile (agent_id, business_name, agent_route_am, agent_route_pm, incharge_name, updated_at)
+      VALUES (?, 'Shift Test Agency', '151', '144', 'Subhash', datetime('now', 'localtime'))
+    `).run(testAgentId);
+
+    const activeShiftRoutes = await indentService.getActiveRoutes(testAgentId);
+    assert.strictEqual(activeShiftRoutes.length, 2);
+    assert.strictEqual(activeShiftRoutes[0].id, 151);
+    assert.strictEqual(activeShiftRoutes[0].shift, 'AM');
+    assert.strictEqual(activeShiftRoutes[1].id, 144);
+    assert.strictEqual(activeShiftRoutes[1].shift, 'PM');
+
+    const shiftDate = '2026-11-05';
+    // Even if caller mistakenly passes route_id=151 for PM, backend must save under 144
+    const savedPmFrom151 = await indentService.saveOrUpdateIndent({
+      indent_date: shiftDate,
+      route_id: 151,
+      route_name: '151',
+      shift: 'PM',
+      items: [{ item_code: '[1]', product_name: 'TONED MILK 500ML', category: 'Milk', unit_label: '500 ml', inward_qty: 20, purchase_price: 25.65, selling_price: 27.00 }]
+    }, testAgentId);
+    assert.strictEqual(savedPmFrom151.indent.route_id, 144, 'PM indent must save under route 144');
+    assert.strictEqual(savedPmFrom151.indent.route_name, '144', 'PM indent route_name must be 144');
+    assert.strictEqual(savedPmFrom151.indent.shift, 'PM');
+
+    // Even if caller mistakenly passes route_id=144 for AM, backend must save under 151
+    const savedAmFrom144 = await indentService.saveOrUpdateIndent({
+      indent_date: shiftDate,
+      route_id: 144,
+      route_name: '144',
+      shift: 'AM',
+      items: [{ item_code: '[1]', product_name: 'TONED MILK 500ML', category: 'Milk', unit_label: '500 ml', inward_qty: 100, purchase_price: 25.65, selling_price: 27.00 }]
+    }, testAgentId);
+    assert.strictEqual(savedAmFrom144.indent.route_id, 151, 'AM indent must save under route 151');
+    assert.strictEqual(savedAmFrom144.indent.route_name, '151', 'AM indent route_name must be 151');
+    assert.strictEqual(savedAmFrom144.indent.shift, 'AM');
+
+    // Fetch PM even with route_id=151 returns route 144 indent
+    const fetchedPm = await indentService.getIndentByDate(shiftDate, testAgentId, 151, 'PM');
+    assert.strictEqual(fetchedPm.exists, true);
+    assert.strictEqual(fetchedPm.indent.route_id, 144);
+    assert.strictEqual(fetchedPm.items[0].inward_qty, 20);
+
+    // Calendar marks day SAVED once both AM (151) and PM (144) exist
+    const calCheck = await indentService.getMonthlyCalendar('2026-11', testAgentId);
+    const dayEntry = calCheck.days.find(d => d.date === shiftDate);
+    assert.ok(dayEntry, 'Calendar day entry must exist');
+    assert.strictEqual(dayEntry.totalSlots, 2, 'Two configured shift routes should expect 2 slots');
+    assert.strictEqual(dayEntry.filledSlots, 2, 'Both AM (151) and PM (144) slots must count as filled');
+    assert.strictEqual(dayEntry.status, 'SAVED', 'Day status must be SAVED');
+
+    // Clean up test business_profile
+    await db.prepare('DELETE FROM business_profile WHERE agent_id = ?').run(testAgentId);
+    console.log('  ✓ Passed: AM -> 151 and PM -> 144 enforcement + calendar slot verification.\n');
+
+    // [TEST 6] Clean up test records
+    console.log('[TEST 6] Clean up test records');
     await db.prepare('DELETE FROM daily_indents WHERE agent_id = ?').run(testAgentId);
     console.log('  ✓ Passed: Test data safely purged.\n');
 

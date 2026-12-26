@@ -13,6 +13,30 @@ function resolveNumericRouteId(rawVal, fallbackShift = 'AM') {
 }
 
 /**
+ * Resolves the effective route for a requested shift.
+ * When dedicated AM/PM routes are configured (e.g. AM -> 151, PM -> 144),
+ * each shift resolves to its designated route so PM indents never record under the AM route.
+ */
+function resolveTargetRouteForShift(activeRoutes, routeId, shift = 'AM') {
+  const normShift = (shift || 'AM').toUpperCase() === 'PM' ? 'PM' : 'AM';
+  const shiftBoundRoute = (activeRoutes || []).find(
+    r => (r.shift || '').toUpperCase() === normShift
+  );
+
+  let targetRoute = shiftBoundRoute || null;
+  if (!targetRoute && routeId) {
+    targetRoute = (activeRoutes || []).find(r => Number(r.id) === Number(routeId)) || null;
+  }
+  if (!targetRoute && activeRoutes && activeRoutes.length > 0) {
+    targetRoute = activeRoutes[0];
+  }
+
+  const targetRouteId = resolveNumericRouteId(targetRoute ? targetRoute.id : routeId, normShift);
+  const targetRouteName = targetRoute ? String(targetRoute.name).trim() : `Route ${targetRouteId}`;
+  return { normShift, shiftBoundRoute, targetRoute, targetRouteId, targetRouteName };
+}
+
+/**
  * Standard Nandini products template based on KMF / Mother Dairy Indent Invoice.
  */
 const DEFAULT_NANDINI_TEMPLATE = [
@@ -313,16 +337,7 @@ class IndentService {
     const indentDate = date || getLocalDateString();
     const activeRoutes = await this.getActiveRoutes(agentId);
 
-    let targetRoute = null;
-    if (routeId) {
-      targetRoute = activeRoutes.find(r => Number(r.id) === Number(routeId));
-    }
-    if (!targetRoute && activeRoutes.length > 0) {
-      targetRoute = activeRoutes[0];
-    }
-    const normShift = (shift || 'AM').toUpperCase() === 'PM' ? 'PM' : 'AM';
-    const targetRouteId = resolveNumericRouteId(targetRoute ? targetRoute.id : routeId, normShift);
-    const targetRouteName = targetRoute ? targetRoute.name : `Route ${targetRouteId}`;
+    const { normShift, targetRouteId, targetRouteName } = resolveTargetRouteForShift(activeRoutes, routeId, shift);
 
     const indentQuery = `
       SELECT * FROM daily_indents
@@ -330,13 +345,15 @@ class IndentService {
     `;
     let indent = await db.prepare(indentQuery).get(agentId, indentDate, targetRouteId, normShift);
 
-    // Backward-compatibility: if not found, check legacy record where route_id is NULL or shift is DEFAULT
+    // Backward-compatibility: if not found, check legacy record where route_id is NULL or matching route_id with same/unset shift
     if (!indent) {
       const legacy = await db.prepare(`
         SELECT * FROM daily_indents
         WHERE agent_id = ? AND indent_date = ? AND (route_id IS NULL OR route_id = ?)
-      `).get(agentId, indentDate, targetRouteId);
-      if (legacy && (legacy.shift === normShift || !legacy.shift)) {
+          AND (UPPER(COALESCE(shift, '')) = ? OR shift IS NULL OR shift = '')
+        ORDER BY CASE WHEN route_id = ? THEN 0 ELSE 1 END, id DESC
+      `).get(agentId, indentDate, targetRouteId, normShift, targetRouteId);
+      if (legacy) {
         indent = legacy;
       }
     }
@@ -407,16 +424,15 @@ class IndentService {
     }
 
     const activeRoutes = await this.getActiveRoutes(agentId);
-    let targetRoute = null;
-    if (route_id) {
-      targetRoute = activeRoutes.find(r => Number(r.id) === Number(route_id));
-    }
-    if (!targetRoute && activeRoutes.length > 0) {
-      targetRoute = activeRoutes[0];
-    }
-    const finalShift = (shift || 'AM').toUpperCase() === 'PM' ? 'PM' : 'AM';
-    const finalRouteId = resolveNumericRouteId(targetRoute ? targetRoute.id : route_id, finalShift);
-    const finalRouteName = (route_name || (targetRoute ? targetRoute.name : `Route ${finalRouteId}`)).trim();
+    const {
+      normShift: finalShift,
+      shiftBoundRoute,
+      targetRoute,
+      targetRouteId: finalRouteId
+    } = resolveTargetRouteForShift(activeRoutes, route_id, shift);
+    const finalRouteName = shiftBoundRoute
+      ? String(shiftBoundRoute.name).trim()
+      : (route_name || (targetRoute ? targetRoute.name : `Route ${finalRouteId}`)).trim();
 
     const depositAmt = Math.max(0, parseFloat(crate_deposit_amount) || 0);
     const otherAmt = Math.max(0, parseFloat(other_charges) || 0);
@@ -664,12 +680,18 @@ class IndentService {
       let daySelling = 0;
       let dayProfit = 0;
 
-      let totalSlots = activeRoutes.length * 2; // AM and PM for each route
+      let totalSlots = 0;
       let filledSlots = 0;
 
       const routeSummaries = activeRoutes.map(r => {
-        const amIndent = indentsMap.get(`${dateStr}_${r.id}_AM`);
-        const pmIndent = indentsMap.get(`${dateStr}_${r.id}_PM`);
+        const routeShift = (r.shift || '').toUpperCase();
+        const expectsAm = !routeShift || routeShift === 'AM';
+        const expectsPm = !routeShift || routeShift === 'PM';
+        if (expectsAm) totalSlots++;
+        if (expectsPm) totalSlots++;
+
+        const amIndent = expectsAm ? indentsMap.get(`${dateStr}_${r.id}_AM`) : null;
+        const pmIndent = expectsPm ? indentsMap.get(`${dateStr}_${r.id}_PM`) : null;
 
         if (amIndent) {
           filledSlots++;

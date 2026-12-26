@@ -52,7 +52,7 @@ export default function DailyIndentPage() {
   // Data states
   const [calendarData, setCalendarData] = useState(null);
   const [dailySummary, setDailySummary] = useState(null);
-  const [, setActiveRoutes] = useState([]);
+  const [activeRoutes, setActiveRoutes] = useState([]);
   const [, setCurrentIndent] = useState(null);
   const [indentItems, setIndentItems] = useState([]);
 
@@ -127,16 +127,33 @@ export default function DailyIndentPage() {
     });
   }, [activeMonthStr, selectedDate]);
 
+  // Resolve configured route for the selected shift (e.g. AM -> 151, PM -> 144)
+  const resolveRouteForShift = (targetShift, fallbackRoute = selectedRoute) => {
+    const normShift = (targetShift || 'AM').toUpperCase() === 'PM' ? 'PM' : 'AM';
+    const routesPool = activeRoutes.length > 0 ? activeRoutes : (calendarData?.activeRoutes || []);
+    const shiftRoute = routesPool.find((r) => (r.shift || '').toUpperCase() === normShift);
+    return shiftRoute || fallbackRoute || null;
+  };
+
   // Open Route & Shift Details
   const handleOpenRouteIndent = async (route, shift, mode = 'DETAILS') => {
-    setSelectedRoute(route);
+    const targetRoute = resolveRouteForShift(shift, route);
+    if (!targetRoute) return;
+    setSelectedRoute(targetRoute);
     setSelectedShift(shift);
     setLoading(true);
 
     try {
-      const res = await api.get(`/indents?date=${selectedDate}&route_id=${route.id}&shift=${shift}`);
+      const res = await api.get(`/indents?date=${selectedDate}&route_id=${targetRoute.id}&shift=${shift}`);
       if (res) {
         setCurrentIndent(res.indent || {});
+        if (res.indent?.route_id) {
+          setSelectedRoute((prev) => ({
+            ...(prev || {}),
+            id: res.indent.route_id,
+            name: res.indent.route_name || prev?.name || String(res.indent.route_id)
+          }));
+        }
         setInvoiceNo(res.indent?.invoice_no || '');
         setSupplierName(res.indent?.supplier_name || 'KMF / Nandini Mother Dairy');
         setNotes(res.indent?.notes || '');
@@ -249,7 +266,8 @@ export default function DailyIndentPage() {
 
   // Save Indent Handler
   const handleSaveIndent = async () => {
-    if (!selectedRoute) {
+    const targetRoute = resolveRouteForShift(selectedShift, selectedRoute);
+    if (!targetRoute) {
       showToast('Please select a route');
       return;
     }
@@ -258,8 +276,8 @@ export default function DailyIndentPage() {
       setSaving(true);
       await api.post('/indents', {
         indent_date: selectedDate,
-        route_id: selectedRoute.id,
-        route_name: selectedRoute.name,
+        route_id: targetRoute.id,
+        route_name: targetRoute.name,
         shift: selectedShift,
         invoice_no: invoiceNo,
         supplier_name: supplierName,
@@ -270,7 +288,8 @@ export default function DailyIndentPage() {
         items: indentItems
       });
 
-      showToast(`Saved indent for Route ${selectedRoute.name} (${selectedShift})!`);
+      setSelectedRoute(targetRoute);
+      showToast(`Saved indent for Route ${targetRoute.name} (${selectedShift})!`);
       await Promise.all([fetchCalendar(activeMonthStr), fetchDailySummary(selectedDate)]);
       setViewMode('DETAILS');
     } catch (err) {
@@ -956,7 +975,7 @@ export default function DailyIndentPage() {
               <div style={{ display: 'flex', background: '#f1f5f9', borderRadius: '8px', padding: '3px' }}>
                 <button
                   type="button"
-                  onClick={() => handleOpenRouteIndent(selectedRoute, 'AM', 'DETAILS')}
+                  onClick={() => handleOpenRouteIndent(resolveRouteForShift('AM', selectedRoute), 'AM', 'DETAILS')}
                   style={{
                     padding: '5px 12px',
                     borderRadius: '6px',
@@ -972,7 +991,7 @@ export default function DailyIndentPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleOpenRouteIndent(selectedRoute, 'PM', 'DETAILS')}
+                  onClick={() => handleOpenRouteIndent(resolveRouteForShift('PM', selectedRoute), 'PM', 'DETAILS')}
                   style={{
                     padding: '5px 12px',
                     borderRadius: '6px',
