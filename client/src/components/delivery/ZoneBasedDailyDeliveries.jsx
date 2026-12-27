@@ -4679,116 +4679,9 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
             )}
           </div>
 
-          {/* 4. Fixed Compact Footer Area */}
+          {/* 4. Fixed Compact Footer Area: Utilities above Next CTA */}
           <div className="stop-detail-footer">
-            {activeCustomer.items.some((it) => it.status !== 'DELIVERED' && it.status !== 'SKIPPED') ? (
-              (nextCustomer || nextZone) && (
-                nextCustomer ? (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCustomerId(nextCustomer.customer_id)}
-                    style={{
-                      width: '100%',
-                      background: 'var(--bg-surface)',
-                      color: 'var(--text-primary)',
-                      border: '1px solid var(--border-color)',
-                      borderRadius: '9px',
-                      fontWeight: 800,
-                      fontSize: '0.82rem',
-                      padding: '6px 10px',
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: '5px',
-                      minHeight: '34px'
-                    }}
-                  >
-                    <span>Next: {nextCustomer.flat_no ? (nextCustomer.flat_no.toLowerCase().includes('flat') || nextCustomer.flat_no.toLowerCase().includes('villa') ? nextCustomer.flat_no : `Flat ${nextCustomer.flat_no}`) : nextCustomer.customer_name} ➔</span>
-                    <ChevronRight size={15} />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => handleDoneAndMoveToNextZone()}
-                    style={{
-                      width: '100%',
-                      background: 'var(--bg-surface)',
-                      color: 'var(--text-primary)',
-                      border: '1px solid var(--border-color)',
-                      borderRadius: '9px',
-                      fontWeight: 800,
-                      fontSize: '0.82rem',
-                      padding: '6px 10px',
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: '5px',
-                      minHeight: '34px'
-                    }}
-                  >
-                    <span>Next Zone ({nextZone.name}) ➔</span>
-                    <ChevronRight size={15} />
-                  </button>
-                )
-              )
-            ) : nextCustomer ? (
-              <button
-                type="button"
-                onClick={() => setSelectedCustomerId(nextCustomer.customer_id)}
-                style={{
-                  width: '100%',
-                  background: 'linear-gradient(135deg, #1d4ed8, #2563eb)',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '9px',
-                  fontWeight: 900,
-                  fontSize: '0.9rem',
-                  padding: '8px 12px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                  boxShadow: '0 3px 10px rgba(37, 99, 235, 0.3)',
-                  minHeight: '38px'
-                }}
-              >
-                <span>NEXT: {nextCustomer.flat_no ? (nextCustomer.flat_no.toLowerCase().includes('flat') || nextCustomer.flat_no.toLowerCase().includes('villa') ? nextCustomer.flat_no : `Flat ${nextCustomer.flat_no}`) : nextCustomer.customer_name} ➔</span>
-                <ChevronRight size={17} />
-              </button>
-            ) : nextZone ? (
-              <button
-                type="button"
-                onClick={() => handleDoneAndMoveToNextZone()}
-                style={{
-                  width: '100%',
-                  background: 'linear-gradient(135deg, #059669, #10b981)',
-                  color: 'white',
-                  border: 'none',
-                  borderRadius: '9px',
-                  fontWeight: 900,
-                  fontSize: '0.86rem',
-                  padding: '8px 12px',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                  boxShadow: '0 3px 10px rgba(16, 185, 129, 0.3)',
-                  minHeight: '38px',
-                  whiteSpace: 'normal',
-                  lineHeight: 1.25,
-                  textAlign: 'center'
-                }}
-              >
-                <CheckCheck size={16} style={{ flexShrink: 0 }} />
-                <span>DONE & NEXT ZONE ({nextZone.name}) ➔</span>
-              </button>
-            ) : null}
-
-            {/* Single-Row Bottom Utilities: Extra Product, Coupon Book, Skip All, Revert All */}
+            {/* Single-Row Utilities: Extra Product, Coupon Book, Skip All, Revert All */}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
               <button
                 type="button"
@@ -4914,6 +4807,113 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                 </button>
               )}
             </div>
+
+            {activeCustomer.items.some((it) => it.status !== 'DELIVERED' && it.status !== 'SKIPPED') ? (
+              (nextCustomer || nextZone) && (
+                nextCustomer ? (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCustomerId(nextCustomer.customer_id)}
+                    style={{
+                      width: '100%',
+                      background: 'var(--bg-surface)',
+                      color: 'var(--text-primary)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '9px',
+                      fontWeight: 800,
+                      fontSize: '0.82rem',
+                      padding: '6px 10px',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '5px',
+                      minHeight: '34px'
+                    }}
+                  >
+                    <span>Next: {nextCustomer.flat_no ? (nextCustomer.flat_no.toLowerCase().includes('flat') || nextCustomer.flat_no.toLowerCase().includes('villa') ? nextCustomer.flat_no : `Flat ${nextCustomer.flat_no}`) : nextCustomer.customer_name} ➔</span>
+                    <ChevronRight size={15} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleDoneAndMoveToNextZone()}
+                    style={{
+                      width: '100%',
+                      background: 'var(--bg-surface)',
+                      color: 'var(--text-primary)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '9px',
+                      fontWeight: 800,
+                      fontSize: '0.82rem',
+                      padding: '6px 10px',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '5px',
+                      minHeight: '34px'
+                    }}
+                  >
+                    <span>Next Zone ({nextZone.name}) ➔</span>
+                    <ChevronRight size={15} />
+                  </button>
+                )
+              )
+            ) : nextCustomer ? (
+              <button
+                type="button"
+                onClick={() => setSelectedCustomerId(nextCustomer.customer_id)}
+                style={{
+                  width: '100%',
+                  background: 'linear-gradient(135deg, #1d4ed8, #2563eb)',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '9px',
+                  fontWeight: 900,
+                  fontSize: '0.9rem',
+                  padding: '8px 12px',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                  boxShadow: '0 3px 10px rgba(37, 99, 235, 0.3)',
+                  minHeight: '38px'
+                }}
+              >
+                <span>NEXT: {nextCustomer.flat_no ? (nextCustomer.flat_no.toLowerCase().includes('flat') || nextCustomer.flat_no.toLowerCase().includes('villa') ? nextCustomer.flat_no : `Flat ${nextCustomer.flat_no}`) : nextCustomer.customer_name} ➔</span>
+                <ChevronRight size={17} />
+              </button>
+            ) : nextZone ? (
+              <button
+                type="button"
+                onClick={() => handleDoneAndMoveToNextZone()}
+                style={{
+                  width: '100%',
+                  background: 'linear-gradient(135deg, #059669, #10b981)',
+                  color: 'white',
+                  border: 'none',
+                  borderRadius: '9px',
+                  fontWeight: 900,
+                  fontSize: '0.86rem',
+                  padding: '8px 12px',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '6px',
+                  boxShadow: '0 3px 10px rgba(16, 185, 129, 0.3)',
+                  minHeight: '38px',
+                  whiteSpace: 'normal',
+                  lineHeight: 1.25,
+                  textAlign: 'center'
+                }}
+              >
+                <CheckCheck size={16} style={{ flexShrink: 0 }} />
+                <span>DONE & NEXT ZONE ({nextZone.name}) ➔</span>
+              </button>
+            ) : null}
           </div>
         </div>
       )}
