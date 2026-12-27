@@ -2727,6 +2727,7 @@ button, a, select, input, [role="button"] {
   overflow: hidden !important;
 }
 
+.main-content:has(.zone-delivery-stop-active) > header,
 .main-content:has(.zone-delivery-stop-active) .mobile-nav {
   display: none !important;
 }
