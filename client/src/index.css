@@ -1445,6 +1445,8 @@ h1, h2, h3, h4, h5, h6 {
   max-width: 600px;
   max-height: 90vh;
   overflow-y: auto;
+  overflow-x: hidden;
+  box-sizing: border-box;
   box-shadow: var(--shadow-xl);
   display: flex;
   flex-direction: column;
@@ -2717,5 +2719,137 @@ button, a, select, input, [role="button"] {
 .modal-content {
   -webkit-overflow-scrolling: touch;
 }
+
+/* ==========================================================================
+   CUSTOMER STOP DETAIL VIEW — PINNED CUSTOMER HEADER + SCROLLABLE ITEMS ONLY
+   ========================================================================== */
+.main-content:has(.zone-delivery-stop-active) {
+  overflow: hidden !important;
+}
+
+.main-content:has(.zone-delivery-stop-active) .mobile-nav {
+  display: none !important;
+}
+
+.main-content:has(.zone-delivery-stop-active) > main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.zone-delivery-container.zone-delivery-stop-active {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+  max-width: 1440px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 12px 20px 14px 20px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.stop-detail-shell {
+  background: var(--bg-card);
+  border-radius: 20px;
+  border: 1px solid var(--border-color);
+  padding: 14px 14px 12px 14px;
+  box-shadow: 0 4px 25px rgba(0, 0, 0, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-width: 680px;
+  margin: 0 auto;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.stop-detail-header {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.stop-detail-items-heading {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.stop-detail-items-scroll {
+  flex: 1;
+  min-height: 120px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 3px;
+}
+
+.stop-detail-footer {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-card);
+}
+
+@media (max-width: 768px) {
+  .main-content:has(.zone-delivery-stop-active) > main {
+    padding-bottom: env(safe-area-inset-bottom, 6px) !important;
+  }
+
+  .zone-delivery-container.zone-delivery-stop-active {
+    padding: 6px 8px 6px 8px !important;
+  }
+
+  .stop-detail-shell {
+    border-radius: 16px;
+    padding: 8px 10px 8px 10px;
+    gap: 6px;
+  }
+
+  .stop-detail-header {
+    gap: 6px;
+  }
+}
+
+@media (max-height: 580px) {
+  .main-content:has(.zone-delivery-stop-active) {
+    overflow-y: auto !important;
+  }
+
+  .main-content:has(.zone-delivery-stop-active) > main,
+  .zone-delivery-container.zone-delivery-stop-active,
+  .stop-detail-shell {
+    height: auto !important;
+    overflow: visible !important;
+    flex: none !important;
+  }
+
+  .stop-detail-items-scroll {
+    overflow-y: visible !important;
+    min-height: auto;
+  }
+}
+
 
 

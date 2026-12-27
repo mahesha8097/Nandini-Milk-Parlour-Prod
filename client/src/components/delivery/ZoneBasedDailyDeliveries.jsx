@@ -158,6 +158,8 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
   const [extraDeliveryOnly, setExtraDeliveryOnly] = useState(true);
   const [extraError, setExtraError] = useState('');
   const [submittingExtra, setSubmittingExtra] = useState(false);
+  const submittingExtraRef = useRef(false);
+  const itemsScrollRef = useRef(null);
 
   // Correction modal
   const [isCorrectionOpen, setIsCorrectionOpen] = useState(false);
@@ -635,15 +637,29 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
       deliveries: []
     };
 
-    // 2. Distribute deliveries into their zones
+    const custZoneLookup = new Map();
+    for (const c of customers) {
+      if (c && c.id !== undefined && c.id !== null) {
+        custZoneLookup.set(String(c.id), {
+          zone_id: c.zone_id || null,
+          zone_name: c.zone_name || ''
+        });
+      }
+    }
+
+    // 2. Distribute deliveries into their zones (with customer zone fallback so new extra items never vanish)
     for (const del of deliveries) {
-      if (del.zone_id && map.has(`zone_${del.zone_id}`)) {
-        map.get(`zone_${del.zone_id}`).deliveries.push(del);
-      } else if (del.zone_name) {
+      const custFallback = custZoneLookup.get(String(del.customer_id));
+      const effZoneId = del.zone_id || custFallback?.zone_id || null;
+      const effZoneName = del.zone_name || custFallback?.zone_name || '';
+
+      if (effZoneId && map.has(`zone_${effZoneId}`)) {
+        map.get(`zone_${effZoneId}`).deliveries.push(del);
+      } else if (effZoneName) {
         // Match by zone_name if zone_id didn't match directly
         let found = false;
         for (const [, zObj] of map.entries()) {
-          if (zObj.name.toLowerCase() === del.zone_name.toLowerCase()) {
+          if (zObj.name.toLowerCase() === effZoneName.toLowerCase()) {
             zObj.deliveries.push(del);
             found = true;
             break;
@@ -750,6 +766,8 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
             billing_type: first.billing_type,
             customer_route: first.customer_route,
             customer_serial_no: first.customer_serial_no || first.serial_no || 0,
+            zone_id: first.zone_id || custZoneLookup.get(String(cid))?.zone_id || g.id || null,
+            zone_name: first.zone_name || custZoneLookup.get(String(cid))?.zone_name || (g.type !== 'UNASSIGNED' ? g.name : '') || '',
             flat_no: first.flat_no || '',
             coupon_balance: first.coupon_balance !== undefined && first.coupon_balance !== null
               ? Number(first.coupon_balance)
@@ -939,12 +957,42 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     if (!Array.isArray(serverRows) || serverRows.length === 0) return;
     setDeliveries((prev) => {
       const serverById = new Map(serverRows.map((r) => [r.id, r]));
+      const siblingMetaByCustomer = new Map();
+      for (const ex of prev) {
+        const key = String(ex.customer_id);
+        const cur = siblingMetaByCustomer.get(key) || {};
+        siblingMetaByCustomer.set(key, {
+          zone_id: cur.zone_id ?? ex.zone_id ?? null,
+          zone_name: cur.zone_name ?? ex.zone_name ?? '',
+          customer_coupon_breakdown: cur.customer_coupon_breakdown || ex.customer_coupon_breakdown,
+          today_payments: (Array.isArray(cur.today_payments) && cur.today_payments.length > 0) ? cur.today_payments : ex.today_payments,
+          paid_today_amount: cur.paid_today_amount ?? ex.paid_today_amount
+        });
+      }
+
+      const enrichMerged = (serverRow, baseRow = null) => {
+        const sib = siblingMetaByCustomer.get(String(serverRow.customer_id)) || {};
+        return {
+          ...(baseRow || {}),
+          ...serverRow,
+          zone_id: serverRow.zone_id ?? baseRow?.zone_id ?? sib.zone_id ?? null,
+          zone_name: serverRow.zone_name || baseRow?.zone_name || sib.zone_name || '',
+          customer_coupon_breakdown: serverRow.customer_coupon_breakdown || baseRow?.customer_coupon_breakdown || sib.customer_coupon_breakdown,
+          today_payments: Array.isArray(serverRow.today_payments)
+            ? serverRow.today_payments
+            : (baseRow?.today_payments || sib.today_payments || []),
+          paid_today_amount: serverRow.paid_today_amount !== undefined && serverRow.paid_today_amount !== null
+            ? serverRow.paid_today_amount
+            : (baseRow?.paid_today_amount ?? sib.paid_today_amount ?? 0)
+        };
+      };
+
       const next = [];
       const seenIds = new Set();
 
       for (const existing of prev) {
         if (serverById.has(existing.id)) {
-          next.push({ ...existing, ...serverById.get(existing.id) });
+          next.push(enrichMerged(serverById.get(existing.id), existing));
           seenIds.add(existing.id);
         } else if (
           customerIdFilter &&
@@ -963,7 +1011,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
 
       for (const row of serverRows) {
         if (!seenIds.has(row.id)) {
-          next.push(row);
+          next.push(enrichMerged(row));
         }
       }
       return next;
@@ -1593,11 +1641,13 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
 
     if (target) {
       const custId = target.customer_id || target.id;
-      const matchedCust = customers.find((c) => c.id === custId) || {
+      const matchedCust = customers.find((c) => Number(c.id) === Number(custId)) || {
         id: custId,
         name: target.customer_name || target.name,
         address: target.customer_address || target.address,
-        flat_no: target.flat_no || ''
+        flat_no: target.flat_no || '',
+        zone_id: target.zone_id || activeZone?.id || null,
+        zone_name: target.zone_name || (activeZone?.type !== 'UNASSIGNED' ? activeZone?.name : '') || ''
       };
       setSelectedExtraCustomer(matchedCust);
       setExtraForm({
@@ -1668,6 +1718,9 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
   };
 
   const submitExtraItems = async (selectedItems) => {
+    if (submittingExtraRef.current) {
+      return;
+    }
     if (!extraForm.customer_id) {
       setExtraError('Please select a customer first.');
       return;
@@ -1677,10 +1730,16 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
       return;
     }
 
+    submittingExtraRef.current = true;
+    setSubmittingExtra(true);
+
     const custIdNum = parseInt(extraForm.customer_id, 10);
     const targetDate = extraForm.delivery_date || selectedDate;
     const targetCust = selectedExtraCustomer || customers.find((c) => Number(c.id) === custIdNum) || {};
+    const resolvedZoneId = targetCust.zone_id || activeCustomer?.zone_id || activeZone?.id || null;
+    const resolvedZoneName = targetCust.zone_name || activeCustomer?.zone_name || (activeZone?.type !== 'UNASSIGNED' ? activeZone?.name : '') || '';
     const prevSnapshot = deliveries;
+    const idempotencyKey = `extra-${custIdNum}-${targetDate}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
     // 1. INSTANT OPTIMISTIC UPDATE (0ms UI latency): update local state & close modal immediately
     if (targetDate === selectedDate) {
@@ -1701,6 +1760,8 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
             const delCharge = Number(ex.delivery_charge_snapshot || 0);
             next[existingIdx] = {
               ...ex,
+              zone_id: ex.zone_id ?? resolvedZoneId,
+              zone_name: ex.zone_name || resolvedZoneName,
               quantity: newQty,
               total_product_amount: prodTotal,
               total_amount: parseFloat((prodTotal + delCharge).toFixed(2)),
@@ -1732,7 +1793,8 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
               customer_category: targetCust.customer_category || 'HOUSE',
               billing_type: targetCust.billing_type || 'PREPAID',
               customer_serial_no: targetCust.serial_no || 0,
-              zone_id: targetCust.zone_id || null,
+              zone_id: resolvedZoneId,
+              zone_name: resolvedZoneName,
               delivery_date: targetDate,
               product_id: prod.id,
               product_name_snapshot: prod.name,
@@ -1756,18 +1818,27 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
 
     const totalAddedUnits = selectedItems.reduce((s, it) => s + it.quantity, 0);
     setIsExtraModalOpen(false);
-    setSubmittingExtra(false);
     setExtraQuantities({});
     showToast(`Added ${totalAddedUnits} extra item(s)!`);
 
-    // 2. Background sync with server (merges authoritative delivery rows & exact Milk-rule charges)
+    // Scroll items container down so the newly added/updated extra item is immediately visible
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        if (itemsScrollRef.current) {
+          itemsScrollRef.current.scrollTop = itemsScrollRef.current.scrollHeight;
+        }
+      });
+    }
+
+    // 2. Background sync with server (idempotent + serialized per customer; preserves zone placement)
     try {
       const payload = {
         customer_id: custIdNum,
         items: selectedItems,
         delivery_date: targetDate,
         status: 'DELIVERED',
-        notes: extraForm.notes || 'Customer requested extra item'
+        notes: extraForm.notes || 'Customer requested extra item',
+        idempotency_key: idempotencyKey
       };
 
       const res = await api.post('/deliveries/extra', payload);
@@ -1778,12 +1849,15 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
       setDeliveries(prevSnapshot);
       showToast(err.message || 'Failed to add extra product(s). Reverted.', 'error');
       alert(err.message || 'Failed to add extra product(s).');
+    } finally {
+      submittingExtraRef.current = false;
+      setSubmittingExtra(false);
     }
   };
 
   // True 1-click instant add from any product card inside Extra Product modal
   const handleQuickAddExtra = (product) => {
-    if (!product || submittingExtra) return;
+    if (!product || submittingExtra || submittingExtraRef.current) return;
     submitExtraItems([{ product_id: product.id, quantity: 1 }]);
   };
 
@@ -1922,7 +1996,10 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
   };
 
   return (
-    <div className="zone-delivery-container" style={{ padding: activeCustomer ? '10px 10px calc(110px + env(safe-area-inset-bottom, 24px)) 10px' : '16px 14px calc(110px + env(safe-area-inset-bottom, 24px)) 14px', maxWidth: '1440px', margin: '0 auto', minHeight: '100vh', background: 'var(--bg-main)', boxSizing: 'border-box' }}>
+    <div
+      className={`zone-delivery-container${activeCustomer ? ' zone-delivery-stop-active' : ''}`}
+      style={activeCustomer ? { background: 'var(--bg-main)' } : { padding: '16px 14px calc(110px + env(safe-area-inset-bottom, 24px)) 14px', maxWidth: '1440px', margin: '0 auto', minHeight: '100vh', background: 'var(--bg-main)', boxSizing: 'border-box' }}
+    >
       {/* Toast Notification */}
       {toastMessage && (
         <div style={{
@@ -3814,78 +3891,67 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
         /* LEVEL 3: INDIVIDUAL CUSTOMER DELIVERY SCREEN                              */
         /* (Shows dedicated customer view with products, quantities & actions)       */
         /* ------------------------------------------------------------------------- */
-        <div
-          className="delivery-task-card"
-          style={{
-            background: 'var(--bg-card)',
-            borderRadius: '20px',
-            border: '1px solid var(--border-color)',
-            padding: '16px 14px',
-            boxShadow: '0 4px 25px rgba(0,0,0,0.06)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '14px',
-            width: '100%',
-            maxWidth: '680px',
-            margin: '0 auto',
-            boxSizing: 'border-box'
-          }}
-        >
+        <div className="delivery-task-card stop-detail-shell">
+          {/* Pinned Header: Stop Nav + Pause Notice + Customer Info Card + Section Title */}
+          <div className="stop-detail-header">
           {/* 1. Sleek Mobile App Navigation Bar */}
           <div style={{
             display: 'flex',
             flexDirection: 'column',
-            gap: '10px',
-            paddingBottom: '12px',
+            gap: '5px',
+            paddingBottom: '6px',
             borderBottom: '1px solid var(--border-color)'
           }}>
             {/* Row 1: Back to Stops pill on left, Stop counter in center, Date on right */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
               <button
                 type="button"
                 onClick={() => setSelectedCustomerId(null)}
                 style={{
                   background: 'var(--primary-light)',
                   border: '1px solid var(--border-color)',
-                  borderRadius: '10px',
+                  borderRadius: '8px',
                   color: 'var(--primary)',
                   fontWeight: 800,
-                  fontSize: '0.82rem',
+                  fontSize: '0.75rem',
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '5px',
-                  padding: '7px 12px',
+                  gap: '4px',
+                  padding: '5px 9px',
                   cursor: 'pointer',
+                  whiteSpace: 'nowrap',
                   flexShrink: 0
                 }}
               >
-                <ArrowLeft size={16} />
+                <ArrowLeft size={14} />
                 <span>All Stops</span>
               </button>
 
-              {/* Center: Stop Pill with active counter */}
+              {/* Center: Stop Pill with active counter (never wraps onto 2 lines) */}
               {currentCustomerIndex >= 0 && (
                 <div style={{
                   background: 'var(--bg-surface)',
-                  border: '1.5px solid var(--border-color)',
-                  padding: '4px 12px',
+                  border: '1px solid var(--border-color)',
+                  padding: '3px 9px',
                   borderRadius: '999px',
-                  fontSize: '0.82rem',
+                  fontSize: '0.74rem',
                   fontWeight: 800,
                   color: 'var(--text-primary)',
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '6px',
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.04)'
+                  gap: '5px',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                  boxShadow: '0 1px 2px rgba(0,0,0,0.04)'
                 }}>
-                  <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--secondary)' }} />
+                  <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: 'var(--secondary)', flexShrink: 0 }} />
                   <span>Stop {currentCustomerIndex + 1} of {zoneDeliveryQueue.length}</span>
                 </div>
               )}
 
               {/* Right: Date Pill */}
               <div style={{
-                fontSize: '0.82rem',
+                fontSize: '0.73rem',
                 color: 'var(--text-secondary)',
                 fontWeight: 800,
                 whiteSpace: 'nowrap',
@@ -3995,36 +4061,36 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
             );
           })()}
 
-          {/* 2. Customer Info & Quick Contact Card */}
+          {/* 2. Compact Customer Info & Quick Contact Card */}
           <div style={{
             background: 'var(--bg-surface)',
             border: '1px solid var(--border-color)',
-            borderRadius: '16px',
-            padding: '14px 16px',
+            borderRadius: '12px',
+            padding: '7px 10px',
             display: 'flex',
             flexDirection: 'column',
-            gap: '10px',
-            boxShadow: '0 2px 8px rgba(0,0,0,0.03)'
+            gap: '5px',
+            boxShadow: '0 1px 4px rgba(0,0,0,0.03)'
           }}>
-            {/* Top Row: Prominent Flat badge + Name + Status */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flexWrap: 'wrap' }}>
+            {/* Top Row: Compact Flat badge + Name + Status */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flexWrap: 'wrap' }}>
                 {activeCustomer.flat_no && (
                   <span style={{
                     background: 'linear-gradient(135deg, #1d4ed8, #2563eb)',
                     color: 'white',
-                    fontSize: '0.92rem',
+                    fontSize: '0.74rem',
                     fontWeight: 900,
-                    padding: '4px 12px',
-                    borderRadius: '8px',
-                    boxShadow: '0 2px 6px rgba(37,99,235,0.25)',
+                    padding: '2px 7px',
+                    borderRadius: '6px',
                     letterSpacing: '0.02em',
-                    flexShrink: 0
+                    flexShrink: 0,
+                    whiteSpace: 'nowrap'
                   }}>
                     {activeCustomer.flat_no.toLowerCase().includes('flat') || activeCustomer.flat_no.toLowerCase().includes('villa') ? '' : 'Flat '}{activeCustomer.flat_no}
                   </span>
                 )}
-                <h2 style={{ fontSize: '1.2rem', fontWeight: 900, color: 'var(--text-primary)', margin: 0, wordBreak: 'break-word', lineHeight: 1.3 }}>
+                <h2 style={{ fontSize: '0.94rem', fontWeight: 900, color: 'var(--text-primary)', margin: 0, wordBreak: 'break-word', lineHeight: 1.2 }}>
                   {activeCustomer.customer_name}
                 </h2>
                 {((activeCustomer.delivery_charge_type === 'CUSTOM') || (customers.find(c => String(c.id) === String(activeCustomer.customer_id))?.delivery_charge_type === 'CUSTOM')) && (
@@ -4032,15 +4098,15 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                     background: '#fffbeb',
                     color: '#b45309',
                     border: '1px solid #fde68a',
-                    borderRadius: '6px',
-                    padding: '2px 8px',
-                    fontSize: '0.72rem',
+                    borderRadius: '5px',
+                    padding: '1px 5px',
+                    fontSize: '0.65rem',
                     fontWeight: 800,
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: '3px'
+                    gap: '2px'
                   }}>
-                    🏷️ Special Del Rate
+                    🏷️ Special Rate
                   </span>
                 )}
               </div>
@@ -4048,130 +4114,87 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
               {/* Status Pill */}
               <div style={{ flexShrink: 0 }}>
                 {activeCustomer.status === 'DELIVERED' ? (
-                  <span style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #86efac', padding: '4px 12px', borderRadius: '999px', fontSize: '0.8rem', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                    <Check size={14} strokeWidth={3} /> Delivered
+                  <span style={{ background: '#dcfce7', color: '#15803d', border: '1px solid #86efac', padding: '2px 8px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '3px', whiteSpace: 'nowrap' }}>
+                    <Check size={11} strokeWidth={3} /> Delivered
                   </span>
                 ) : activeCustomer.status === 'SKIPPED' ? (
-                  <span style={{ background: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca', padding: '4px 12px', borderRadius: '999px', fontSize: '0.8rem', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                    <XCircle size={14} /> Skipped
+                  <span style={{ background: '#fee2e2', color: '#b91c1c', border: '1px solid #fecaca', padding: '2px 8px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '3px', whiteSpace: 'nowrap' }}>
+                    <XCircle size={11} /> Skipped
                   </span>
                 ) : (
-                  <span style={{ background: '#fef3c7', color: '#b45309', border: '1px solid #fde68a', padding: '4px 12px', borderRadius: '999px', fontSize: '0.8rem', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                    <Clock size={13} /> Not Yet Marked
+                  <span style={{ background: '#fef3c7', color: '#b45309', border: '1px solid #fde68a', padding: '2px 8px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '3px', whiteSpace: 'nowrap' }}>
+                    <Clock size={11} /> Pending
                   </span>
                 )}
               </div>
             </div>
 
-            {/* Quick Actions Row: Full-width Call Customer + Pause Milk */}
-            <div style={{ display: 'grid', gridTemplateColumns: activeCustomer.customer_phone ? '1fr 1fr' : '1fr', gap: '10px' }}>
-              {activeCustomer.customer_phone && (
-                <a
-                  href={`tel:${activeCustomer.customer_phone}`}
-                  style={{
-                    height: '40px',
-                    borderRadius: '10px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '6px',
-                    textDecoration: 'none',
-                    color: '#1d4ed8',
-                    border: '1.5px solid #bfdbfe',
-                    background: '#eff6ff',
-                    fontWeight: 800,
-                    fontSize: '0.84rem'
-                  }}
-                  title="Call customer"
-                >
-                  <Phone size={15} />
-                  <span>Call Customer</span>
-                </a>
-              )}
-              <button
-                type="button"
-                onClick={() => handleOpenQuickVacation(activeCustomer)}
-                style={{
-                  height: '40px',
-                  borderRadius: '10px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '6px',
-                  color: '#b45309',
-                  border: '1.5px solid #fde68a',
-                  background: '#fef3c7',
-                  fontWeight: 800,
-                  fontSize: '0.84rem',
-                  cursor: 'pointer'
-                }}
-                title="Pause milk / vacation"
+            {/* Single-line compact address */}
+            {activeCustomer.customer_address && (
+              <div
+                style={{ display: 'flex', alignItems: 'center', gap: '4px', color: 'var(--text-secondary)', fontSize: '0.72rem', lineHeight: 1.25, minWidth: 0 }}
+                title={activeCustomer.customer_address}
               >
-                <Calendar size={15} />
-                <span>Pause Milk</span>
-              </button>
-            </div>
-
-            {/* Address */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', color: 'var(--text-secondary)', fontSize: '0.82rem', lineHeight: 1.4 }}>
-              <MapPin size={14} color="#94a3b8" style={{ flexShrink: 0, marginTop: '2px' }} />
-              <span style={{ wordBreak: 'break-word' }}>{activeCustomer.customer_address}</span>
-            </div>
+                <MapPin size={12} color="#94a3b8" style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{activeCustomer.customer_address}</span>
+              </div>
+            )}
 
             {/* Special Instructions (if any) */}
             {activeCustomer.hasSpecialInstructions && activeCustomer.specialInstructions && (
               <div style={{
                 background: '#fffbeb',
                 border: '1px solid #fde68a',
-                borderRadius: '8px',
-                padding: '8px 12px',
-                fontSize: '0.8rem',
+                borderRadius: '6px',
+                padding: '3px 8px',
+                fontSize: '0.71rem',
                 color: '#b45309',
                 fontWeight: 700,
                 display: 'flex',
                 alignItems: 'center',
-                gap: '6px'
+                gap: '4px'
               }}>
-                <AlertCircle size={15} color="#d97706" style={{ flexShrink: 0 }} />
-                <span><strong>Note:</strong> {activeCustomer.specialInstructions}</span>
+                <AlertCircle size={12} color="#d97706" style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}><strong>Note:</strong> {activeCustomer.specialInstructions}</span>
               </div>
             )}
 
-            {/* Payment & Billing Strip */}
+            {/* Compact Single-Row Payment & Quick Actions Bar */}
             <div style={{
               background: activeCustomer.paidTodayAmount > 0 ? '#f0fdf4' : (activeCustomer.billing_type === 'DAILY' ? '#fff7ed' : 'var(--bg-card)'),
               border: activeCustomer.paidTodayAmount > 0 ? '1px solid #86efac' : (activeCustomer.billing_type === 'DAILY' ? '1px solid #fdba74' : '1px solid var(--border-color)'),
-              borderRadius: '10px',
-              padding: '8px 12px',
+              borderRadius: '7px',
+              padding: '4px 8px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
-              gap: '8px',
-              flexWrap: 'wrap',
-              fontSize: '0.82rem'
+              gap: '6px',
+              flexWrap: 'nowrap',
+              fontSize: '0.74rem'
             }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: '1 1 auto' }}>
-                <Wallet size={16} color={activeCustomer.paidTodayAmount > 0 ? '#16a34a' : (activeCustomer.billing_type === 'DAILY' ? '#ea580c' : '#64748b')} style={{ flexShrink: 0 }} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flex: '1 1 auto' }}>
+                <Wallet size={14} color={activeCustomer.paidTodayAmount > 0 ? '#16a34a' : (activeCustomer.billing_type === 'DAILY' ? '#ea580c' : '#64748b')} style={{ flexShrink: 0 }} />
                 {activeCustomer.paidTodayAmount > 0 ? (
                   <span style={{ color: '#15803d', fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     ✓ Paid: ₹{activeCustomer.paidTodayAmount.toFixed(2)} ({activeCustomer.todayPayments[0]?.payment_method || 'CASH'})
                   </span>
                 ) : activeCustomer.billing_type === 'DAILY' ? (
-                  <span style={{ color: '#c2410c', fontWeight: 800 }}>
+                  <span style={{ color: '#c2410c', fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     💰 Due: ₹{activeCustomer.totalAmount?.toFixed(2) || '0.00'}
                   </span>
                 ) : activeCustomer.billing_type === 'COUPON' ? (
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
                     <span style={{
                       color: (activeCustomer.coupon_balance || 0) > 0 ? '#047857' : '#dc2626',
                       fontWeight: 800,
                       display: 'inline-flex',
                       alignItems: 'center',
-                      gap: '4px'
+                      gap: '3px',
+                      whiteSpace: 'nowrap'
                     }}>
                       🎟️ {(activeCustomer.coupon_balance || 0) > 0
-                        ? `Total: ${activeCustomer.coupon_balance} coupons`
-                        : 'Coupons Exhausted (0 Bal)!'}
+                        ? `Bal: ${activeCustomer.coupon_balance}`
+                        : '0 Coupons!'}
                     </span>
                     {(activeCustomer.coupon_balance || 0) > 0 && activeCustomer.coupon_breakdown?.by_category && (
                       <>
@@ -4179,37 +4202,37 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                           background: (activeCustomer.coupon_breakdown.by_category.Milk || 0) > 0 ? '#f0fdf4' : '#fef2f2',
                           color: (activeCustomer.coupon_breakdown.by_category.Milk || 0) > 0 ? '#15803d' : '#b91c1c',
                           border: (activeCustomer.coupon_breakdown.by_category.Milk || 0) > 0 ? '1px solid #bbf7d0' : '1px solid #fecaca',
-                          fontSize: '0.74rem',
+                          fontSize: '0.68rem',
                           fontWeight: 800,
-                          padding: '2px 7px',
+                          padding: '1px 5px',
                           borderRadius: '4px'
                         }}>
-                          🥛 Milk: {activeCustomer.coupon_breakdown.by_category.Milk || 0}
+                          🥛 {activeCustomer.coupon_breakdown.by_category.Milk || 0}
                         </span>
                         {(activeCustomer.coupon_breakdown.by_category.Curd !== undefined || activeCustomer.items.some(it => (it.category_snapshot || '').toLowerCase().includes('curd') || (it.product_name_snapshot || '').toLowerCase().includes('curd'))) && (
                           <span style={{
                             background: (activeCustomer.coupon_breakdown.by_category.Curd || 0) > 0 ? '#eff6ff' : '#fff7ed',
                             color: (activeCustomer.coupon_breakdown.by_category.Curd || 0) > 0 ? '#1d4ed8' : '#c2410c',
                             border: (activeCustomer.coupon_breakdown.by_category.Curd || 0) > 0 ? '1px solid #bfdbfe' : '1px solid #fed7aa',
-                            fontSize: '0.74rem',
+                            fontSize: '0.68rem',
                             fontWeight: 800,
-                            padding: '2px 7px',
+                            padding: '1px 5px',
                             borderRadius: '4px'
                           }}>
-                            🥣 Curd: {activeCustomer.coupon_breakdown.by_category.Curd || 0}
+                            🥣 {activeCustomer.coupon_breakdown.by_category.Curd || 0}
                           </span>
                         )}
                       </>
                     )}
                   </div>
                 ) : (
-                  <span style={{ color: 'var(--text-secondary)', fontWeight: 700 }}>
+                  <span style={{ color: 'var(--text-secondary)', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     📅 Monthly • Today: ₹{activeCustomer.totalAmount?.toFixed(2) || '0.00'}
                   </span>
                 )}
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
                 {activeCustomer.billing_type === 'COUPON' && (
                   <button
                     type="button"
@@ -4219,20 +4242,19 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                       color: 'white',
                       border: 'none',
                       fontWeight: 800,
-                      fontSize: '0.78rem',
-                      padding: '6px 12px',
+                      fontSize: '0.7rem',
+                      padding: '4px 8px',
                       borderRadius: '6px',
                       cursor: 'pointer',
                       whiteSpace: 'nowrap',
-                      minHeight: '34px',
+                      minHeight: '26px',
                       display: 'inline-flex',
                       alignItems: 'center',
-                      gap: '5px',
-                      boxShadow: (activeCustomer.coupon_balance || 0) <= 0 ? '0 2px 8px rgba(220, 38, 38, 0.35)' : 'none'
+                      gap: '4px'
                     }}
                     title="Give & Add New Coupon Book to customer directly"
                   >
-                    <Ticket size={14} />
+                    <Ticket size={12} />
                     <span>Give Book</span>
                   </button>
                 )}
@@ -4245,37 +4267,81 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                     color: 'white',
                     border: 'none',
                     fontWeight: 800,
-                    fontSize: '0.78rem',
-                    padding: '6px 14px',
+                    fontSize: '0.72rem',
+                    padding: '4px 10px',
                     borderRadius: '6px',
                     cursor: 'pointer',
                     whiteSpace: 'nowrap',
                     flexShrink: 0,
-                    minHeight: '34px'
+                    minHeight: '26px'
                   }}
                 >
                   {activeCustomer.paidTodayAmount > 0 ? 'Edit Pay' : 'Enter Pay'}
                 </button>
               </div>
             </div>
+
+            {/* Ultra-slim Quick Actions: Call & Pause */}
+            <div style={{ display: 'grid', gridTemplateColumns: activeCustomer.customer_phone ? '1fr 1fr' : '1fr', gap: '6px' }}>
+              {activeCustomer.customer_phone && (
+                <a
+                  href={`tel:${activeCustomer.customer_phone}`}
+                  style={{
+                    height: '28px',
+                    borderRadius: '7px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '4px',
+                    textDecoration: 'none',
+                    color: '#1d4ed8',
+                    border: '1px solid #bfdbfe',
+                    background: '#eff6ff',
+                    fontWeight: 800,
+                    fontSize: '0.72rem',
+                    whiteSpace: 'nowrap'
+                  }}
+                  title="Call customer"
+                >
+                  <Phone size={12} />
+                  <span>Call Customer</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => handleOpenQuickVacation(activeCustomer)}
+                style={{
+                  height: '28px',
+                  borderRadius: '7px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '4px',
+                  color: '#b45309',
+                  border: '1px solid #fde68a',
+                  background: '#fef3c7',
+                  fontWeight: 800,
+                  fontSize: '0.72rem',
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+                title="Pause milk / vacation"
+              >
+                <Calendar size={12} />
+                <span>Pause Milk</span>
+              </button>
+            </div>
           </div>
 
-          {/* 3. Scheduled Products to Deliver */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <div style={{
-              fontSize: '0.8rem',
-              fontWeight: 800,
-              color: 'var(--text-muted)',
-              textTransform: 'uppercase',
-              letterSpacing: '0.05em',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}>
-              <ShoppingBag size={14} />
-              <span>Items to Deliver ({activeCustomer.items.length})</span>
-            </div>
+          {/* 3. Scheduled Products to Deliver Label (pinned above scrolling items) */}
+          <div className="stop-detail-items-heading">
+            <ShoppingBag size={14} />
+            <span>Items to Deliver ({activeCustomer.items.length})</span>
+          </div>
+          </div>
 
+          {/* Independently Scrollable Items List Only */}
+          <div ref={itemsScrollRef} className="stop-detail-items-scroll">
             {activeCustomer.items.length === 0 ? (
               <div style={{ padding: '20px', textAlign: 'center', background: 'var(--bg-surface)', borderRadius: '12px', border: '1px dashed var(--border-color)', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
                 No products scheduled for today.
@@ -4299,39 +4365,39 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                     style={{
                       display: 'flex',
                       flexDirection: 'column',
-                      gap: '12px',
-                      padding: '14px 16px',
+                      gap: '6px',
+                      padding: '8px 10px',
                       background: itemDelivered ? '#f0fdf4' : itemSkipped ? '#fef2f2' : 'var(--bg-surface)',
-                      borderRadius: '16px',
-                      border: itemDelivered ? '2px solid #86efac' : itemSkipped ? '2px solid #fecaca' : '2px solid var(--border-color)',
-                      boxShadow: itemDelivered ? '0 2px 10px rgba(34, 197, 94, 0.08)' : '0 2px 8px rgba(0,0,0,0.03)'
+                      borderRadius: '12px',
+                      border: itemDelivered ? '1.5px solid #86efac' : itemSkipped ? '1.5px solid #fecaca' : '1.5px solid var(--border-color)',
+                      boxShadow: itemDelivered ? '0 1px 6px rgba(34, 197, 94, 0.08)' : '0 1px 4px rgba(0,0,0,0.02)'
                     }}
                   >
-                    {/* Top info row: Product thumbnail + Name (NO TRUNCATION) + Variant & Quantity */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                    {/* Top info row: Compact Product thumbnail + Name + Variant & Quantity */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                       <ProductPacketImage
                         product={item}
-                        size={60}
+                        size={38}
                       />
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{
                           fontWeight: 900,
-                          fontSize: '1.08rem',
+                          fontSize: '0.92rem',
                           color: 'var(--text-primary)',
-                          lineHeight: 1.35,
+                          lineHeight: 1.25,
                           wordBreak: 'break-word'
                         }}>
                           {item.product_name_snapshot}
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '6px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', marginTop: '3px' }}>
                           {item.variant_snapshot && (
                             <span style={{
                               background: '#e0f2fe',
                               color: '#0369a1',
                               border: '1px solid #bae6fd',
-                              borderRadius: '6px',
-                              padding: '2px 8px',
-                              fontSize: '0.78rem',
+                              borderRadius: '5px',
+                              padding: '1px 6px',
+                              fontSize: '0.7rem',
                               fontWeight: 800
                             }}>
                               {item.variant_snapshot}
@@ -4341,24 +4407,24 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                             background: itemDelivered ? '#dcfce7' : '#f1f5f9',
                             color: itemDelivered ? '#15803d' : '#0f172a',
                             border: itemDelivered ? '1px solid #86efac' : '1px solid #cbd5e1',
-                            borderRadius: '6px',
-                            padding: '3px 10px',
-                            fontSize: '0.9rem',
+                            borderRadius: '5px',
+                            padding: '1px 7px',
+                            fontSize: '0.76rem',
                             fontWeight: 900
                           }}>
                             Qty: {item.quantity} {item.quantity === 1 ? 'pkt' : 'pkts'}
                           </span>
-                          {item.delivery_charge_snapshot !== undefined && item.delivery_charge_snapshot !== null && (
+                          {userRole !== 'DELIVERY_BOY' && item.delivery_charge_snapshot !== undefined && item.delivery_charge_snapshot !== null && (
                             <span style={{
                               background: '#f8fafc',
                               color: '#475569',
                               border: '1px solid #cbd5e1',
-                              borderRadius: '6px',
-                              padding: '2px 8px',
-                              fontSize: '0.78rem',
+                              borderRadius: '5px',
+                              padding: '1px 6px',
+                              fontSize: '0.7rem',
                               fontWeight: 800
                             }}>
-                              🚚 Del: ₹{Number(item.delivery_charge_snapshot).toFixed(2)}
+                              🚚 ₹{Number(item.delivery_charge_snapshot).toFixed(2)}
                             </span>
                           )}
                           {activeCustomer?.billing_type === 'COUPON' && (() => {
@@ -4375,15 +4441,15 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                                 background: isExhausted ? '#fef2f2' : (isCurd ? '#eff6ff' : '#ecfdf5'),
                                 color: isExhausted ? '#b91c1c' : (isCurd ? '#1d4ed8' : '#047857'),
                                 border: `1px solid ${isExhausted ? '#fecaca' : (isCurd ? '#bfdbfe' : '#a7f3d0')}`,
-                                borderRadius: '6px',
-                                padding: '2px 8px',
-                                fontSize: '0.80rem',
+                                borderRadius: '5px',
+                                padding: '1px 6px',
+                                fontSize: '0.7rem',
                                 fontWeight: 800,
                                 display: 'inline-flex',
                                 alignItems: 'center',
-                                gap: '4px'
+                                gap: '3px'
                               }}>
-                                🎟️ {isExhausted ? `0 ${catName} coupons (Exhausted)` : `${itBal} ${catName} ${itBal === 1 ? 'coupon' : 'coupons'} left`}
+                                🎟️ {isExhausted ? `0 ${catName} coupons` : `${itBal} ${catName}`}
                               </span>
                             );
                           })()}
@@ -4391,13 +4457,13 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                       </div>
                     </div>
 
-                    {/* Bottom row: Deliver button or Delivered status + actions */}
+                    {/* Bottom row: Compact Deliver button or Delivered status + actions */}
                     <div style={{
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
-                      gap: '10px',
-                      paddingTop: '10px',
+                      gap: '6px',
+                      paddingTop: '6px',
                       borderTop: `1px solid ${itemDelivered ? '#bbf7d0' : itemSkipped ? '#fecaca' : 'var(--border-color)'}`
                     }}>
                       {itemPending ? (
@@ -4410,45 +4476,45 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                               background: 'linear-gradient(135deg, #15803d, #16a34a)',
                               color: 'white',
                               border: 'none',
-                              borderRadius: '12px',
-                              padding: '12px 18px',
-                              fontSize: '0.95rem',
+                              borderRadius: '9px',
+                              padding: '7px 12px',
+                              fontSize: '0.84rem',
                               fontWeight: 900,
                               cursor: 'pointer',
                               display: 'inline-flex',
                               alignItems: 'center',
                               justifyContent: 'center',
-                              gap: '8px',
-                              boxShadow: '0 3px 10px rgba(22, 163, 74, 0.3)',
-                              minHeight: '46px'
+                              gap: '6px',
+                              boxShadow: '0 2px 6px rgba(22, 163, 74, 0.25)',
+                              minHeight: '34px'
                             }}
                             title="Tap tick mark to mark this product delivered"
                           >
-                            <Check size={20} strokeWidth={3} />
-                            <span>Deliver ✓</span>
+                            <Check size={15} strokeWidth={3} />
+                            <span>Deliver</span>
                           </button>
 
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
                             <button
                               type="button"
                               onClick={() => handleOpenEdit(item)}
                               style={{
                                 background: 'var(--bg-surface)',
                                 color: '#0284c7',
-                                border: '1.5px solid #cbd5e1',
-                                borderRadius: '8px',
-                                padding: '8px 12px',
-                                fontSize: '0.8rem',
+                                border: '1px solid #cbd5e1',
+                                borderRadius: '7px',
+                                padding: '5px 10px',
+                                fontSize: '0.75rem',
                                 fontWeight: 800,
                                 cursor: 'pointer',
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '4px',
-                                minHeight: '44px'
+                                minHeight: '34px'
                               }}
                               title="Edit quantity"
                             >
-                              <Edit3 size={14} />
+                              <Edit3 size={13} />
                               <span>Edit</span>
                             </button>
                             <button
@@ -4457,13 +4523,13 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                               style={{
                                 background: '#fff7ed',
                                 color: '#c2410c',
-                                border: '1.5px solid #fed7aa',
-                                borderRadius: '8px',
-                                padding: '8px 12px',
-                                fontSize: '0.8rem',
+                                border: '1px solid #fed7aa',
+                                borderRadius: '7px',
+                                padding: '5px 10px',
+                                fontSize: '0.75rem',
                                 fontWeight: 800,
                                 cursor: 'pointer',
-                                minHeight: '44px'
+                                minHeight: '34px'
                               }}
                               title="Skip this item"
                             >
@@ -4476,21 +4542,21 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                           <div style={{
                             background: '#dcfce7',
                             color: '#15803d',
-                            border: '1.5px solid #86efac',
-                            borderRadius: '10px',
-                            padding: '7px 14px',
-                            fontSize: '0.88rem',
+                            border: '1px solid #86efac',
+                            borderRadius: '8px',
+                            padding: '4px 10px',
+                            fontSize: '0.78rem',
                             fontWeight: 900,
                             display: 'inline-flex',
                             alignItems: 'center',
-                            gap: '6px',
-                            minHeight: '38px'
+                            gap: '5px',
+                            minHeight: '32px'
                           }}>
-                            <CheckCircle2 size={18} color="#16a34a" style={{ flexShrink: 0 }} />
+                            <CheckCircle2 size={15} color="#16a34a" style={{ flexShrink: 0 }} />
                             <span>Delivered</span>
                           </div>
 
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                             <button
                               type="button"
                               onClick={() => handleOpenCorrection(item)}
@@ -4498,20 +4564,20 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                                 background: '#eff6ff',
                                 color: '#1d4ed8',
                                 border: '1px solid #bfdbfe',
-                                borderRadius: '8px',
-                                padding: '6px 12px',
-                                fontSize: '0.8rem',
+                                borderRadius: '7px',
+                                padding: '4px 10px',
+                                fontSize: '0.74rem',
                                 fontWeight: 800,
                                 cursor: 'pointer',
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '4px',
-                                minHeight: '38px',
+                                minHeight: '32px',
                                 whiteSpace: 'nowrap'
                               }}
                               title="Edit / Correct"
                             >
-                              <Edit3 size={13} />
+                              <Edit3 size={12} />
                               <span>Edit</span>
                             </button>
                             <button
@@ -4521,20 +4587,20 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                                 background: '#fffbeb',
                                 color: '#d97706',
                                 border: '1px solid #fde68a',
-                                borderRadius: '8px',
-                                padding: '6px 12px',
-                                fontSize: '0.8rem',
+                                borderRadius: '7px',
+                                padding: '4px 10px',
+                                fontSize: '0.74rem',
                                 fontWeight: 800,
                                 cursor: 'pointer',
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '4px',
-                                minHeight: '38px',
+                                minHeight: '32px',
                                 whiteSpace: 'nowrap'
                               }}
                               title="Revert back to Pending"
                             >
-                              <RotateCcw size={13} />
+                              <RotateCcw size={12} />
                               <span>Revert</span>
                             </button>
                           </div>
@@ -4543,20 +4609,20 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                         <>
                           <div style={{
                             color: '#dc2626',
-                            fontSize: '0.85rem',
+                            fontSize: '0.76rem',
                             fontWeight: 900,
-                            padding: '7px 14px',
+                            padding: '4px 10px',
                             background: '#fee2e2',
-                            borderRadius: '10px',
+                            borderRadius: '8px',
                             border: '1px solid #fecaca',
                             display: 'inline-flex',
                             alignItems: 'center',
-                            gap: '6px',
-                            minHeight: '38px'
+                            gap: '5px',
+                            minHeight: '32px'
                           }}>
                             <span>⛔ Skipped</span>
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                             <button
                               type="button"
                               onClick={() => handleOpenCorrection(item)}
@@ -4564,20 +4630,20 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                                 background: '#eff6ff',
                                 color: '#1d4ed8',
                                 border: '1px solid #bfdbfe',
-                                borderRadius: '8px',
-                                padding: '6px 12px',
-                                fontSize: '0.8rem',
+                                borderRadius: '7px',
+                                padding: '4px 10px',
+                                fontSize: '0.74rem',
                                 fontWeight: 800,
                                 cursor: 'pointer',
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '4px',
-                                minHeight: '38px',
+                                minHeight: '32px',
                                 whiteSpace: 'nowrap'
                               }}
                               title="Edit / Correct"
                             >
-                              <Edit3 size={13} />
+                              <Edit3 size={12} />
                               <span>Edit</span>
                             </button>
                             <button
@@ -4587,20 +4653,20 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                                 background: '#fffbeb',
                                 color: '#d97706',
                                 border: '1px solid #fde68a',
-                                borderRadius: '8px',
-                                padding: '6px 12px',
-                                fontSize: '0.8rem',
+                                borderRadius: '7px',
+                                padding: '4px 10px',
+                                fontSize: '0.74rem',
                                 fontWeight: 800,
                                 cursor: 'pointer',
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '4px',
-                                minHeight: '38px',
+                                minHeight: '32px',
                                 whiteSpace: 'nowrap'
                               }}
                               title="Revert back to Pending"
                             >
-                              <RotateCcw size={13} />
+                              <RotateCcw size={12} />
                               <span>Revert</span>
                             </button>
                           </div>
@@ -4613,62 +4679,11 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
             )}
           </div>
 
-          {/* 4. Bottom Action Area: Tick confirmation, Not Yet Marked & Next */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '6px' }}>
+          {/* 4. Fixed Compact Footer Area */}
+          <div className="stop-detail-footer">
             {activeCustomer.items.some((it) => it.status !== 'DELIVERED' && it.status !== 'SKIPPED') ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {/* Not Yet Marked Guidance Banner */}
-                <div style={{
-                  padding: '12px 16px',
-                  background: '#fffbeb',
-                  border: '1.5px dashed #f59e0b',
-                  borderRadius: '14px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '10px'
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <Clock size={22} color="#d97706" style={{ flexShrink: 0 }} />
-                    <div>
-                      <div style={{ color: '#b45309', fontWeight: 900, fontSize: '0.96rem' }}>
-                        Not Yet Marked
-                      </div>
-                      <div style={{ color: '#92400e', fontSize: '0.78rem', marginTop: '1px' }}>
-                        Tap the green <strong>Deliver ✓</strong> button above to confirm delivery
-                      </div>
-                    </div>
-                  </div>
-
-                  {activeCustomer.items.filter((it) => it.status !== 'DELIVERED' && it.status !== 'SKIPPED').length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => handleDeliverCustomerGroup(activeCustomer)}
-                      style={{
-                        background: 'linear-gradient(135deg, #15803d, #16a34a)',
-                        color: 'white',
-                        border: 'none',
-                        borderRadius: '8px',
-                        padding: '8px 14px',
-                        fontSize: '0.82rem',
-                        fontWeight: 800,
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '5px',
-                        whiteSpace: 'nowrap',
-                        boxShadow: '0 2px 6px rgba(22, 163, 74, 0.25)'
-                      }}
-                      title="Mark all pending products for this customer delivered"
-                    >
-                      <Check size={15} strokeWidth={3} />
-                      <span>Tick All</span>
-                    </button>
-                  )}
-                </div>
-
-                {/* Delivery boy can go to next customer to mark delivery */}
-                {nextCustomer ? (
+              (nextCustomer || nextZone) && (
+                nextCustomer ? (
                   <button
                     type="button"
                     onClick={() => setSelectedCustomerId(nextCustomer.customer_id)}
@@ -4676,23 +4691,23 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                       width: '100%',
                       background: 'var(--bg-surface)',
                       color: 'var(--text-primary)',
-                      border: '1.5px solid var(--border-color)',
-                      borderRadius: '12px',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '9px',
                       fontWeight: 800,
-                      fontSize: '0.94rem',
-                      padding: '12px 18px',
+                      fontSize: '0.82rem',
+                      padding: '6px 10px',
                       cursor: 'pointer',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      gap: '8px',
-                      minHeight: '48px'
+                      gap: '5px',
+                      minHeight: '34px'
                     }}
                   >
-                    <span>Go to Next Customer ({nextCustomer.flat_no ? (nextCustomer.flat_no.toLowerCase().includes('flat') || nextCustomer.flat_no.toLowerCase().includes('villa') ? nextCustomer.flat_no : `Flat ${nextCustomer.flat_no}`) : nextCustomer.customer_name}) ➔</span>
-                    <ChevronRight size={18} />
+                    <span>Next: {nextCustomer.flat_no ? (nextCustomer.flat_no.toLowerCase().includes('flat') || nextCustomer.flat_no.toLowerCase().includes('villa') ? nextCustomer.flat_no : `Flat ${nextCustomer.flat_no}`) : nextCustomer.customer_name} ➔</span>
+                    <ChevronRight size={15} />
                   </button>
-                ) : nextZone ? (
+                ) : (
                   <button
                     type="button"
                     onClick={() => handleDoneAndMoveToNextZone()}
@@ -4700,24 +4715,24 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                       width: '100%',
                       background: 'var(--bg-surface)',
                       color: 'var(--text-primary)',
-                      border: '1.5px solid var(--border-color)',
-                      borderRadius: '12px',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '9px',
                       fontWeight: 800,
-                      fontSize: '0.94rem',
-                      padding: '12px 18px',
+                      fontSize: '0.82rem',
+                      padding: '6px 10px',
                       cursor: 'pointer',
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      gap: '8px',
-                      minHeight: '48px'
+                      gap: '5px',
+                      minHeight: '34px'
                     }}
                   >
-                    <span>Go to Next Zone ({nextZone.name}) ➔</span>
-                    <ChevronRight size={18} />
+                    <span>Next Zone ({nextZone.name}) ➔</span>
+                    <ChevronRight size={15} />
                   </button>
-                ) : null}
-              </div>
+                )
+              )
             ) : nextCustomer ? (
               <button
                 type="button"
@@ -4727,21 +4742,21 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                   background: 'linear-gradient(135deg, #1d4ed8, #2563eb)',
                   color: 'white',
                   border: 'none',
-                  borderRadius: '14px',
+                  borderRadius: '9px',
                   fontWeight: 900,
-                  fontSize: '1.05rem',
-                  padding: '14px 20px',
+                  fontSize: '0.9rem',
+                  padding: '8px 12px',
                   cursor: 'pointer',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: '8px',
-                  boxShadow: '0 4px 14px rgba(37, 99, 235, 0.35)',
-                  minHeight: '52px'
+                  gap: '6px',
+                  boxShadow: '0 3px 10px rgba(37, 99, 235, 0.3)',
+                  minHeight: '38px'
                 }}
               >
                 <span>NEXT: {nextCustomer.flat_no ? (nextCustomer.flat_no.toLowerCase().includes('flat') || nextCustomer.flat_no.toLowerCase().includes('villa') ? nextCustomer.flat_no : `Flat ${nextCustomer.flat_no}`) : nextCustomer.customer_name} ➔</span>
-                <ChevronRight size={20} />
+                <ChevronRight size={17} />
               </button>
             ) : nextZone ? (
               <button
@@ -4752,63 +4767,52 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                   background: 'linear-gradient(135deg, #059669, #10b981)',
                   color: 'white',
                   border: 'none',
-                  borderRadius: '14px',
+                  borderRadius: '9px',
                   fontWeight: 900,
-                  fontSize: '0.98rem',
-                  padding: '14px 18px',
+                  fontSize: '0.86rem',
+                  padding: '8px 12px',
                   cursor: 'pointer',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: '8px',
-                  boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)',
-                  minHeight: '52px',
+                  gap: '6px',
+                  boxShadow: '0 3px 10px rgba(16, 185, 129, 0.3)',
+                  minHeight: '38px',
                   whiteSpace: 'normal',
-                  lineHeight: 1.3,
+                  lineHeight: 1.25,
                   textAlign: 'center'
                 }}
               >
-                <CheckCheck size={20} style={{ flexShrink: 0 }} />
-                <span>DONE & MOVE TO NEXT ZONE ({nextZone.name}) ➔</span>
+                <CheckCheck size={16} style={{ flexShrink: 0 }} />
+                <span>DONE & NEXT ZONE ({nextZone.name}) ➔</span>
               </button>
-            ) : (
-              <div style={{
-                padding: '16px 20px',
-                background: '#dcfce7',
-                color: '#15803d',
-                borderRadius: '12px',
-                fontWeight: 800,
-                textAlign: 'center',
-                fontSize: '0.98rem'
-              }}>
-                ✓ All Deliveries Completed for Today!
-              </div>
-            )}
+            ) : null}
 
-            {/* Bottom Utilities Row: Extra Product, Skip, Revert */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: '8px', paddingTop: '4px' }}>
+            {/* Single-Row Bottom Utilities: Extra Product, Coupon Book, Skip All, Revert All */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px' }}>
               <button
                 type="button"
                 onClick={() => handleOpenExtra(activeCustomer.items[0] || activeCustomer)}
                 style={{
+                  flex: '1 1 0',
                   background: '#fffbeb',
                   color: '#b45309',
-                  border: '1.5px solid #fde68a',
+                  border: '1px solid #fde68a',
                   fontWeight: 800,
-                  fontSize: '0.82rem',
-                  padding: '10px 10px',
-                  borderRadius: '10px',
+                  fontSize: '0.72rem',
+                  padding: '5px 6px',
+                  borderRadius: '7px',
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: '6px',
+                  gap: '3px',
                   cursor: 'pointer',
-                  minHeight: '44px',
+                  minHeight: '32px',
                   whiteSpace: 'nowrap'
                 }}
               >
-                <PlusCircle size={16} color="#d97706" style={{ flexShrink: 0 }} />
-                <span>Extra Product</span>
+                <PlusCircle size={13} color="#d97706" style={{ flexShrink: 0 }} />
+                <span>{submittingExtra ? 'Saving...' : 'Extra'}</span>
               </button>
 
               {/* Delivery Person Key: Handover & Add New Coupon Book */}
@@ -4816,25 +4820,26 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                 type="button"
                 onClick={() => handleOpenIssueCouponModal(activeCustomer)}
                 style={{
+                  flex: '1 1 0',
                   background: activeCustomer.billing_type === 'COUPON' && (activeCustomer.coupon_balance || 0) <= 0 ? '#fef2f2' : '#ecfdf5',
                   color: activeCustomer.billing_type === 'COUPON' && (activeCustomer.coupon_balance || 0) <= 0 ? '#b91c1c' : '#047857',
-                  border: activeCustomer.billing_type === 'COUPON' && (activeCustomer.coupon_balance || 0) <= 0 ? '1.5px solid #fca5a5' : '1.5px solid #a7f3d0',
+                  border: activeCustomer.billing_type === 'COUPON' && (activeCustomer.coupon_balance || 0) <= 0 ? '1px solid #fca5a5' : '1px solid #a7f3d0',
                   fontWeight: 800,
-                  fontSize: '0.82rem',
-                  padding: '10px 10px',
-                  borderRadius: '10px',
+                  fontSize: '0.72rem',
+                  padding: '5px 6px',
+                  borderRadius: '7px',
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: '6px',
+                  gap: '3px',
                   cursor: 'pointer',
-                  minHeight: '44px',
+                  minHeight: '32px',
                   whiteSpace: 'nowrap'
                 }}
                 title="Give & Record New Coupon Book directly while delivering"
               >
-                <Ticket size={16} color={activeCustomer.billing_type === 'COUPON' && (activeCustomer.coupon_balance || 0) <= 0 ? '#dc2626' : '#059669'} style={{ flexShrink: 0 }} />
-                <span>Coupon Book</span>
+                <Ticket size={13} color={activeCustomer.billing_type === 'COUPON' && (activeCustomer.coupon_balance || 0) <= 0 ? '#dc2626' : '#059669'} style={{ flexShrink: 0 }} />
+                <span>Coupons</span>
               </button>
 
               {activeCustomer.customer_category === 'BULK_HOTEL' && (
@@ -4842,18 +4847,20 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                   type="button"
                   onClick={() => handleOpenBulkModal(activeCustomer)}
                   style={{
+                    flex: '1 1 0',
                     background: '#f3e8ff',
                     color: '#7c3aed',
-                    border: '1.5px solid #d8b4fe',
+                    border: '1px solid #d8b4fe',
                     fontWeight: 800,
-                    fontSize: '0.84rem',
-                    padding: '10px 14px',
-                    borderRadius: '10px',
+                    fontSize: '0.72rem',
+                    padding: '5px 6px',
+                    borderRadius: '7px',
                     cursor: 'pointer',
-                    minHeight: '44px'
+                    minHeight: '32px',
+                    whiteSpace: 'nowrap'
                   }}
                 >
-                  Manage Products
+                  Bulk Items
                 </button>
               )}
 
@@ -4862,18 +4869,20 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                   type="button"
                   onClick={() => handleOpenSkip(activeCustomer)}
                   style={{
+                    flex: '1 1 0',
                     background: '#fff7ed',
                     color: '#c2410c',
-                    border: '1.5px solid #fed7aa',
+                    border: '1px solid #fed7aa',
                     fontWeight: 800,
-                    fontSize: '0.84rem',
+                    fontSize: '0.72rem',
                     cursor: 'pointer',
-                    padding: '10px 14px',
-                    borderRadius: '10px',
-                    minHeight: '44px'
+                    padding: '5px 6px',
+                    borderRadius: '7px',
+                    minHeight: '32px',
+                    whiteSpace: 'nowrap'
                   }}
                 >
-                  Skip Customer
+                  Skip All
                 </button>
               )}
 
@@ -4882,25 +4891,26 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                   type="button"
                   onClick={() => handleRevertCustomer(activeCustomer)}
                   style={{
+                    flex: '1 1 0',
                     background: 'var(--bg-surface)',
                     color: 'var(--text-secondary)',
-                    border: '1.5px solid var(--border-color)',
+                    border: '1px solid var(--border-color)',
                     fontWeight: 800,
-                    fontSize: '0.82rem',
+                    fontSize: '0.72rem',
                     cursor: 'pointer',
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    gap: '6px',
-                    padding: '10px 8px',
-                    borderRadius: '10px',
-                    minHeight: '44px',
+                    gap: '3px',
+                    padding: '5px 6px',
+                    borderRadius: '7px',
+                    minHeight: '32px',
                     whiteSpace: 'nowrap'
                   }}
                   title="Revert all items back to pending"
                 >
-                  <RotateCcw size={15} style={{ flexShrink: 0 }} />
-                  <span>Revert to Pending</span>
+                  <RotateCcw size={12} style={{ flexShrink: 0 }} />
+                  <span>Revert All</span>
                 </button>
               )}
             </div>
@@ -4915,72 +4925,49 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
         isOpen={isEditModalOpen}
         onClose={() => !submittingEdit && setIsEditModalOpen(false)}
         title="Edit Today's Quantity"
-        maxWidth="480px"
+        maxWidth="440px"
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', width: '100%', boxSizing: 'border-box' }}>
           {editError && (
-            <div style={{ padding: '10px 14px', background: '#fee2e2', border: '1px solid #f87171', color: '#991b1b', borderRadius: 'var(--radius-md)', fontSize: '0.85rem', fontWeight: '600' }}>
+            <div style={{ padding: '8px 12px', background: '#fee2e2', border: '1px solid #f87171', color: '#991b1b', borderRadius: 'var(--radius-md)', fontSize: '0.82rem', fontWeight: '600' }}>
               {editError}
             </div>
           )}
 
-          {/* Customer info (Image 2 style) */}
-          <div style={{ borderBottom: '1px solid #f1f5f9', paddingBottom: '10px' }}>
-            <div style={{ fontWeight: '900', fontSize: '1.1rem', color: '#0f172a' }}>
+          {/* Customer info */}
+          <div style={{ borderBottom: '1px solid #f1f5f9', paddingBottom: '6px' }}>
+            <div style={{ fontWeight: '900', fontSize: '1rem', color: '#0f172a' }}>
               {editingDelivery?.customer_name} {editingDelivery?.flat_no && `(${editingDelivery?.flat_no})`}
             </div>
-            <div style={{ fontSize: '0.82rem', color: '#64748b', marginTop: '2px' }}>
+            <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px' }}>
               {editingDelivery?.customer_address || 'Customer'}
             </div>
           </div>
 
           {/* Product row with image and normal subscription info */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', background: '#f8fafc', padding: '12px 14px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', background: '#f8fafc', padding: '9px 12px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
             <ProductPacketImage
               category={editingDelivery?.category_snapshot}
               productName={editingDelivery?.product_name_snapshot}
               imageUrl={editingDelivery?.product_image_url}
-              size={48}
+              size={42}
             />
-            <div style={{ flex: 1 }}>
-              <div style={{ fontWeight: '800', fontSize: '0.98rem', color: '#0f172a' }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontWeight: '800', fontSize: '0.94rem', color: '#0f172a', wordBreak: 'break-word' }}>
                 {editingDelivery?.product_name_snapshot}
               </div>
-              <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '2px' }}>
+              <div style={{ fontSize: '0.76rem', color: '#64748b', marginTop: '2px' }}>
                 {editingDelivery?.variant_snapshot}
               </div>
             </div>
           </div>
 
           {/* Normal Subscription Display */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '4px 0', fontSize: '0.9rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '2px 0', fontSize: '0.84rem' }}>
             <span style={{ color: '#475569', fontWeight: '600' }}>Normal Subscription</span>
             <span style={{ fontWeight: '800', color: '#0f172a' }}>
               {editingDelivery?.subscription_quantity || 1} {(editingDelivery?.subscription_quantity || 1) === 1 ? 'packet/day' : 'packets/day'}
             </span>
-          </div>
-
-          {/* Product for Today (allows changing product variant if customer requested alternate for today) */}
-          <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label" style={{ fontWeight: '700', fontSize: '0.82rem', color: '#475569' }}>
-              Selected Product for Today
-            </label>
-            <select
-              className="form-input"
-              value={editForm.product_id || ''}
-              onChange={(e) => setEditForm((prev) => ({ ...prev, product_id: parseInt(e.target.value, 10) }))}
-              style={{ fontWeight: '700', fontSize: '0.875rem', padding: '9px 12px' }}
-            >
-              {products.map((p) => {
-                const regularPid = editingDelivery?.subscription_product_id || editingDelivery?.product_id;
-                const isRegular = p.id === regularPid;
-                return (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.variant_label}) — ₹{p.selling_price.toFixed(2)}{isRegular ? ' ★ Regular Subscription' : ''}
-                  </option>
-                );
-              })}
-            </select>
           </div>
 
           {/* Quantity Controls matching Image 2 */}
@@ -5121,8 +5108,28 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
             <div>• Only applies to selected date ({formatDisplayDate(selectedDate)})</div>
           </div>
 
-          {/* Actions */}
-          <div style={{ display: 'flex', gap: '10px', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px', borderTop: '1px solid #f1f5f9', paddingTop: '12px' }}>
+          {/* Actions: cleanly fits mobile and desktop without clipping Save */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '4px', borderTop: '1px solid #f1f5f9', paddingTop: '10px', width: '100%' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', width: '100%' }}>
+              <button
+                type="button"
+                onClick={() => setIsEditModalOpen(false)}
+                className="btn btn-outline"
+                style={{ width: '100%', justifyContent: 'center' }}
+                disabled={submittingEdit}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveEdit}
+                className="btn btn-primary"
+                style={{ width: '100%', justifyContent: 'center', fontWeight: '800', background: '#2563eb', borderColor: '#1d4ed8' }}
+                disabled={submittingEdit}
+              >
+                {submittingEdit ? 'Saving...' : 'Save'}
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => {
@@ -5131,26 +5138,11 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                 handleOpenExtra(target);
               }}
               className="btn btn-sm"
-              style={{ background: '#fffbeb', color: '#b45309', border: '1.5px solid #fde68a', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '6px' }}
+              style={{ width: '100%', justifyContent: 'center', background: '#fffbeb', color: '#b45309', border: '1px solid #fde68a', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '6px' }}
             >
               <PlusCircle size={14} color="#d97706" />
               <span>Add Extra Product</span>
             </button>
-
-            <div style={{ display: 'flex', gap: '10px' }}>
-              <button type="button" onClick={() => setIsEditModalOpen(false)} className="btn btn-outline" disabled={submittingEdit}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveEdit}
-                className="btn btn-primary"
-                style={{ fontWeight: '800', minWidth: '120px', background: '#2563eb', borderColor: '#1d4ed8' }}
-                disabled={submittingEdit}
-              >
-                {submittingEdit ? 'Saving...' : 'Save'}
-              </button>
-            </div>
           </div>
         </div>
       </Modal>
@@ -5539,22 +5531,24 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '6px', flexShrink: 0 }}>
                           <button
                             type="button"
+                            disabled={submittingExtra}
                             onClick={() => handleQuickAddExtra(p)}
                             style={{
                               padding: '5px 10px',
                               borderRadius: '8px',
                               border: 'none',
-                              background: 'linear-gradient(135deg, #059669, #10b981)',
+                              background: submittingExtra ? '#94a3b8' : 'linear-gradient(135deg, #059669, #10b981)',
                               color: 'white',
                               fontWeight: 800,
                               fontSize: '0.76rem',
-                              cursor: 'pointer',
+                              cursor: submittingExtra ? 'not-allowed' : 'pointer',
                               display: 'inline-flex',
                               alignItems: 'center',
                               gap: '4px',
-                              boxShadow: '0 2px 6px rgba(16, 185, 129, 0.3)',
+                              boxShadow: submittingExtra ? 'none' : '0 2px 6px rgba(16, 185, 129, 0.3)',
                               touchAction: 'manipulation',
-                              whiteSpace: 'nowrap'
+                              whiteSpace: 'nowrap',
+                              opacity: submittingExtra ? 0.7 : 1
                             }}
                             title={`Instantly add 1 × ${p.name} in one click`}
                           >

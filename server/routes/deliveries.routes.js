@@ -1913,10 +1913,22 @@ router.post('/temporary-change', verifyToken, async (req, res) => {
   }
 });
 
+const EXTRA_IDEMPOTENCY_TTL_MS = 5 * 60 * 1000;
+const extraSubmissionIdempotencyCache = new Map();
+
+function pruneExtraIdempotencyCache(now = Date.now()) {
+  for (const [k, entry] of extraSubmissionIdempotencyCache.entries()) {
+    if (!entry || entry.expiresAt <= now) {
+      extraSubmissionIdempotencyCache.delete(k);
+    }
+  }
+}
+
 // Add Extra Product / On-spot customer request (Accessible to both Delivery Boys & Admins)
 router.post('/extra', verifyToken, async (req, res) => {
   try {
-    const { customer_id, product_id, quantity, items, delivery_date, status = 'DELIVERED', notes } = req.body;
+    const { customer_id, product_id, quantity, items, delivery_date, status = 'DELIVERED', notes, idempotency_key } = req.body;
+    const rawIdemKey = String(idempotency_key || req.headers['idempotency-key'] || '').trim();
 
     if (!customer_id) {
       return res.status(400).json({ error: 'Customer is required' });
@@ -1955,144 +1967,186 @@ router.post('/extra', verifyToken, async (req, res) => {
     }
 
     const deliveryBoyId = req.user.role === 'DELIVERY_BOY' ? req.user.id : (customer.delivery_boy_id || null);
-    const createdDeliveryIds = [];
 
-    // Batch-load all requested products and existing customer deliveries for targetDate in parallel
+    // Pre-load requested products (read-only metadata)
     const uniqueProdIds = [...new Set(itemsToProcess.map(it => it.product_id))];
     const prodPlaceholders = uniqueProdIds.map(() => '?').join(',');
-    const [prodRows, existingDayRows] = await Promise.all([
-      db.prepare(`SELECT * FROM products WHERE id IN (${prodPlaceholders})`).all(...uniqueProdIds),
-      db.prepare(`SELECT * FROM deliveries WHERE customer_id = ? AND delivery_date = ?`).all(customer_id, targetDate)
-    ]);
-
+    const prodRows = await db.prepare(`SELECT * FROM products WHERE id IN (${prodPlaceholders})`).all(...uniqueProdIds);
     const productById = new Map((prodRows || []).map(p => [Number(p.id), p]));
-    const existingByProdId = new Map((existingDayRows || []).map(d => [Number(d.product_id), d]));
 
-    for (const item of itemsToProcess) {
-      const product = productById.get(Number(item.product_id));
-      if (!product) continue;
+    const idemCacheKey = rawIdemKey
+      ? `${customer.agent_id || req.agentId || 1}:${req.user?.id || 0}:${customer.id}:${targetDate}:${rawIdemKey}`
+      : null;
 
-      const qty = item.quantity;
-      const existing = existingByProdId.get(Number(item.product_id));
-      let deliveryId = null;
-
-      const effUnitPrice = (existing && Number(existing.unit_price_snapshot) > 0)
-        ? Number(existing.unit_price_snapshot)
-        : await getProductPriceForDate(product.id, targetDate, product.selling_price);
-
-      if (existing) {
-        const newQty = (existing.status === 'SKIPPED' && existing.quantity === 0) ? qty : (existing.quantity + qty);
-        const totalProductAmount = parseFloat((effUnitPrice * newQty).toFixed(2));
-
-        const calc = calculateDeliveryChargesForCustomerDay(customer, [{
-          productId: product.id,
-          productName: product.name,
-          category: product.category,
-          variantLabel: product.variant_label,
-          unitVolumeLitres: product.unit_volume_litres,
-          quantity: newQty,
-          sellingPrice: effUnitPrice,
-          deliveryChargeType: product.delivery_charge_type,
-          fixedDeliveryCharge: product.fixed_delivery_charge
-        }], customer.billing_type);
-
-        const deliveryCharge = calc[0] ? (calc[0].deliveryCharge || 0) : 0;
-        const totalAmount = parseFloat((totalProductAmount + deliveryCharge).toFixed(2));
-        const extraNote = notes ? ` [Extra: ${notes}]` : ` [+${qty} extra added on delivery]`;
-        const updatedNotes = existing.notes ? `${existing.notes} ${extraNote}` : extraNote.trim();
-
-        await db.prepare(`
-          UPDATE deliveries
-          SET quantity = ?,
-              unit_price_snapshot = ?,
-              total_product_amount = ?,
-              delivery_charge_snapshot = ?,
-              total_amount = ?,
-              status = ?,
-              notes = ?,
-              updated_at = datetime('now', 'localtime')
-          WHERE id = ?
-        `).run(
-          newQty,
-          effUnitPrice,
-          totalProductAmount,
-          deliveryCharge,
-          totalAmount,
-          status || 'DELIVERED',
-          updatedNotes,
-          existing.id
-        );
-        deliveryId = existing.id;
-      } else {
-        const totalProductAmount = parseFloat((effUnitPrice * qty).toFixed(2));
-        const calc = calculateDeliveryChargesForCustomerDay(customer, [{
-          productId: product.id,
-          productName: product.name,
-          category: product.category,
-          variantLabel: product.variant_label,
-          unitVolumeLitres: product.unit_volume_litres,
-          quantity: qty,
-          sellingPrice: effUnitPrice,
-          deliveryChargeType: product.delivery_charge_type,
-          fixedDeliveryCharge: product.fixed_delivery_charge
-        }], customer.billing_type);
-
-        const deliveryCharge = calc[0] ? (calc[0].deliveryCharge || 0) : 0;
-        const totalAmount = parseFloat((totalProductAmount + deliveryCharge).toFixed(2));
-
-        const result = await db.prepare(`
-          INSERT INTO deliveries (
-            customer_id, delivery_boy_id, delivery_date, product_id,
-            product_name_snapshot, category_snapshot, variant_snapshot,
-            unit_volume_litres_snapshot, quantity, unit_price_snapshot,
-            total_product_amount, delivery_charge_snapshot, total_amount,
-            status, notes, agent_id, created_at, updated_at
-          ) VALUES (
-            ?, ?, ?, ?,
-            ?, ?, ?,
-            ?, ?, ?,
-            ?, ?, ?,
-            ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
-          )
-        `).run(
-          customer.id,
-          deliveryBoyId,
-          targetDate,
-          product.id,
-          product.name,
-          product.category,
-          product.variant_label,
-          product.unit_volume_litres,
-          qty,
-          effUnitPrice,
-          totalProductAmount,
-          deliveryCharge,
-          totalAmount,
-          status || 'DELIVERED',
-          notes ? `Extra product: ${notes}` : 'Extra product requested on delivery',
-          customer.agent_id || req.agentId || 1
-        );
-        deliveryId = result.lastInsertRowid;
-      }
-
-      if (deliveryId) {
-        createdDeliveryIds.push(deliveryId);
-        if (customer.billing_type === 'COUPON') {
-          try {
-            const { syncCouponsForDelivery } = require('../services/couponService');
-            await syncCouponsForDelivery(deliveryId);
-          } catch (cpnErr) {
-            console.warn('Coupon sync on extra product warning:', cpnErr.message);
+    let setCacheInTx = false;
+    let txResult;
+    try {
+      txResult = await withCustomerCouponTxLock(customer.id, async () => {
+        if (idemCacheKey) {
+          const now = Date.now();
+          pruneExtraIdempotencyCache(now);
+          const cached = extraSubmissionIdempotencyCache.get(idemCacheKey);
+          if (cached && cached.expiresAt > now) {
+            return {
+              deliveryIds: cached.deliveryIds,
+              count: cached.count,
+              idempotentReplay: true
+            };
           }
         }
+
+        const existingDayRows = await db.prepare(
+          `SELECT * FROM deliveries WHERE customer_id = ? AND delivery_date = ?`
+        ).all(customer.id, targetDate);
+        const existingByProdId = new Map((existingDayRows || []).map(d => [Number(d.product_id), d]));
+        const createdDeliveryIds = [];
+
+        for (const item of itemsToProcess) {
+          const product = productById.get(Number(item.product_id));
+          if (!product) continue;
+
+          const qty = item.quantity;
+          const existing = existingByProdId.get(Number(item.product_id));
+          let deliveryId = null;
+
+          const effUnitPrice = (existing && Number(existing.unit_price_snapshot) > 0)
+            ? Number(existing.unit_price_snapshot)
+            : await getProductPriceForDate(product.id, targetDate, product.selling_price);
+
+          if (existing) {
+            const newQty = (existing.status === 'SKIPPED' && existing.quantity === 0) ? qty : (existing.quantity + qty);
+            const totalProductAmount = parseFloat((effUnitPrice * newQty).toFixed(2));
+
+            const calc = calculateDeliveryChargesForCustomerDay(customer, [{
+              productId: product.id,
+              productName: product.name,
+              category: product.category,
+              variantLabel: product.variant_label,
+              unitVolumeLitres: product.unit_volume_litres,
+              quantity: newQty,
+              sellingPrice: effUnitPrice,
+              deliveryChargeType: product.delivery_charge_type,
+              fixedDeliveryCharge: product.fixed_delivery_charge
+            }], customer.billing_type);
+
+            const deliveryCharge = calc[0] ? (calc[0].deliveryCharge || 0) : 0;
+            const totalAmount = parseFloat((totalProductAmount + deliveryCharge).toFixed(2));
+            const extraNote = notes ? ` [Extra: ${notes}]` : ` [+${qty} extra added on delivery]`;
+            const updatedNotes = existing.notes ? `${existing.notes} ${extraNote}` : extraNote.trim();
+
+            await db.prepare(`
+              UPDATE deliveries
+              SET quantity = ?,
+                  unit_price_snapshot = ?,
+                  total_product_amount = ?,
+                  delivery_charge_snapshot = ?,
+                  total_amount = ?,
+                  status = ?,
+                  notes = ?,
+                  updated_at = datetime('now', 'localtime')
+              WHERE id = ?
+            `).run(
+              newQty,
+              effUnitPrice,
+              totalProductAmount,
+              deliveryCharge,
+              totalAmount,
+              status || 'DELIVERED',
+              updatedNotes,
+              existing.id
+            );
+            deliveryId = existing.id;
+          } else {
+            const totalProductAmount = parseFloat((effUnitPrice * qty).toFixed(2));
+            const calc = calculateDeliveryChargesForCustomerDay(customer, [{
+              productId: product.id,
+              productName: product.name,
+              category: product.category,
+              variantLabel: product.variant_label,
+              unitVolumeLitres: product.unit_volume_litres,
+              quantity: qty,
+              sellingPrice: effUnitPrice,
+              deliveryChargeType: product.delivery_charge_type,
+              fixedDeliveryCharge: product.fixed_delivery_charge
+            }], customer.billing_type);
+
+            const deliveryCharge = calc[0] ? (calc[0].deliveryCharge || 0) : 0;
+            const totalAmount = parseFloat((totalProductAmount + deliveryCharge).toFixed(2));
+
+            const result = await db.prepare(`
+              INSERT INTO deliveries (
+                customer_id, delivery_boy_id, delivery_date, product_id,
+                product_name_snapshot, category_snapshot, variant_snapshot,
+                unit_volume_litres_snapshot, quantity, unit_price_snapshot,
+                total_product_amount, delivery_charge_snapshot, total_amount,
+                status, notes, agent_id, created_at, updated_at
+              ) VALUES (
+                ?, ?, ?, ?,
+                ?, ?, ?,
+                ?, ?, ?,
+                ?, ?, ?,
+                ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
+              )
+            `).run(
+              customer.id,
+              deliveryBoyId,
+              targetDate,
+              product.id,
+              product.name,
+              product.category,
+              product.variant_label,
+              product.unit_volume_litres,
+              qty,
+              effUnitPrice,
+              totalProductAmount,
+              deliveryCharge,
+              totalAmount,
+              status || 'DELIVERED',
+              notes ? `Extra product: ${notes}` : 'Extra product requested on delivery',
+              customer.agent_id || req.agentId || 1
+            );
+            deliveryId = result.lastInsertRowid;
+          }
+
+          if (deliveryId) {
+            createdDeliveryIds.push(deliveryId);
+            if (customer.billing_type === 'COUPON') {
+              try {
+                await syncCouponsForDelivery(deliveryId);
+              } catch (cpnErr) {
+                console.warn('Coupon sync on extra product warning:', cpnErr.message);
+              }
+            }
+          }
+        }
+
+        // Recalculate combined daily Milk-rule charges across all items for this customer on targetDate
+        await recalculateCustomerDayDeliveries(customer.id, targetDate);
+
+        if (idemCacheKey) {
+          extraSubmissionIdempotencyCache.set(idemCacheKey, {
+            deliveryIds: createdDeliveryIds,
+            count: itemsToProcess.length,
+            expiresAt: Date.now() + EXTRA_IDEMPOTENCY_TTL_MS
+          });
+          setCacheInTx = true;
+        }
+
+        return {
+          deliveryIds: createdDeliveryIds,
+          count: itemsToProcess.length,
+          idempotentReplay: false
+        };
+      });
+    } catch (txErr) {
+      if (setCacheInTx && idemCacheKey) {
+        extraSubmissionIdempotencyCache.delete(idemCacheKey);
       }
+      throw txErr;
     }
 
-    // Recalculate combined daily Milk-rule charges across all items for this customer on targetDate
-    await recalculateCustomerDayDeliveries(customer.id, targetDate);
-
     // Refresh monthly bill only when applicable (never for WEEKLY or COUPON)
-    if (customer.billing_type !== 'WEEKLY' && customer.billing_type !== 'COUPON') {
+    if (!txResult.idempotentReplay && customer.billing_type !== 'WEEKLY' && customer.billing_type !== 'COUPON') {
       const billingMonth = targetDate.slice(0, 7);
       const existingBill = await db.prepare(`
         SELECT id, billing_type FROM bills WHERE customer_id = ? AND billing_month = ? AND status != 'CANCELLED'
@@ -2108,29 +2162,53 @@ router.post('/extra', verifyToken, async (req, res) => {
       }
     }
 
-    const updatedDayDeliveries = await db.prepare(`
-      SELECT d.*, 
-             c.name as customer_name, c.phone as customer_phone, c.address as customer_address,
-             c.flat_no, c.route as customer_route, c.customer_category, c.billing_type,
-             c.coupon_balance as customer_coupon_balance,
-             c.serial_no as customer_serial_no, c.serial_no,
-             p.image_url as product_image_url,
-             u.name as delivery_boy_name
-      FROM deliveries d
-      JOIN customers c ON d.customer_id = c.id
-      LEFT JOIN products p ON d.product_id = p.id
-      LEFT JOIN users u ON d.delivery_boy_id = u.id
-      WHERE d.customer_id = ? AND d.delivery_date = ?
-      ORDER BY d.id ASC
-    `).all(customer.id, targetDate);
+    const [updatedDayDeliveries, custPayments] = await Promise.all([
+      db.prepare(`
+        SELECT d.*, 
+               c.name as customer_name, c.phone as customer_phone, c.address as customer_address,
+               c.flat_no, c.route as customer_route, c.customer_category, c.billing_type,
+               c.delivery_charge_type, c.custom_delivery_charges,
+               c.coupon_balance as customer_coupon_balance,
+               c.coupon_balance, c.advance_balance, c.pending_balance,
+               c.serial_no as customer_serial_no, c.serial_no,
+               c.zone_id, z.name as zone_name, z.address as zone_address, z.route_order as zone_route_order, z.image_url as zone_image_url, z.route_id,
+               p.image_url as product_image_url, p.is_coupon_eligible,
+               u.name as delivery_boy_name
+        FROM deliveries d
+        JOIN customers c ON d.customer_id = c.id
+        LEFT JOIN zones z ON c.zone_id = z.id
+        LEFT JOIN products p ON d.product_id = p.id
+        LEFT JOIN users u ON d.delivery_boy_id = u.id
+        WHERE d.customer_id = ? AND d.delivery_date = ?
+        ORDER BY d.id ASC
+      `).all(customer.id, targetDate),
+      Promise.resolve().then(() => db.prepare(`
+        SELECT p.id, p.receipt_number, p.customer_id, p.payment_type, p.amount,
+               p.payment_date, p.payment_method, p.reference_number, p.notes,
+               p.created_at, p.recorded_by_user_id, u.name as recorded_by_name
+        FROM payments p
+        LEFT JOIN users u ON p.recorded_by_user_id = u.id
+        WHERE p.customer_id = ? AND p.payment_date = ? AND (p.is_deleted = 0 OR p.is_deleted IS NULL)
+        ORDER BY p.id DESC
+      `).all(customer.id, targetDate)).catch(() => [])
+    ]);
 
-    res.status(201).json({
+    const paidTodayAmount = (custPayments || []).reduce((sum, cp) => sum + (Number(cp.amount) || 0), 0);
+    const enrichedDayDeliveries = (updatedDayDeliveries || []).map((row) => ({
+      ...row,
+      today_payments: custPayments || [],
+      paid_today_amount: paidTodayAmount
+    }));
+
+    const createdDeliveryIds = txResult.deliveryIds || [];
+    res.status(txResult.idempotentReplay ? 200 : 201).json({
       success: true,
-      message: `${itemsToProcess.length} extra product(s) added successfully!`,
-      count: itemsToProcess.length,
+      idempotentReplay: Boolean(txResult.idempotentReplay),
+      message: `${txResult.count} extra product(s) added successfully!`,
+      count: txResult.count,
       deliveryIds: createdDeliveryIds,
-      deliveries: updatedDayDeliveries,
-      delivery: updatedDayDeliveries.find(d => createdDeliveryIds.includes(d.id)) || updatedDayDeliveries[0] || null
+      deliveries: enrichedDayDeliveries,
+      delivery: enrichedDayDeliveries.find(d => createdDeliveryIds.includes(d.id)) || enrichedDayDeliveries[0] || null
     });
   } catch (err) {
     console.error('Add extra product error:', err);
