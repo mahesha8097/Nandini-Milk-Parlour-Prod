@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, lazy, Suspense } from 'react';
 import { api } from '../../api/client';
 import Modal from '../../components/common/Modal';
 import CustomerProfileModal from './CustomerProfileModal';
@@ -18,8 +18,12 @@ import {
   Home,
   ShoppingBag,
   Sparkles,
+  Share2,
   Route as RouteIcon
 } from 'lucide-react';
+
+const BillInvoiceModal = lazy(() => import('./BillInvoiceModal'));
+const MonthlyBillGeneratePage = lazy(() => import('./MonthlyBillGeneratePage'));
 
 function ZoneBuildingThumbnail({ name = '', index = 0 }) {
   const lower = (name || '').toLowerCase();
@@ -133,6 +137,31 @@ export default function ZonesPage({ onNavigate }) {
 
   // Customer Profile Modal
   const [profileCustomerId, setProfileCustomerId] = useState(null);
+  const [loadingInvoiceCustId, setLoadingInvoiceCustId] = useState(null);
+  const [invoiceBillId, setInvoiceBillId] = useState(null);
+  const [invoiceCustomerBills, setInvoiceCustomerBills] = useState([]);
+  const [billGenCustomer, setBillGenCustomer] = useState(null);
+
+  const handleOpenCustomerInvoice = async (cust) => {
+    if (!cust?.id || loadingInvoiceCustId) return;
+    try {
+      setLoadingInvoiceCustId(cust.id);
+      const billsRes = await api.get(`/bills?customer_id=${cust.id}`);
+      const activeBills = (Array.isArray(billsRes) ? billsRes : []).filter(
+        (b) => b.status !== 'CANCELLED'
+      );
+      if (activeBills.length > 0) {
+        setInvoiceCustomerBills(activeBills);
+        setInvoiceBillId(activeBills[0].id);
+      } else {
+        setBillGenCustomer(cust);
+      }
+    } catch (err) {
+      alert(err.message || 'Failed to load customer invoice');
+    } finally {
+      setLoadingInvoiceCustId(null);
+    }
+  };
 
   const fetchData = async () => {
     try {
@@ -901,13 +930,13 @@ export default function ZonesPage({ onNavigate }) {
                 <thead>
                   <tr>
                     <th style={{ width: '90px' }}>Flat / Unit</th>
-                    <th style={{ width: '24%' }}>Customer Name</th>
+                    <th style={{ width: '22%' }}>Customer Name</th>
                     <th style={{ width: '10%' }}>Category</th>
                     <th style={{ width: '16%' }}>Phone &amp; Route</th>
-                    <th style={{ width: '22%' }}>Subscriptions</th>
+                    <th style={{ width: '20%' }}>Subscriptions</th>
                     <th style={{ width: '10%' }}>Advance</th>
                     <th style={{ width: '10%' }}>Pending</th>
-                    <th style={{ width: '68px', textAlign: 'center' }}>Details</th>
+                    <th style={{ width: '104px', textAlign: 'center' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1002,15 +1031,36 @@ export default function ZonesPage({ onNavigate }) {
                         </span>
                       </td>
                       <td style={{ textAlign: 'center' }}>
-                        <button
-                          type="button"
-                          onClick={() => setProfileCustomerId(c.id)}
-                          className="btn btn-outline btn-sm"
-                          style={{ padding: '6px 9px' }}
-                          title="View Full Profile"
-                        >
-                          <Eye size={15} />
-                        </button>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenCustomerInvoice(c)}
+                            disabled={loadingInvoiceCustId === c.id}
+                            className="btn btn-outline btn-sm"
+                            style={{
+                              padding: '6px 9px',
+                              color: '#16a34a',
+                              borderColor: '#bbf7d0',
+                              background: '#f0fdf4'
+                            }}
+                            title="View & Share Invoice"
+                          >
+                            {loadingInvoiceCustId === c.id ? (
+                              <RefreshCw size={15} className="spin" />
+                            ) : (
+                              <Share2 size={15} />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setProfileCustomerId(c.id)}
+                            className="btn btn-outline btn-sm"
+                            style={{ padding: '6px 9px' }}
+                            title="View Full Profile"
+                          >
+                            <Eye size={15} />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -1030,6 +1080,47 @@ export default function ZonesPage({ onNavigate }) {
           onClose={() => setProfileCustomerId(null)}
           onRefreshList={fetchData}
         />
+      )}
+
+      {/* One-Click Invoice Preview & Share Modal */}
+      {invoiceBillId && (
+        <Suspense fallback={null}>
+          <BillInvoiceModal
+            billId={invoiceBillId}
+            isOpen={Boolean(invoiceBillId)}
+            availableBills={invoiceCustomerBills}
+            onSelectBill={(id) => setInvoiceBillId(id)}
+            onClose={() => {
+              setInvoiceBillId(null);
+              setInvoiceCustomerBills([]);
+            }}
+            onRecalculate={fetchData}
+          />
+        </Suspense>
+      )}
+
+      {/* Fallback: Direct Monthly Bill Generator Modal when Customer has no saved bill yet */}
+      {billGenCustomer && (
+        <Modal
+          isOpen={Boolean(billGenCustomer)}
+          onClose={() => {
+            setBillGenCustomer(null);
+            fetchData();
+          }}
+          title={`Generate & Share Invoice — ${billGenCustomer.name || 'Customer'}`}
+          maxWidth="1100px"
+        >
+          <Suspense fallback={<div style={{ padding: '32px', textAlign: 'center' }}>Loading invoice generator...</div>}>
+            <MonthlyBillGeneratePage
+              initialCustomerId={billGenCustomer.id}
+              onClose={() => {
+                setBillGenCustomer(null);
+                fetchData();
+              }}
+              isModal={true}
+            />
+          </Suspense>
+        </Modal>
       )}
 
       {/* Create Zone Modal */}

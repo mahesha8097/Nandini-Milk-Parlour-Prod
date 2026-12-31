@@ -15,7 +15,14 @@ import {
   FileText
 } from 'lucide-react';
 
-export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculate }) {
+export default function BillInvoiceModal({
+  billId,
+  isOpen,
+  onClose,
+  onRecalculate,
+  availableBills = [],
+  onSelectBill = null
+}) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -45,6 +52,8 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
 
   useEffect(() => {
     if (isOpen && billId) {
+      setToastMsg('');
+      setWhatsappDirectUrl('');
       fetchBill();
     }
   }, [isOpen, billId]);
@@ -497,6 +506,54 @@ export default function BillInvoiceModal({ billId, isOpen, onClose, onRecalculat
           <div style={{ color: 'var(--accent-red)', padding: '20px' }}>{error}</div>
         ) : (
           <div id="printable-invoice">
+            {/* Optional Multi-Bill Switcher when opened from Customer / Zone */}
+            {Array.isArray(availableBills) && availableBills.length > 1 && onSelectBill && (
+              <div
+                className="no-print"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  flexWrap: 'wrap',
+                  padding: '8px 10px',
+                  marginBottom: '12px',
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '8px'
+                }}
+              >
+                <span style={{ fontSize: '0.75rem', fontWeight: '800', color: '#475569', marginRight: '4px' }}>
+                  Customer Invoices ({availableBills.length}):
+                </span>
+                {availableBills.slice(0, 8).map((ab) => {
+                  const isActive = Number(ab.id) === Number(billId);
+                  return (
+                    <button
+                      key={ab.id}
+                      type="button"
+                      onClick={() => onSelectBill(ab.id)}
+                      style={{
+                        padding: '4px 9px',
+                        borderRadius: '6px',
+                        fontSize: '0.74rem',
+                        fontWeight: '800',
+                        cursor: 'pointer',
+                        border: isActive ? '2px solid #2563eb' : '1px solid #cbd5e1',
+                        background: isActive ? '#eff6ff' : '#ffffff',
+                        color: isActive ? '#1d4ed8' : '#334155',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px'
+                      }}
+                    >
+                      <span>{ab.bill_number}</span>
+                      <span style={{ fontSize: '0.68rem', color: '#64748b' }}>({ab.billing_month})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Action Bar */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '14px', flexWrap: 'wrap' }} className="no-print">
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
