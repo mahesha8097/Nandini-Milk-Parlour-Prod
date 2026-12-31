@@ -2645,33 +2645,65 @@ async function runMonthlyBillGeneration(targetMonth, options = {}) {
   const forceRegenerate = typeof options === 'boolean' ? options : Boolean(options.forceRegenerate);
   const billingBasis = typeof options === 'object' && options.billingBasis ? options.billingBasis : 'AUTO';
   const agentId = typeof options === 'object' && options.agentId ? options.agentId : null;
+  const prepaidOnly = typeof options === 'object' && Boolean(options.prepaidOnly);
   const currentMonthStr = targetMonth || new Date().toISOString().slice(0, 7); // YYYY-MM
-  
-  let custQuery = `SELECT * FROM customers WHERE status = 'ACTIVE' AND (billing_type IS NULL OR (billing_type != 'COUPON' AND billing_type != 'WEEKLY'))`;
+
+  let custQuery = prepaidOnly
+    ? `SELECT * FROM customers WHERE status = 'ACTIVE' AND billing_type = 'PREPAID'`
+    : `SELECT * FROM customers WHERE status = 'ACTIVE' AND (billing_type IS NULL OR (billing_type != 'COUPON' AND billing_type != 'WEEKLY'))`;
   const custParams = [];
   if (agentId) {
     custQuery += ` AND agent_id = ?`;
     custParams.push(agentId);
   }
   const customers = await db.prepare(custQuery).all(...custParams);
+
+  // Batch-check customers who already have a primary active bill this month so repeat 1-tap runs finish instantly
+  const existingCustomerIdSet = new Set();
+  if (!forceRegenerate && customers.length > 0) {
+    const existingBills = await db.prepare(`
+      SELECT DISTINCT customer_id FROM bills
+      WHERE billing_month = ? AND billing_type != 'PREPAID_ADDON' AND status != 'CANCELLED'
+    `).all(currentMonthStr);
+    for (const eb of (existingBills || [])) {
+      existingCustomerIdSet.add(Number(eb.customer_id));
+    }
+  }
+
   const results = {
     billingMonth: currentMonthStr,
+    prepaidOnly,
+    totalCustomers: customers.length,
     prepaidBillsGenerated: 0,
     postpaidBillsGenerated: 0,
     deliveredBillsGenerated: 0,
-    skipped: 0
+    existingPreserved: 0,
+    skipped: 0,
+    errors: []
   };
 
   for (const cust of customers) {
-    const bill = await generateBillForCustomer(cust, currentMonthStr, { billingBasis, forceRegenerate });
-    if (bill) {
-      if (bill.total_deliveries_count > 0 && bill.notes?.includes('Delivered Milk')) {
-        results.deliveredBillsGenerated++;
+    if (!forceRegenerate && existingCustomerIdSet.has(Number(cust.id))) {
+      results.existingPreserved++;
+      continue;
+    }
+    try {
+      const bill = await generateBillForCustomer(cust, currentMonthStr, { billingBasis, forceRegenerate });
+      if (bill) {
+        if (bill.total_deliveries_count > 0 && bill.notes?.includes('Delivered Milk')) {
+          results.deliveredBillsGenerated++;
+        }
+        if (bill.billing_type === 'PREPAID') results.prepaidBillsGenerated++;
+        else results.postpaidBillsGenerated++;
+      } else {
+        results.skipped++;
       }
-      if (bill.billing_type === 'PREPAID') results.prepaidBillsGenerated++;
-      else results.postpaidBillsGenerated++;
-    } else {
-      results.skipped++;
+    } catch (custErr) {
+      results.errors.push({
+        customer_id: cust.id,
+        customer_name: cust.name,
+        error: custErr.message || 'Failed to generate bill'
+      });
     }
   }
 

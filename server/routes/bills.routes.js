@@ -64,15 +64,16 @@ router.get('/advance-preview', requireAdmin, async (req, res) => {
   }
 });
 
-// Generate advance monthly bills for all prepaid/advance customers (Admin only)
+// Generate advance monthly bills for all PREPAID customers in one shot (Admin only)
 router.post('/generate-advance-monthly', requireAdmin, async (req, res) => {
   try {
-    const { month, forceRegenerate } = req.body;
+    const { month, forceRegenerate, prepaidOnly } = req.body;
     const targetMonth = month || new Date().toISOString().slice(0, 7);
     const { runMonthlyBillGeneration } = require('../services/billingService');
     const result = await runMonthlyBillGeneration(targetMonth, {
       forceRegenerate: Boolean(forceRegenerate),
       billingBasis: 'SUBSCRIPTION',
+      prepaidOnly: prepaidOnly !== undefined ? Boolean(prepaidOnly) : true,
       agentId: req.agentId || 1
     });
 
@@ -89,7 +90,7 @@ router.post('/generate-advance-monthly', requireAdmin, async (req, res) => {
     }
 
     res.json({
-      message: `Advance monthly bills generated for ${targetMonth}`,
+      message: `Prepaid advance bills for ${targetMonth}: ${result.prepaidBillsGenerated} generated, ${result.existingPreserved || 0} already existed, ${result.skipped} skipped (no active subscription).`,
       summary: result
     });
   } catch (err) {
@@ -354,78 +355,12 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
 
     let savedBillId = null;
 
-    if (existingBill) {
-      await db.prepare(`
-        UPDATE bills
-        SET total_deliveries_count = ?,
-            product_subtotal = ?,
-            delivery_charges_total = ?,
-            gross_amount = ?,
-            previous_due = ?,
-            advance_adjusted = ?,
-            net_payable = ?,
-            status = ?,
-            items_json = ?,
-            notes = ?,
-            start_date = ?,
-            end_date = ?,
-            updated_at = datetime('now', 'localtime')
-        WHERE id = ?
-      `).run(
-        scheduledCount,
-        finalProdSubtotal,
-        finalDelCharges,
-        finalGross,
-        finalPrevDue,
-        finalAdvAdj,
-        finalNet,
-        billStatus,
-        itemsJsonPayload,
-        billNotes,
-        billStartDate,
-        billEndDate,
-        existingBill.id
-      );
-      savedBillId = existingBill.id;
+    const monthStart = `${billing_month}-01`;
+    const monthEnd = `${billing_month}-${pad(daysInMonth)}`;
 
-      const { syncCustomerTotalPendingBalance } = require('../services/billingService');
-      await syncCustomerTotalPendingBalance(customer.id);
-
-      // Reconcile customer's advance balance (wallet) if advance adjusted changed
-      const oldAdv = parseFloat(existingBill.advance_adjusted) || 0;
-      const advDiff = parseFloat((finalAdvAdj - oldAdv).toFixed(2));
-      if (advDiff !== 0) {
-        const freshCustAdv = await db.prepare('SELECT advance_balance FROM customers WHERE id = ?').get(customer.id);
-        const curAdv = Number(freshCustAdv?.advance_balance || 0);
-        const newAdv = Math.max(0, parseFloat((curAdv - advDiff).toFixed(2)));
-        await db.prepare(`
-          UPDATE customers
-          SET advance_balance = ?, updated_at = datetime('now', 'localtime')
-          WHERE id = ?
-        `).run(newAdv, customer.id);
-      }
-    } else {
-      const { generateBillNumber, insertBillWithConflictHandling, syncCustomerTotalPendingBalance } = require('../services/billingService');
-      let parentBillNum = null;
-      if (isAddon) {
-        const primaryForParent = await db.prepare(`
-          SELECT bill_number FROM bills
-          WHERE customer_id = ? AND billing_month = ? AND billing_type IN ('PREPAID', 'POSTPAID') AND status != 'CANCELLED'
-          ORDER BY id ASC LIMIT 1
-        `).get(customer.id, billing_month);
-        parentBillNum = primaryForParent?.bill_number || `NB-${billing_month.replace('-', '')}-${String(customer.id).padStart(4, '0')}`;
-      }
-      const billNumber = isAddon
-        ? await generateBillNumber(billing_month, null, parentBillNum)
-        : await generateBillNumber(billing_month, customer.id);
-
-      // Conflict safeguard for primary bills only (PREPAID_ADDON allows multiple per month)
-      const existingMatch = !isAddon ? await db.prepare(`
-        SELECT id, advance_adjusted, status, paid_amount FROM bills
-        WHERE customer_id = ? AND billing_month = ? AND billing_type = ? AND status != 'CANCELLED'
-      `).get(customer.id, billing_month, customerBillingType) : null;
-
-      if (existingMatch) {
+    // Run schedule & balance persistence in a single atomic transaction with batched queries
+    const { savedBill, freshCustomer } = await db.runInTransaction(async () => {
+      if (existingBill) {
         await db.prepare(`
           UPDATE bills
           SET total_deliveries_count = ?,
@@ -440,7 +375,6 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
               notes = ?,
               start_date = ?,
               end_date = ?,
-              lifecycle_stage = 'FINALIZED',
               updated_at = datetime('now', 'localtime')
           WHERE id = ?
         `).run(
@@ -456,54 +390,49 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
           billNotes,
           billStartDate,
           billEndDate,
-          existingMatch.id
+          existingBill.id
         );
-        savedBillId = existingMatch.id;
+        savedBillId = existingBill.id;
+
+        const { syncCustomerTotalPendingBalance } = require('../services/billingService');
+        await syncCustomerTotalPendingBalance(customer.id);
+
+        // Reconcile customer's advance balance (wallet) if advance adjusted changed
+        const oldAdv = parseFloat(existingBill.advance_adjusted) || 0;
+        const advDiff = parseFloat((finalAdvAdj - oldAdv).toFixed(2));
+        if (advDiff !== 0) {
+          const freshCustAdv = await db.prepare('SELECT advance_balance FROM customers WHERE id = ?').get(customer.id);
+          const curAdv = Number(freshCustAdv?.advance_balance || 0);
+          const newAdv = Math.max(0, parseFloat((curAdv - advDiff).toFixed(2)));
+          await db.prepare(`
+            UPDATE customers
+            SET advance_balance = ?, updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+          `).run(newAdv, customer.id);
+        }
       } else {
-        const insertRes = await insertBillWithConflictHandling({
-          initialBillNumber: billNumber,
-          nextBillNumberFn: () => isAddon
-            ? generateBillNumber(billing_month, null, parentBillNum)
-            : generateBillNumber(billing_month),
-          runInsert: (bn) => db.prepare(`
-            INSERT INTO bills (
-              bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
-              total_deliveries_count, product_subtotal, delivery_charges_total, gross_amount,
-              previous_due, advance_adjusted, net_payable, paid_amount, status, lifecycle_stage,
-              items_json, notes, start_date, end_date, agent_id, created_at, updated_at
-            ) VALUES (
-              ?, ?, ?, ?, ?, ?,
-              ?, ?, ?, ?,
-              ?, ?, ?, 0, ?, 'FINALIZED',
-              ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
-            )
-          `).run(
-            bn,
-            customer.id,
-            billing_month,
-            customerBillingType,
-            billDate,
-            dueDate,
-            scheduledCount,
-            finalProdSubtotal,
-            finalDelCharges,
-            finalGross,
-            finalPrevDue,
-            finalAdvAdj,
-            finalNet,
-            billStatus,
-            itemsJsonPayload,
-            billNotes,
-            billStartDate,
-            billEndDate,
-            customer.agent_id || req.agentId || 1
-          ),
-          findConflictBill: !isAddon ? () => db.prepare(`
-            SELECT id, bill_number FROM bills
-            WHERE customer_id = ? AND billing_month = ? AND billing_type = ?
-            ORDER BY id DESC LIMIT 1
-          `).get(customer.id, billing_month, customerBillingType) : null,
-          updateConflictBill: !isAddon ? (fallbackId) => db.prepare(`
+        const { generateBillNumber, insertBillWithConflictHandling, syncCustomerTotalPendingBalance } = require('../services/billingService');
+        let parentBillNum = null;
+        if (isAddon) {
+          const primaryForParent = await db.prepare(`
+            SELECT bill_number FROM bills
+            WHERE customer_id = ? AND billing_month = ? AND billing_type IN ('PREPAID', 'POSTPAID') AND status != 'CANCELLED'
+            ORDER BY id ASC LIMIT 1
+          `).get(customer.id, billing_month);
+          parentBillNum = primaryForParent?.bill_number || `NB-${billing_month.replace('-', '')}-${String(customer.id).padStart(4, '0')}`;
+        }
+        const billNumber = isAddon
+          ? await generateBillNumber(billing_month, null, parentBillNum)
+          : await generateBillNumber(billing_month, customer.id);
+
+        // Conflict safeguard for primary bills only (PREPAID_ADDON allows multiple per month)
+        const existingMatch = !isAddon ? await db.prepare(`
+          SELECT id, advance_adjusted, status, paid_amount FROM bills
+          WHERE customer_id = ? AND billing_month = ? AND billing_type = ? AND status != 'CANCELLED'
+        `).get(customer.id, billing_month, customerBillingType) : null;
+
+        if (existingMatch) {
+          await db.prepare(`
             UPDATE bills
             SET total_deliveries_count = ?,
                 product_subtotal = ?,
@@ -533,155 +462,283 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
             billNotes,
             billStartDate,
             billEndDate,
-            fallbackId
-          ) : null
-        });
-        savedBillId = insertRes.billId;
-      }
-
-      await syncCustomerTotalPendingBalance(customer.id);
-
-      if (finalAdvAdj > 0) {
-        const freshCustAdv = await db.prepare('SELECT advance_balance FROM customers WHERE id = ?').get(customer.id);
-        const curAdv = Number(freshCustAdv?.advance_balance || 0);
-        const newAdv = Math.max(0, parseFloat((curAdv - finalAdvAdj).toFixed(2)));
-        await db.prepare(`
-          UPDATE customers
-          SET advance_balance = ?, updated_at = datetime('now', 'localtime')
-          WHERE id = ?
-        `).run(newAdv, customer.id);
-      }
-    }
-
-    // Persist OFF days per product into daily_delivery_requirements without ever overwriting DELIVERED records
-    const subs = await db.prepare(`
-      SELECT * FROM subscriptions WHERE customer_id = ? AND is_active = 1
-    `).all(customer.id);
-
-    const subByProductId = new Map();
-    subs.forEach(s => subByProductId.set(Number(s.product_id), s));
-
-    // Build per-product schedule targets: prefer explicit per-item schedules from MonthlyBillGeneratePage
-    const hasExplicitItems = Array.isArray(req.body.items) && req.body.items.length > 0;
-    const productSchedules = [];
-    if (hasExplicitItems) {
-      itemsArray.forEach(it => {
-        const pId = Number(it.product_id || it.productId);
-        if (!pId) return;
-        const matchingSub = subByProductId.get(pId);
-        productSchedules.push({
-          product_id: pId,
-          quantity: Number(it.quantity_per_day || it.quantity || matchingSub?.quantity || 1),
-          sub_id: matchingSub?.id || null,
-          selectedDays: (it.selected_days || []).map(Number),
-          offDays: (it.off_days || []).map(Number)
-        });
-      });
-    } else {
-      subs.forEach(s => {
-        productSchedules.push({
-          product_id: Number(s.product_id),
-          quantity: s.quantity,
-          sub_id: s.id,
-          selectedDays: Array.isArray(selected_days) ? selected_days.map(Number) : [],
-          offDays: Array.isArray(off_days) ? off_days.map(Number) : []
-        });
-      });
-    }
-
-    // Track days where a product had an already-DELIVERED delivery or where other active subscriptions remain active
-    const deliveredDatesSet = new Set();
-    const existingDeliveredRows = await db.prepare(`
-      SELECT DISTINCT delivery_date, product_id FROM deliveries
-      WHERE customer_id = ? AND status = 'DELIVERED' AND delivery_date >= ? AND delivery_date <= ?
-    `).all(customer.id, `${billing_month}-01`, `${billing_month}-${pad(daysInMonth)}`);
-    const deliveredKeySet = new Set();
-    existingDeliveredRows.forEach(r => {
-      deliveredDatesSet.add(r.delivery_date);
-      deliveredKeySet.add(`${r.product_id}_${r.delivery_date}`);
-    });
-
-    for (const sched of productSchedules) {
-      // Remove stale calendar SKIP requirements for this product's active selected days (or already-delivered days)
-      for (const d of sched.selectedDays) {
-        const dateStr = `${billing_month}-${pad(d)}`;
-        await db.prepare(`
-          DELETE FROM daily_delivery_requirements
-          WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
-            AND requirement_type = 'SKIP_DELIVERY'
-            AND reason LIKE '%Monthly Advance Calendar%'
-        `).run(customer.id, sched.product_id, dateStr);
-      }
-
-      // Skip days ONLY for this product AND NEVER touch rows already marked DELIVERED
-      for (const d of sched.offDays) {
-        const dateStr = `${billing_month}-${pad(d)}`;
-        if (deliveredKeySet.has(`${sched.product_id}_${dateStr}`)) {
-          // Ensure no stale calendar skip exists on an already-delivered day
-          await db.prepare(`
-            DELETE FROM daily_delivery_requirements
-            WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
-              AND requirement_type = 'SKIP_DELIVERY'
-              AND reason LIKE '%Monthly Advance Calendar%'
-          `).run(customer.id, sched.product_id, dateStr);
-          continue;
-        }
-
-        const existingReq = await db.prepare(`
-          SELECT id FROM daily_delivery_requirements
-          WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
-        `).get(customer.id, sched.product_id, dateStr);
-
-        if (existingReq) {
-          await db.prepare(`
-            UPDATE daily_delivery_requirements
-            SET requirement_type = 'SKIP_DELIVERY',
-                normal_quantity = ?,
-                required_quantity = 0,
-                effective_quantity = 0,
-                reason = ?,
-                status = 'ACTIVE',
-                updated_at = datetime('now', 'localtime')
-            WHERE id = ?
-          `).run(sched.quantity, 'No Milk Required (Monthly Advance Calendar)', existingReq.id);
+            existingMatch.id
+          );
+          savedBillId = existingMatch.id;
         } else {
-          await db.prepare(`
-            INSERT INTO daily_delivery_requirements (
-              customer_id, product_id, subscription_id, delivery_date, requirement_type,
-              normal_quantity, required_quantity, additional_quantity, effective_quantity,
-              reason, status, created_by, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'SKIP_DELIVERY', ?, 0, 0, 0, ?, 'ACTIVE', ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
-          `).run(customer.id, sched.product_id, sched.sub_id, dateStr, sched.quantity, 'No Milk Required (Monthly Advance Calendar)', req.user?.id || null);
+          const insertRes = await insertBillWithConflictHandling({
+            initialBillNumber: billNumber,
+            nextBillNumberFn: () => isAddon
+              ? generateBillNumber(billing_month, null, parentBillNum)
+              : generateBillNumber(billing_month),
+            runInsert: (bn) => db.prepare(`
+              INSERT INTO bills (
+                bill_number, customer_id, billing_month, billing_type, bill_date, due_date,
+                total_deliveries_count, product_subtotal, delivery_charges_total, gross_amount,
+                previous_due, advance_adjusted, net_payable, paid_amount, status, lifecycle_stage,
+                items_json, notes, start_date, end_date, agent_id, created_at, updated_at
+              ) VALUES (
+                ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?,
+                ?, ?, ?, 0, ?, 'FINALIZED',
+                ?, ?, ?, ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
+              )
+            `).run(
+              bn,
+              customer.id,
+              billing_month,
+              customerBillingType,
+              billDate,
+              dueDate,
+              scheduledCount,
+              finalProdSubtotal,
+              finalDelCharges,
+              finalGross,
+              finalPrevDue,
+              finalAdvAdj,
+              finalNet,
+              billStatus,
+              itemsJsonPayload,
+              billNotes,
+              billStartDate,
+              billEndDate,
+              customer.agent_id || req.agentId || 1
+            ),
+            findConflictBill: !isAddon ? () => db.prepare(`
+              SELECT id, bill_number FROM bills
+              WHERE customer_id = ? AND billing_month = ? AND billing_type = ?
+              ORDER BY id DESC LIMIT 1
+            `).get(customer.id, billing_month, customerBillingType) : null,
+            updateConflictBill: !isAddon ? (fallbackId) => db.prepare(`
+              UPDATE bills
+              SET total_deliveries_count = ?,
+                  product_subtotal = ?,
+                  delivery_charges_total = ?,
+                  gross_amount = ?,
+                  previous_due = ?,
+                  advance_adjusted = ?,
+                  net_payable = ?,
+                  status = ?,
+                  items_json = ?,
+                  notes = ?,
+                  start_date = ?,
+                  end_date = ?,
+                  lifecycle_stage = 'FINALIZED',
+                  updated_at = datetime('now', 'localtime')
+              WHERE id = ?
+            `).run(
+              scheduledCount,
+              finalProdSubtotal,
+              finalDelCharges,
+              finalGross,
+              finalPrevDue,
+              finalAdvAdj,
+              finalNet,
+              billStatus,
+              itemsJsonPayload,
+              billNotes,
+              billStartDate,
+              billEndDate,
+              fallbackId
+            ) : null
+          });
+          savedBillId = insertRes.billId;
         }
 
-        // Only mark non-DELIVERED rows (e.g. PENDING) as SKIPPED; never overwrite DELIVERED rows
+        await syncCustomerTotalPendingBalance(customer.id);
+
+        if (finalAdvAdj > 0) {
+          const freshCustAdv = await db.prepare('SELECT advance_balance FROM customers WHERE id = ?').get(customer.id);
+          const curAdv = Number(freshCustAdv?.advance_balance || 0);
+          const newAdv = Math.max(0, parseFloat((curAdv - finalAdvAdj).toFixed(2)));
+          await db.prepare(`
+            UPDATE customers
+            SET advance_balance = ?, updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+          `).run(newAdv, customer.id);
+        }
+      }
+
+      // Pre-load subscriptions, already-delivered dates, and existing monthly requirements in 3 queries
+      const subs = await db.prepare(`
+        SELECT * FROM subscriptions WHERE customer_id = ? AND is_active = 1
+      `).all(customer.id);
+
+      const existingDeliveredRows = await db.prepare(`
+        SELECT DISTINCT delivery_date, product_id FROM deliveries
+        WHERE customer_id = ? AND status = 'DELIVERED' AND delivery_date >= ? AND delivery_date <= ?
+      `).all(customer.id, monthStart, monthEnd);
+
+      const existingMonthReqs = await db.prepare(`
+        SELECT id, product_id, delivery_date, requirement_type, reason
+        FROM daily_delivery_requirements
+        WHERE customer_id = ? AND delivery_date >= ? AND delivery_date <= ?
+      `).all(customer.id, monthStart, monthEnd);
+
+      const subByProductId = new Map();
+      subs.forEach(s => subByProductId.set(Number(s.product_id), s));
+
+      const deliveredDatesSet = new Set();
+      const deliveredKeySet = new Set();
+      existingDeliveredRows.forEach(r => {
+        deliveredDatesSet.add(r.delivery_date);
+        deliveredKeySet.add(`${r.product_id}_${r.delivery_date}`);
+      });
+
+      const reqByProdDate = new Map();
+      existingMonthReqs.forEach(r => {
+        reqByProdDate.set(`${r.product_id}_${r.delivery_date}`, r);
+      });
+
+      const hasExplicitItems = Array.isArray(req.body.items) && req.body.items.length > 0;
+      const productSchedules = [];
+      if (hasExplicitItems) {
+        itemsArray.forEach(it => {
+          const pId = Number(it.product_id || it.productId);
+          if (!pId) return;
+          const matchingSub = subByProductId.get(pId);
+          productSchedules.push({
+            product_id: pId,
+            quantity: Number(it.quantity_per_day || it.quantity || matchingSub?.quantity || 1),
+            sub_id: matchingSub?.id || null,
+            selectedDays: (it.selected_days || []).map(Number),
+            offDays: (it.off_days || []).map(Number)
+          });
+        });
+      } else {
+        subs.forEach(s => {
+          productSchedules.push({
+            product_id: Number(s.product_id),
+            quantity: s.quantity,
+            sub_id: s.id,
+            selectedDays: Array.isArray(selected_days) ? selected_days.map(Number) : [],
+            offDays: Array.isArray(off_days) ? off_days.map(Number) : []
+          });
+        });
+      }
+
+      const staleReqIdsToDelete = [];
+      const reqsToUpdate = [];
+      const reqsToInsert = [];
+      const deliveriesToSkipByProd = new Map();
+
+      for (const sched of productSchedules) {
+        for (const d of sched.selectedDays) {
+          const dateStr = `${billing_month}-${pad(d)}`;
+          const existingReq = reqByProdDate.get(`${sched.product_id}_${dateStr}`);
+          if (
+            existingReq &&
+            existingReq.requirement_type === 'SKIP_DELIVERY' &&
+            String(existingReq.reason || '').includes('Monthly Advance Calendar')
+          ) {
+            staleReqIdsToDelete.push(existingReq.id);
+          }
+        }
+
+        const offDatesForProd = [];
+        for (const d of sched.offDays) {
+          const dateStr = `${billing_month}-${pad(d)}`;
+          const key = `${sched.product_id}_${dateStr}`;
+          const existingReq = reqByProdDate.get(key);
+
+          if (deliveredKeySet.has(key)) {
+            if (
+              existingReq &&
+              existingReq.requirement_type === 'SKIP_DELIVERY' &&
+              String(existingReq.reason || '').includes('Monthly Advance Calendar')
+            ) {
+              staleReqIdsToDelete.push(existingReq.id);
+            }
+            continue;
+          }
+
+          if (existingReq) {
+            reqsToUpdate.push({ id: existingReq.id, quantity: sched.quantity });
+          } else {
+            reqsToInsert.push({
+              product_id: sched.product_id,
+              sub_id: sched.sub_id,
+              dateStr,
+              quantity: sched.quantity
+            });
+          }
+          offDatesForProd.push(dateStr);
+        }
+        if (offDatesForProd.length > 0) {
+          deliveriesToSkipByProd.set(sched.product_id, offDatesForProd);
+        }
+      }
+
+      // 1 batch DELETE for any stale calendar skips (0 queries when none exist!)
+      if (staleReqIdsToDelete.length > 0) {
+        const uniqueDeleteIds = [...new Set(staleReqIdsToDelete)];
+        const delPlaceholders = uniqueDeleteIds.map(() => '?').join(',');
+        await db.prepare(`DELETE FROM daily_delivery_requirements WHERE id IN (${delPlaceholders})`).run(...uniqueDeleteIds);
+      }
+
+      // Update any pre-existing requirements on off-days
+      for (const upd of reqsToUpdate) {
+        await db.prepare(`
+          UPDATE daily_delivery_requirements
+          SET requirement_type = 'SKIP_DELIVERY',
+              normal_quantity = ?,
+              required_quantity = 0,
+              effective_quantity = 0,
+              reason = 'No Milk Required (Monthly Advance Calendar)',
+              status = 'ACTIVE',
+              updated_at = datetime('now', 'localtime')
+          WHERE id = ?
+        `).run(upd.quantity, upd.id);
+      }
+
+      // Single multi-row INSERT for new calendar off-day requirements (0 queries when none!)
+      if (reqsToInsert.length > 0) {
+        const valueClauses = reqsToInsert.map(
+          () => `(?, ?, ?, ?, 'SKIP_DELIVERY', ?, 0, 0, 0, 'No Milk Required (Monthly Advance Calendar)', 'ACTIVE', ?, datetime('now', 'localtime'), datetime('now', 'localtime'))`
+        ).join(', ');
+        const flatParams = [];
+        const createdByUser = req.user?.id || null;
+        for (const r of reqsToInsert) {
+          flatParams.push(customer.id, r.product_id, r.sub_id, r.dateStr, r.quantity, createdByUser);
+        }
+        await db.prepare(`
+          INSERT INTO daily_delivery_requirements (
+            customer_id, product_id, subscription_id, delivery_date, requirement_type,
+            normal_quantity, required_quantity, additional_quantity, effective_quantity,
+            reason, status, created_by, created_at, updated_at
+          ) VALUES ${valueClauses}
+        `).run(...flatParams);
+      }
+
+      // Batch UPDATE non-DELIVERED deliveries per product (1 query per product instead of per day)
+      for (const [prodId, dateList] of deliveriesToSkipByProd.entries()) {
+        const uniqueDates = [...new Set(dateList)];
+        const dPlaceholders = uniqueDates.map(() => '?').join(',');
         await db.prepare(`
           UPDATE deliveries
           SET status = 'SKIPPED', total_product_amount = 0, delivery_charge_snapshot = 0, total_amount = 0,
               notes = 'No Milk Required (Monthly Advance Calendar)', updated_at = datetime('now', 'localtime')
-          WHERE customer_id = ? AND product_id = ? AND delivery_date = ?
+          WHERE customer_id = ? AND product_id = ? AND delivery_date IN (${dPlaceholders})
             AND status != 'DELIVERED'
-        `).run(customer.id, sched.product_id, dateStr);
+        `).run(customer.id, prodId, ...uniqueDates);
       }
-    }
 
-    // Only manage whole-customer calendar vacations when ALL active subscriptions are covered by this bill
-    const scheduledProductIds = new Set(productSchedules.map(ps => ps.product_id));
-    const allActiveSubsAccountedFor = subs.every(s => scheduledProductIds.has(Number(s.product_id)));
+      // Only manage whole-customer calendar vacations when ALL active subscriptions are covered by this bill
+      const scheduledProductIds = new Set(productSchedules.map(ps => ps.product_id));
+      const allActiveSubsAccountedFor = subs.every(s => scheduledProductIds.has(Number(s.product_id)));
 
-    if (allActiveSubsAccountedFor && productSchedules.length > 0) {
-      await db.prepare(`
-        UPDATE customer_vacations
-        SET status = 'CANCELLED', updated_at = datetime('now', 'localtime')
-        WHERE customer_id = ? AND status = 'ACTIVE'
-          AND start_date >= ? AND end_date <= ?
-          AND reason LIKE '%Monthly Advance Calendar%'
-      `).run(customer.id, `${billing_month}-01`, `${billing_month}-${pad(daysInMonth)}`);
-    }
-
-    // Only create global customer_vacations on days where EVERY active subscription is off and NO item was delivered
-    if (off_days && Array.isArray(off_days) && off_days.length > 0) {
       if (allActiveSubsAccountedFor && productSchedules.length > 0) {
+        await db.prepare(`
+          UPDATE customer_vacations
+          SET status = 'CANCELLED', updated_at = datetime('now', 'localtime')
+          WHERE customer_id = ? AND status = 'ACTIVE'
+            AND start_date >= ? AND end_date <= ?
+            AND reason LIKE '%Monthly Advance Calendar%'
+        `).run(customer.id, monthStart, monthEnd);
+      }
+
+      // Only create global customer_vacations on days where EVERY active subscription is off and NO item was delivered
+      if (off_days && Array.isArray(off_days) && off_days.length > 0 && allActiveSubsAccountedFor && productSchedules.length > 0) {
         const eligibleOffDays = [...new Set(off_days.map(Number))]
           .filter(d => {
             const dateStr = `${billing_month}-${pad(d)}`;
@@ -705,25 +762,30 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
           }
           segments.push({ start: sStart, end: sEnd });
 
+          const vacClauses = segments.map(
+            () => `(?, ?, ?, ?, 'No Milk Required (Monthly Advance Calendar)', 'ACTIVE', ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))`
+          ).join(', ');
+          const vacParams = [];
           for (const seg of segments) {
             const segStartDate = `${billing_month}-${pad(seg.start)}`;
             const segEndDate = `${billing_month}-${pad(seg.end)}`;
             const resumeDateObj = new Date(year, month - 1, seg.end + 1);
             const resumeDate = `${resumeDateObj.getFullYear()}-${pad(resumeDateObj.getMonth() + 1)}-${pad(resumeDateObj.getDate())}`;
-
-            await db.prepare(`
-              INSERT INTO customer_vacations (
-                customer_id, start_date, end_date, resume_date, reason, status,
-                agent_id, created_by, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, 'No Milk Required (Monthly Advance Calendar)', 'ACTIVE', ?, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
-            `).run(customer.id, segStartDate, segEndDate, resumeDate, customer.agent_id || 1, req.user?.id || null);
+            vacParams.push(customer.id, segStartDate, segEndDate, resumeDate, customer.agent_id || 1, req.user?.id || null);
           }
+          await db.prepare(`
+            INSERT INTO customer_vacations (
+              customer_id, start_date, end_date, resume_date, reason, status,
+              agent_id, created_by, created_at, updated_at
+            ) VALUES ${vacClauses}
+          `).run(...vacParams);
         }
       }
-    }
 
-    const savedBill = await db.prepare('SELECT * FROM bills WHERE id = ?').get(savedBillId);
-    const freshCustomer = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customer.id);
+      const bRow = await db.prepare('SELECT * FROM bills WHERE id = ?').get(savedBillId);
+      const cRow = await db.prepare('SELECT * FROM customers WHERE id = ?').get(customer.id);
+      return { savedBill: bRow, freshCustomer: cRow };
+    });
 
     res.json({
       success: true,

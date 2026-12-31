@@ -18,7 +18,8 @@ import {
   Search,
   X,
   FileSpreadsheet,
-  Layers
+  Layers,
+  Zap
 } from 'lucide-react';
 
 export default function BillsPage() {
@@ -149,6 +150,30 @@ export default function BillsPage() {
       setWeeklyError(err.message || 'Failed to generate weekly bills');
     } finally {
       setWeeklyLoading(false);
+    }
+  };
+
+  const handleGeneratePrepaidAdvance = async () => {
+    const promptMsg = `Generate Advance Bills for ALL active PREPAID customers for ${monthFilter}?\n\n• Calculates full month subscriptions + Special Discount rates\n• Deducts existing wallet advance automatically\n• Skips customers who already have a ${monthFilter} bill`;
+    if (!window.confirm(promptMsg)) return;
+
+    try {
+      setGenerating(true);
+      const res = await api.post('/bills/generate-advance-monthly', {
+        month: monthFilter,
+        prepaidOnly: true,
+        forceRegenerate: false
+      });
+      const s = res?.summary || {};
+      const errNote = Array.isArray(s.errors) && s.errors.length > 0
+        ? `\n\nWarnings (${s.errors.length}): ${s.errors.map(e => `${e.customer_name}: ${e.error}`).join('; ')}`
+        : '';
+      alert(`${res?.message || `Prepaid advance bills generated for ${monthFilter}!`}${errNote}`);
+      fetchBills();
+    } catch (err) {
+      alert(err.message || 'Failed to generate prepaid advance bills');
+    } finally {
+      setGenerating(false);
     }
   };
 
@@ -356,6 +381,16 @@ export default function BillsPage() {
           >
             <Clock size={16} />
             Generate Weekly Bill
+          </button>
+          <button
+            onClick={handleGeneratePrepaidAdvance}
+            className="btn btn-sm"
+            disabled={generating}
+            style={{ background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)', color: '#ffffff', borderColor: '#1d4ed8', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '6px' }}
+            title="One-tap generate advance monthly bills for all active PREPAID customers"
+          >
+            <Zap size={16} />
+            {generating ? 'Generating...' : `Generate Prepaid Advance (${monthFilter})`}
           </button>
           <button onClick={() => handleGenerateMonthlyBills(false)} className="btn btn-primary btn-sm" disabled={generating} title="Generate bills for any customers who don't have one yet">
             <PlayCircle size={16} />

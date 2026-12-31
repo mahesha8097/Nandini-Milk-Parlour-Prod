@@ -123,6 +123,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
   const [loading, setLoading] = useState(false);
   const [capturing, setCapturing] = useState(false);
   const [savingSchedule, setSavingSchedule] = useState(false);
+  const [batchGenerating, setBatchGenerating] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const [whatsappDirectUrl, setWhatsappDirectUrl] = useState('');
   const [whatsappModalOpen, setWhatsappModalOpen] = useState(false);
@@ -194,6 +195,48 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
   const loadInitialData = async () => {
     try {
       setLoading(true);
+      if (initialCustomerId) {
+        // Fast path: load only the target customer + products immediately instead of waiting for all customers
+        const [custDetailRes, prodRes, profileRes] = await Promise.all([
+          api.get(`/customers/${initialCustomerId}?month=${selectedMonth}`),
+          api.get('/products'),
+          api.get('/profile').catch(() => ({}))
+        ]);
+
+        const prodList = prodRes || [];
+        setProducts(prodList);
+        setBusinessProfile(profileRes || {});
+
+        if (custDetailRes?.customer) {
+          const singleCust = {
+            ...custDetailRes.customer,
+            subscriptions: (custDetailRes.subscriptions || []).filter(s => Number(s.is_active) === 1)
+          };
+          setCustomers([singleCust]);
+          const initialMonthBills = (custDetailRes.bills || []).filter(
+            b => b.billing_month === selectedMonth && b.status !== 'CANCELLED'
+          );
+          handleSelectCustomer(singleCust.id, [singleCust], prodList, selectedMonth, initialMonthBills);
+
+          // Load full customer list silently in background for customer switcher dropdown
+          api.get('/customers')
+            .then(allCusts => {
+              if (Array.isArray(allCusts) && allCusts.length > 0) {
+                setCustomers(prev => {
+                  const freshSingle = prev.find(c => String(c.id) === String(singleCust.id));
+                  return allCusts.map(c =>
+                    (freshSingle && String(c.id) === String(singleCust.id))
+                      ? { ...c, advance_balance: freshSingle.advance_balance, pending_balance: freshSingle.pending_balance }
+                      : c
+                  );
+                });
+              }
+            })
+            .catch(() => {});
+          return;
+        }
+      }
+
       const [custRes, prodRes, profileRes] = await Promise.all([
         api.get('/customers'),
         api.get('/products'),
@@ -490,27 +533,39 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
     } catch { /* ignore */ }
   };
 
-  const loadCustomerMonthBills = (cust, prodList, yearMonth) => {
+  const loadCustomerMonthBills = (cust, prodList, yearMonth, preloadedMonthBills = null) => {
     setMonthBills([]);
     setSelectedBillId(null);
     setSavedBillNumber(null);
     setIsAddonMode(false);
-    refreshCustomerDuesForMonth(cust.id, yearMonth);
+
+    const handleLoadedBills = (billsList) => {
+      const activeBills = (Array.isArray(billsList) ? billsList : []).filter(b => b.status !== 'CANCELLED');
+      setMonthBills(activeBills);
+      if (activeBills.length > 0) {
+        const preferred =
+          activeBills.find(b => b.billing_type === 'PREPAID_ADDON' && b.status !== 'PAID' && b.status !== 'ADVANCE_PAID') ||
+          activeBills.find(b => b.status !== 'PAID' && b.status !== 'ADVANCE_PAID') ||
+          activeBills[0];
+        applySelectedBillToEditor(preferred, cust, prodList, yearMonth, activeBills);
+      } else {
+        refreshCustomerDuesForMonth(cust.id, yearMonth);
+      }
+    };
+
+    if (Array.isArray(preloadedMonthBills)) {
+      handleLoadedBills(preloadedMonthBills);
+      return;
+    }
 
     api.get(`/bills?customer_id=${cust.id}&month=${yearMonth}`)
       .then(res => {
         const bills = Array.isArray(res) ? res : (res?.data || []);
-        const activeBills = bills.filter(b => b.status !== 'CANCELLED');
-        setMonthBills(activeBills);
-        if (activeBills.length > 0) {
-          const preferred =
-            activeBills.find(b => b.billing_type === 'PREPAID_ADDON' && b.status !== 'PAID' && b.status !== 'ADVANCE_PAID') ||
-            activeBills.find(b => b.status !== 'PAID' && b.status !== 'ADVANCE_PAID') ||
-            activeBills[0];
-          applySelectedBillToEditor(preferred, cust, prodList, yearMonth, activeBills);
-        }
+        handleLoadedBills(bills);
       })
-      .catch(() => { });
+      .catch(() => {
+        refreshCustomerDuesForMonth(cust.id, yearMonth);
+      });
   };
 
   const handleStartNewAddonBill = () => {
@@ -556,7 +611,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
     setTimeout(() => setToastMsg(''), 5000);
   };
 
-  const handleSelectCustomer = (custId, custList = customers, prodList = products, targetMonth = selectedMonth) => {
+  const handleSelectCustomer = (custId, custList = customers, prodList = products, targetMonth = selectedMonth, preloadedMonthBills = null) => {
     setSelectedCustomerId(custId);
     const cust = custList.find(c => String(c.id) === String(custId));
     if (!cust) return;
@@ -585,7 +640,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
       }]);
     }
 
-    loadCustomerMonthBills(cust, prodList, targetMonth);
+    loadCustomerMonthBills(cust, prodList, targetMonth, preloadedMonthBills);
   };
 
   const handleMonthChange = (newMonth) => {
@@ -1458,6 +1513,30 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
   const currentDateStr = getLocalDateString();
   const currentTimeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
+  const handleGenerateAllPrepaidAdvance = async () => {
+    const confirmMsg = `One-Tap Generate Advance Bills for ALL active PREPAID customers for ${selectedMonth}?\n\n• Respects subscriptions, start dates, and Special Discount delivery rates\n• Automatically deducts existing wallet advances\n• Preserves any ${selectedMonth} bills already created`;
+    if (!window.confirm(confirmMsg)) return;
+    try {
+      setBatchGenerating(true);
+      const res = await api.post('/bills/generate-advance-monthly', {
+        month: selectedMonth,
+        prepaidOnly: true,
+        forceRegenerate: false
+      });
+      const s = res?.summary || {};
+      const errSuffix = Array.isArray(s.errors) && s.errors.length > 0 ? ` (${s.errors.length} warning(s))` : '';
+      setToastMsg(`⚡ ${res?.message || `Prepaid advance bills generated for ${selectedMonth}`}${errSuffix}`);
+      setTimeout(() => setToastMsg(''), 7000);
+      if (selectedCustomer) {
+        loadCustomerMonthBills(selectedCustomer, products, selectedMonth);
+      }
+    } catch (err) {
+      alert('Failed to generate prepaid advance bills: ' + (err.message || 'Unknown error'));
+    } finally {
+      setBatchGenerating(false);
+    }
+  };
+
   // -------------------------------------------------------------
   // SAVE ADVANCE BILL & DELIVERY SCHEDULE HANDLER
   // -------------------------------------------------------------
@@ -1502,12 +1581,17 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
       }
       if (saveRes?.bill?.id) {
         setSelectedBillId(saveRes.bill.id);
-        api.get(`/bills?customer_id=${selectedCustomer.id}&month=${selectedMonth}`)
-          .then(res => {
-            const bills = Array.isArray(res) ? res : (res?.data || []);
-            setMonthBills(bills.filter(b => b.status !== 'CANCELLED'));
-          })
-          .catch(() => {});
+        setMonthBills(prev => {
+          const withoutSaved = prev.filter(b => Number(b.id) !== Number(saveRes.bill.id) && b.status !== 'CANCELLED');
+          return [saveRes.bill, ...withoutSaved];
+        });
+      }
+      if (saveRes?.customer) {
+        setCustomers(prevCusts => prevCusts.map(c =>
+          String(c.id) === String(saveRes.customer.id)
+            ? { ...c, advance_balance: saveRes.customer.advance_balance, pending_balance: saveRes.customer.pending_balance }
+            : c
+        ));
       }
       if (!silent) {
         setToastMsg(`✅ Saved! ${scheduledMilkDaysCount} milk days scheduled (₹${grossTotalBill.toFixed(2)}). Delivery schedule updated.`);
@@ -2255,6 +2339,18 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
           </div>
 
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {!onClose && (
+              <button
+                type="button"
+                onClick={handleGenerateAllPrepaidAdvance}
+                className="btn btn-sm"
+                disabled={batchGenerating || loading}
+                style={{ background: 'linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%)', color: '#fff', fontWeight: 800, border: 'none', display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 12px' }}
+                title="One-tap generate monthly advance bills for ALL active Prepaid customers for the selected month"
+              >
+                <Sparkles size={15} /> {batchGenerating ? 'Generating All...' : `Generate All Prepaid (${selectedMonth})`}
+              </button>
+            )}
             <button
               type="button"
               onClick={handleExportMonthlyExcel}

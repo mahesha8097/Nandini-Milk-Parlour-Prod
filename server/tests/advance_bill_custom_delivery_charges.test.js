@@ -249,16 +249,169 @@ async function runTests() {
     assert.strictEqual(Number(resBulk.data.bill.gross_amount), 296, 'BULK_HOTEL gross must exclude delivery charges');
     console.log('✓ Backend Test 4 passed: BULK_HOTEL enforced ₹0 delivery charge');
 
+    // Off-days multi-row batch insert & re-enable batch cleanup test
+    const active28 = Array.from({ length: 31 }, (_, i) => i + 1).filter(d => ![10, 11, 20].includes(d));
+    const resOff = await postJson(baseUrl, '/api/bills/save-advance-schedule', {
+      customer_id: tivoliTestId,
+      billing_type: 'PREPAID',
+      billing_month: '2098-05',
+      selected_days: active28,
+      off_days: [10, 11, 20],
+      items: [{
+        product_id: milkProd.id,
+        product_name: 'Nandini Samruddi Milk',
+        variant_label: '500 ml',
+        category: 'Milk',
+        unit_volume_litres: 0.5,
+        delivery_charge_type: 'MILK_RULE',
+        unit_price: 37,
+        quantity_per_day: 2,
+        selected_days: active28,
+        off_days: [10, 11, 20]
+      }],
+      gross_amount: 0,
+      product_subtotal: 0,
+      delivery_charges_total: 0
+    }, token);
+    assert.strictEqual(resOff.status, 200, 'Off-days save must succeed cleanly');
+    const skipRowsAfterOff = await db.prepare(`
+      SELECT delivery_date FROM daily_delivery_requirements
+      WHERE customer_id = ? AND delivery_date LIKE '2098-05-%' AND requirement_type = 'SKIP_DELIVERY'
+      ORDER BY delivery_date
+    `).all(tivoliTestId);
+    assert.strictEqual(skipRowsAfterOff.length, 3, 'Exactly 3 off-day skip rows should be batch inserted');
+    const vacRowsAfterOff = await db.prepare(`
+      SELECT start_date, end_date FROM customer_vacations
+      WHERE customer_id = ? AND status = 'ACTIVE' AND start_date >= '2098-05-01'
+      ORDER BY start_date
+    `).all(tivoliTestId);
+    assert.strictEqual(vacRowsAfterOff.length, 2, '2 contiguous vacation segments (May 10-11 and May 20) created');
+
+    // Now turn May 11 and May 20 back ON (leaving only May 10 off)
+    const active30 = Array.from({ length: 31 }, (_, i) => i + 1).filter(d => d !== 10);
+    const resReenable = await postJson(baseUrl, '/api/bills/save-advance-schedule', {
+      customer_id: tivoliTestId,
+      billing_type: 'PREPAID',
+      billing_month: '2098-05',
+      selected_days: active30,
+      off_days: [10],
+      items: [{
+        product_id: milkProd.id,
+        product_name: 'Nandini Samruddi Milk',
+        variant_label: '500 ml',
+        category: 'Milk',
+        unit_volume_litres: 0.5,
+        delivery_charge_type: 'MILK_RULE',
+        unit_price: 37,
+        quantity_per_day: 2,
+        selected_days: active30,
+        off_days: [10]
+      }],
+      gross_amount: 0,
+      product_subtotal: 0,
+      delivery_charges_total: 0
+    }, token);
+    assert.strictEqual(resReenable.status, 200, 'Re-enabling off-days must succeed cleanly');
+    const skipRowsAfterReenable = await db.prepare(`
+      SELECT delivery_date FROM daily_delivery_requirements
+      WHERE customer_id = ? AND delivery_date LIKE '2098-05-%' AND requirement_type = 'SKIP_DELIVERY'
+    `).all(tivoliTestId);
+    assert.strictEqual(skipRowsAfterReenable.length, 1, 'Stale skips for May 11 & 20 must be batch deleted leaving only May 10');
+    console.log('✓ Backend Test 5 passed: Batch off-days multi-row INSERT, vacation segments, and stale skip batch DELETE verified');
+
+    // Test 6: One-tap POST /api/bills/generate-advance-monthly with prepaidOnly: true
+    const tempAdminRes = await db.prepare(`
+      INSERT INTO users (name, username, password_hash, role, is_active, created_at, updated_at)
+      VALUES ('Batch Test Admin', ?, ?, 'ADMIN', 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
+    `).run(`batch_admin_${Date.now()}`, adminUser.password_hash);
+    const tempAgentId = tempAdminRes.lastInsertRowid;
+    const tempAdminUser = await db.prepare('SELECT * FROM users WHERE id = ?').get(tempAgentId);
+    const tempAdminToken = generateToken(tempAdminUser);
+
+    const suffix = String(Date.now()).slice(-4);
+    const insertBatchCust = async ({ name, billingType, chargeType = 'STANDARD', slabs = null, adv = 0, phoneTail }) => {
+      const r = await db.prepare(`
+        INSERT INTO customers (
+          name, phone, address, flat_no, customer_category, billing_type,
+          delivery_charge_type, custom_delivery_charges,
+          status, advance_balance, pending_balance, agent_id, created_at, updated_at
+        ) VALUES (?, ?, 'Batch Addr', 'B101', 'HOUSE', ?, ?, ?, 'ACTIVE', ?, 0, ?, datetime('now', 'localtime'), datetime('now', 'localtime'))
+      `).run(name, `97777${suffix}${phoneTail}`, billingType, chargeType, slabs, adv, tempAgentId);
+      createdCustomerIds.push(r.lastInsertRowid);
+      await db.prepare(`
+        INSERT INTO subscriptions (customer_id, product_id, quantity, frequency, start_date, is_active, created_at, updated_at)
+        VALUES (?, ?, 2, 'DAILY', '2098-01-01', 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
+      `).run(r.lastInsertRowid, milkProd.id);
+      return r.lastInsertRowid;
+    };
+
+    const batchPrepaidId = await insertBatchCust({
+      name: `Batch Prepaid Custom ${suffix}`,
+      billingType: 'PREPAID',
+      chargeType: 'CUSTOM',
+      slabs: tivoliSlabs,
+      adv: 100,
+      phoneTail: '1'
+    });
+    const batchPostpaidId = await insertBatchCust({
+      name: `Batch Postpaid ${suffix}`,
+      billingType: 'POSTPAID',
+      phoneTail: '2'
+    });
+    const batchCouponId = await insertBatchCust({
+      name: `Batch Coupon ${suffix}`,
+      billingType: 'COUPON',
+      phoneTail: '3'
+    });
+
+    const resBatch1 = await postJson(baseUrl, '/api/bills/generate-advance-monthly', {
+      month: '2098-06',
+      prepaidOnly: true,
+      forceRegenerate: false
+    }, tempAdminToken);
+    assert.strictEqual(resBatch1.status, 200, 'Batch prepaid advance generation should succeed');
+    assert.strictEqual(resBatch1.data.summary.prepaidBillsGenerated, 1, 'Only the 1 PREPAID customer should be billed');
+    assert.strictEqual(resBatch1.data.summary.postpaidBillsGenerated, 0, 'No POSTPAID bills should be generated');
+    assert.strictEqual(resBatch1.data.summary.existingPreserved, 0, 'No existing bills yet');
+
+    const prepaidBills = await db.prepare(
+      "SELECT * FROM bills WHERE customer_id = ? AND billing_month = '2098-06' AND billing_type != 'PREPAID_ADDON' AND status != 'CANCELLED'"
+    ).all(batchPrepaidId);
+    assert.strictEqual(prepaidBills.length, 1, 'PREPAID customer should have exactly 1 June 2098 advance bill');
+    const expectedPrepaidDelCharge = Number((2 * 30).toFixed(2)); // 2 pkts (1.0L) = ₹2/day × 30 days = ₹60
+    assert.strictEqual(Number(prepaidBills[0].delivery_charges_total), expectedPrepaidDelCharge, 'Batch advance bill must use CUSTOM rate ₹60 for 30 days');
+    assert.strictEqual(Number(prepaidBills[0].advance_adjusted), 100, 'Batch advance bill must apply ₹100 existing advance balance');
+
+    const postpaidBills = await db.prepare("SELECT * FROM bills WHERE customer_id = ? AND billing_month = '2098-06'").all(batchPostpaidId);
+    const couponBills = await db.prepare("SELECT * FROM bills WHERE customer_id = ? AND billing_month = '2098-06'").all(batchCouponId);
+    assert.strictEqual(postpaidBills.length, 0, 'POSTPAID customer must NOT receive an advance bill');
+    assert.strictEqual(couponBills.length, 0, 'COUPON customer must NOT receive an advance bill');
+
+    // Re-running with forceRegenerate: false must preserve existing bill cleanly
+    const resBatch2 = await postJson(baseUrl, '/api/bills/generate-advance-monthly', {
+      month: '2098-06',
+      prepaidOnly: true,
+      forceRegenerate: false
+    }, tempAdminToken);
+    assert.strictEqual(resBatch2.status, 200, 'Second batch run should succeed cleanly');
+    assert.strictEqual(resBatch2.data.summary.prepaidBillsGenerated, 0, 'Should not regenerate existing PREPAID bill');
+    assert.strictEqual(resBatch2.data.summary.existingPreserved, 1, 'Should preserve the 1 existing PREPAID bill');
+    console.log('✓ Backend Test 6 passed: One-tap /generate-advance-monthly (prepaidOnly) bills PREPAID with CUSTOM rate + skips POSTPAID/COUPON + preserves existing bills');
+
     console.log('\nALL ADVANCE BILL CUSTOM DELIVERY CHARGE REGRESSION TESTS PASSED!');
   } finally {
     if (server) {
       await new Promise((resolve) => server.close(resolve));
     }
     for (const cid of createdCustomerIds) {
+      await db.prepare('DELETE FROM customer_ledger WHERE customer_id = ?').run(cid);
+      await db.prepare('DELETE FROM subscriptions WHERE customer_id = ?').run(cid);
+      await db.prepare('DELETE FROM customer_vacations WHERE customer_id = ?').run(cid);
       await db.prepare('DELETE FROM daily_delivery_requirements WHERE customer_id = ?').run(cid);
       await db.prepare('DELETE FROM bills WHERE customer_id = ?').run(cid);
       await db.prepare('DELETE FROM customers WHERE id = ?').run(cid);
     }
+    await db.prepare("DELETE FROM users WHERE username LIKE 'batch_admin_%'").run();
   }
 }
 

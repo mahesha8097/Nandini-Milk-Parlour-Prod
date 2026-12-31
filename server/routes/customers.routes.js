@@ -388,82 +388,79 @@ router.get('/:id', verifyToken, async (req, res) => {
     const daysInCurrentMonth = new Date(cYear, cMonth, 0).getDate();
     const monthEnd = `${currentMonthStr}-${String(daysInCurrentMonth).padStart(2, '0')}`;
 
-    const delStat = await db.prepare(`
-      SELECT 
-        COUNT(DISTINCT delivery_date) as delivered_days_count,
-        COUNT(id) as delivered_items_count,
-        COALESCE(SUM(total_amount), 0) as delivered_milk_price
-      FROM deliveries
-      WHERE customer_id = ? AND delivery_date >= ? AND delivery_date <= ? AND status = 'DELIVERED'
-    `).get(customerId, monthStart, monthEnd);
+    const [
+      delStat,
+      subscriptions,
+      deliveries,
+      bills,
+      payments,
+      ledger,
+      couponBooks,
+      couponTransactions
+    ] = await Promise.all([
+      db.prepare(`
+        SELECT 
+          COUNT(DISTINCT delivery_date) as delivered_days_count,
+          COUNT(id) as delivered_items_count,
+          COALESCE(SUM(total_amount), 0) as delivered_milk_price
+        FROM deliveries
+        WHERE customer_id = ? AND delivery_date >= ? AND delivery_date <= ? AND status = 'DELIVERED'
+      `).get(customerId, monthStart, monthEnd),
+      db.prepare(`
+        SELECT s.*, p.name as product_name, p.category, p.variant_label, p.unit_volume_litres,
+               p.selling_price, p.delivery_charge_type, p.fixed_delivery_charge, p.image_url
+        FROM subscriptions s
+        JOIN products p ON s.product_id = p.id
+        WHERE s.customer_id = ?
+        ORDER BY s.is_active DESC, p.name ASC
+      `).all(customerId),
+      db.prepare(`
+        SELECT d.*, u.name as delivery_boy_name
+        FROM deliveries d
+        LEFT JOIN users u ON d.delivery_boy_id = u.id
+        WHERE d.customer_id = ?
+        ORDER BY d.delivery_date DESC
+        LIMIT 60
+      `).all(customerId),
+      db.prepare(`
+        SELECT * FROM bills
+        WHERE customer_id = ?
+        ORDER BY billing_month DESC
+      `).all(customerId),
+      db.prepare(`
+        SELECT p.*, u.name as recorded_by_name
+        FROM payments p
+        LEFT JOIN users u ON p.recorded_by_user_id = u.id
+        WHERE p.customer_id = ?
+        ORDER BY p.payment_date DESC
+      `).all(customerId),
+      db.prepare(`
+        SELECT * FROM customer_ledger
+        WHERE customer_id = ?
+        ORDER BY id DESC
+        LIMIT 50
+      `).all(customerId),
+      db.prepare(`
+        SELECT cb.*, p.name as product_name, p.variant_label as product_variant
+        FROM coupon_books cb
+        LEFT JOIN products p ON cb.product_id = p.id
+        WHERE cb.customer_id = ?
+        ORDER BY cb.issue_date DESC, cb.id DESC
+      `).all(customerId),
+      db.prepare(`
+        SELECT ct.*, cb.book_number
+        FROM coupon_transactions ct
+        LEFT JOIN coupon_books cb ON ct.coupon_book_id = cb.id
+        WHERE ct.customer_id = ?
+        ORDER BY ct.created_at DESC, ct.id DESC
+        LIMIT 50
+      `).all(customerId)
+    ]);
 
     customer.delivered_days_count = Number(delStat?.delivered_days_count || 0);
     customer.delivered_items_count = Number(delStat?.delivered_items_count || 0);
     customer.delivered_milk_price = parseFloat(Number(delStat?.delivered_milk_price || 0).toFixed(2));
     customer.billing_month = currentMonthStr;
-
-    // Subscriptions
-    const subscriptions = await db.prepare(`
-      SELECT s.*, p.name as product_name, p.category, p.variant_label, p.unit_volume_litres,
-             p.selling_price, p.delivery_charge_type, p.fixed_delivery_charge, p.image_url
-      FROM subscriptions s
-      JOIN products p ON s.product_id = p.id
-      WHERE s.customer_id = ?
-      ORDER BY s.is_active DESC, p.name ASC
-    `).all(customerId);
-
-    // Recent deliveries (last 60 records)
-    const deliveries = await db.prepare(`
-      SELECT d.*, u.name as delivery_boy_name
-      FROM deliveries d
-      LEFT JOIN users u ON d.delivery_boy_id = u.id
-      WHERE d.customer_id = ?
-      ORDER BY d.delivery_date DESC
-      LIMIT 60
-    `).all(customerId);
-
-    // Monthly Bills
-    const bills = await db.prepare(`
-      SELECT * FROM bills
-      WHERE customer_id = ?
-      ORDER BY billing_month DESC
-    `).all(customerId);
-
-    // Payments
-    const payments = await db.prepare(`
-      SELECT p.*, u.name as recorded_by_name
-      FROM payments p
-      LEFT JOIN users u ON p.recorded_by_user_id = u.id
-      WHERE p.customer_id = ?
-      ORDER BY p.payment_date DESC
-    `).all(customerId);
-
-    // Ledger History (last 50 transactions)
-    const ledger = await db.prepare(`
-      SELECT * FROM customer_ledger
-      WHERE customer_id = ?
-      ORDER BY id DESC
-      LIMIT 50
-    `).all(customerId);
-
-    // Coupon Books
-    const couponBooks = await db.prepare(`
-      SELECT cb.*, p.name as product_name, p.variant_label as product_variant
-      FROM coupon_books cb
-      LEFT JOIN products p ON cb.product_id = p.id
-      WHERE cb.customer_id = ?
-      ORDER BY cb.issue_date DESC, cb.id DESC
-    `).all(customerId);
-
-    // Coupon Transactions
-    const couponTransactions = await db.prepare(`
-      SELECT ct.*, cb.book_number
-      FROM coupon_transactions ct
-      LEFT JOIN coupon_books cb ON ct.coupon_book_id = cb.id
-      WHERE ct.customer_id = ?
-      ORDER BY ct.created_at DESC, ct.id DESC
-      LIMIT 50
-    `).all(customerId);
 
     const cBreakdown = {
       total: Number(customer.coupon_balance || 0),
