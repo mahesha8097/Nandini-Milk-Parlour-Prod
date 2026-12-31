@@ -3,6 +3,7 @@ import { api } from '../../api/client';
 import html2canvas from 'html2canvas';
 import { saveCanvasAsPdf } from '../../utils/invoicePdfHelper';
 import Modal from '../../components/common/Modal';
+import PreviousMonthExtrasBox from '../../components/common/PreviousMonthExtrasBox';
 import { buildWhatsAppBillingMessage, buildWhatsAppUrl, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
 import {
   Printer,
@@ -110,7 +111,8 @@ export default function BillInvoiceModal({
     if (!data?.bill?.id) return '';
     const b = data.bill;
     const itemsLen = (data.items || []).length;
-    return `${b.id}_${b.bill_number}_${b.gross_amount}_${b.advance_adjusted}_${b.net_payable}_${b.status}_${b.updated_at || ''}_${itemsLen}`;
+    const extrasAmt = Number(data.previousMonthExtras?.totalExtraAmount || 0);
+    return `${b.id}_${b.bill_number}_${b.gross_amount}_${b.advance_adjusted}_${b.net_payable}_${b.previous_due || 0}_${extrasAmt}_${b.status}_${b.updated_at || ''}_${itemsLen}`;
   };
 
   const getInvoiceBlob = async (force = false) => {
@@ -194,6 +196,7 @@ export default function BillInvoiceModal({
   const bill = data?.bill || {};
   const profile = data?.businessProfile || {};
   const items = data?.items || [];
+  const previousMonthExtras = data?.previousMonthExtras || null;
   const isPrepaidBill = bill.billing_type === 'PREPAID' || bill.billing_type === 'PREPAID_ADDON';
   const isDeliveredBill = Boolean(
     bill.notes?.includes('Delivered Milk') ||
@@ -462,7 +465,8 @@ export default function BillInvoiceModal({
         outstanding: whatsappNetPayable
       },
       profile,
-      statementUrl
+      statementUrl,
+      previousMonthExtras
     });
 
     const whatsappUrl = buildWhatsAppUrl(phoneFormatted, fullMsg);
@@ -865,6 +869,9 @@ export default function BillInvoiceModal({
           })()}
         </div>
       </div>
+
+      {/* Previous Month Extra Products Breakdown (if any) */}
+      <PreviousMonthExtrasBox extrasData={previousMonthExtras} previousDue={previousDue} />
 
       {/* Bill Summary Breakdown */}
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '14px' }}>

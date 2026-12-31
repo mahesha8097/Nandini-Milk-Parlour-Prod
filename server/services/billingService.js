@@ -22,6 +22,170 @@ function doesNoteMatchBillNumber(notes, billNumber) {
 }
 
 /**
+ * Identifies merged multi-month consolidated invoices (e.g. billing_month = '2026-11 to 2026-12')
+ * so single-month reconciliation or duplicate generation never overwrites or re-bills them.
+ */
+function isMergedMultiMonthBill(bill) {
+  if (!bill) return false;
+  const bm = String(bill.billing_month || '').trim();
+  if (/^\d{4}-\d{2}\s+to\s+\d{4}-\d{2}$/.test(bm)) return true;
+  if (String(bill.notes || '').includes('Merged Consolidated Invoice')) return true;
+  if (bill.billing_type !== 'WEEKLY' && bill.start_date && bill.end_date) {
+    return String(bill.start_date).slice(0, 7) < String(bill.end_date).slice(0, 7);
+  }
+  return false;
+}
+
+/**
+ * Returns true if a non-cancelled bill already covers targetMonth ('YYYY-MM'),
+ * including merged multi-month bills such as '2026-11 to 2026-12'.
+ */
+function billCoversMonth(bill, targetMonth) {
+  if (!bill || !targetMonth || bill.status === 'CANCELLED') return false;
+  const bm = String(bill.billing_month || '').trim();
+  if (bm === targetMonth) return true;
+  const rangeMatch = bm.match(/^(\d{4}-\d{2})\s+to\s+(\d{4}-\d{2})$/);
+  if (rangeMatch && rangeMatch[1] <= targetMonth && targetMonth <= rangeMatch[2]) {
+    return true;
+  }
+  if (bill.billing_type !== 'WEEKLY' && isMergedMultiMonthBill(bill) && bill.start_date && bill.end_date) {
+    return String(bill.start_date).slice(0, 7) <= targetMonth && String(bill.end_date).slice(0, 7) >= targetMonth;
+  }
+  return false;
+}
+
+/**
+ * Looks up an active primary bill covering billingMonth (exact match or merged range).
+ */
+async function findPrimaryBillForMonth(customerId, billingMonth, preferredType = null) {
+  const exactRows = await db.prepare(`
+    SELECT * FROM bills
+    WHERE customer_id = ? AND billing_month = ? AND billing_type != 'PREPAID_ADDON' AND status != 'CANCELLED'
+    ORDER BY id DESC
+  `).all(customerId, billingMonth);
+  if (exactRows && exactRows.length > 0) {
+    if (preferredType) {
+      const match = exactRows.find(b => b.billing_type === preferredType);
+      if (match) return match;
+    }
+    return exactRows[0];
+  }
+
+  const daysInMonth = getDaysInMonth(billingMonth);
+  const monthStart = `${billingMonth}-01`;
+  const monthEnd = `${billingMonth}-${String(daysInMonth).padStart(2, '0')}`;
+  const candidateMerged = await db.prepare(`
+    SELECT * FROM bills
+    WHERE customer_id = ? AND billing_type != 'PREPAID_ADDON' AND billing_type != 'WEEKLY' AND status != 'CANCELLED'
+      AND (billing_month LIKE '% to %' OR (start_date IS NOT NULL AND end_date IS NOT NULL AND start_date <= ? AND end_date >= ?))
+    ORDER BY id DESC
+  `).all(customerId, monthEnd, monthStart);
+  return (candidateMerged || []).find(b => billCoversMonth(b, billingMonth)) || null;
+}
+
+/**
+ * Summarizes extra products / extra quantities delivered to a customer in the calendar month
+ * immediately preceding billingMonth ('YYYY-MM') so monthly advance invoices explain prior-month extras clearly.
+ */
+async function getPreviousMonthExtraSummary(customerId, billingMonth) {
+  if (!customerId || !billingMonth || !/^\d{4}-\d{2}$/.test(String(billingMonth).trim())) {
+    return { previousMonth: null, items: [], totalExtraAmount: 0 };
+  }
+  const [y, m] = String(billingMonth).trim().split('-').map(Number);
+  const prevYear = m === 1 ? y - 1 : y;
+  const prevM = m === 1 ? 12 : m - 1;
+  const prevMonth = `${prevYear}-${String(prevM).padStart(2, '0')}`;
+  const prevDays = getDaysInMonth(prevMonth);
+  const prevStart = `${prevMonth}-01`;
+  const prevEnd = `${prevMonth}-${String(prevDays).padStart(2, '0')}`;
+
+  const deliveries = await db.prepare(`
+    SELECT delivery_date, product_id, product_name_snapshot, variant_snapshot,
+           quantity, unit_price_snapshot, total_product_amount, delivery_charge_snapshot, total_amount, notes
+    FROM deliveries
+    WHERE customer_id = ? AND delivery_date LIKE ? AND status = 'DELIVERED' AND quantity > 0
+    ORDER BY delivery_date ASC, id ASC
+  `).all(customerId, `${prevMonth}%`);
+
+  if (!deliveries || deliveries.length === 0) {
+    return { previousMonth: prevMonth, items: [], totalExtraAmount: 0 };
+  }
+
+  const prevSubs = await db.prepare(`
+    SELECT product_id, quantity
+    FROM subscriptions
+    WHERE customer_id = ? AND is_active = 1
+      AND start_date <= ? AND (end_date IS NULL OR end_date = '' OR end_date >= ?)
+  `).all(customerId, prevEnd, prevStart);
+
+  const subQtyMap = new Map();
+  for (const s of (prevSubs || [])) {
+    const pid = Number(s.product_id);
+    subQtyMap.set(pid, (subQtyMap.get(pid) || 0) + Number(s.quantity || 0));
+  }
+
+  const groupMap = new Map();
+  for (const d of deliveries) {
+    const pid = Number(d.product_id);
+    const subQty = subQtyMap.get(pid) || 0;
+    const delQty = Number(d.quantity || 0);
+    const noteLower = String(d.notes || '').toLowerCase();
+    let extraQty = 0;
+
+    if (subQty === 0) {
+      extraQty = delQty;
+    } else if (delQty > subQty) {
+      extraQty = delQty - subQty;
+    } else if (noteLower.includes('ad-hoc')) {
+      extraQty = delQty;
+    }
+
+    if (extraQty <= 0) continue;
+
+    const unitPrice = Number(d.unit_price_snapshot || 0);
+    const rowTotal = Number(d.total_amount || 0);
+    const extraAmt = subQty === 0
+      ? parseFloat(rowTotal.toFixed(2))
+      : parseFloat(((delQty > 0 ? (rowTotal / delQty) : unitPrice) * extraQty).toFixed(2));
+    const extraDelCharge = subQty === 0
+      ? Number(d.delivery_charge_snapshot || 0)
+      : parseFloat(((delQty > 0 ? (Number(d.delivery_charge_snapshot || 0) / delQty) : 0) * extraQty).toFixed(2));
+
+    const pName = d.product_name_snapshot || 'Extra Product';
+    const vLabel = d.variant_snapshot || 'Pkt';
+    const key = `${pid}_${pName}_${vLabel}`;
+    if (!groupMap.has(key)) {
+      groupMap.set(key, {
+        product_id: pid,
+        product_name: pName,
+        variant_label: vLabel,
+        extra_quantity: 0,
+        unit_price: unitPrice,
+        delivery_charges: 0,
+        extra_amount: 0,
+        dates: []
+      });
+    }
+    const g = groupMap.get(key);
+    g.extra_quantity += extraQty;
+    g.delivery_charges = parseFloat((g.delivery_charges + extraDelCharge).toFixed(2));
+    g.extra_amount = parseFloat((g.extra_amount + extraAmt).toFixed(2));
+    if (d.delivery_date && !g.dates.includes(d.delivery_date)) {
+      g.dates.push(d.delivery_date);
+    }
+  }
+
+  const items = Array.from(groupMap.values());
+  const totalExtraAmount = parseFloat(items.reduce((s, it) => s + Number(it.extra_amount || 0), 0).toFixed(2));
+
+  return {
+    previousMonth: prevMonth,
+    items,
+    totalExtraAmount
+  };
+}
+
+/**
  * Sums non-deleted settling payments for a bill by explicit bill_id, exact bill_number reference in notes,
  * or (when includeUpToDate is provided) payment_date <= includeUpToDate.
  */
@@ -36,8 +200,20 @@ async function sumBillPayments(customerId, bill, { includeUpToDate = null } = {}
   let total = 0;
   for (const p of (rows || [])) {
     const matchesBillId = p.bill_id && Number(p.bill_id) === Number(bill.id);
+    const belongsToOtherBillId = p.bill_id && Number(p.bill_id) !== Number(bill.id);
     const matchesNote = !p.bill_id && bill.bill_number && doesNoteMatchBillNumber(p.notes, bill.bill_number);
-    const matchesDate = includeUpToDate && p.payment_date && p.payment_date <= includeUpToDate;
+    const noteRefMatch = String(p.notes || '').match(/Settling Bill\s+([A-Z0-9-]+)/i);
+    const belongsToOtherBillNote = Boolean(
+      !p.bill_id && noteRefMatch && bill.bill_number &&
+      noteRefMatch[1].toUpperCase() !== String(bill.bill_number).toUpperCase()
+    );
+    const matchesDate = Boolean(
+      includeUpToDate &&
+      !belongsToOtherBillId &&
+      !belongsToOtherBillNote &&
+      p.payment_date &&
+      p.payment_date <= includeUpToDate
+    );
     if (matchesBillId || matchesNote || matchesDate) {
       total += Number(p.amount || 0);
     }
@@ -384,6 +560,12 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
   `).all(customerId);
 
   const pastBills = allBills.filter(b => {
+    if (isMergedMultiMonthBill(b)) {
+      const endYm = b.end_date
+        ? String(b.end_date).slice(0, 7)
+        : (String(b.billing_month || '').match(/to\s+(\d{4}-\d{2})$/)?.[1] || (b.bill_date ? b.bill_date.slice(0, 7) : ''));
+      return Boolean(endYm && endYm < monthCutoff);
+    }
     if (b.end_date && b.end_date < dateCutoff) return true;
     if (b.bill_date && b.bill_date < dateCutoff) return true;
     if (b.billing_month && b.billing_month.length === 7 && b.billing_month < monthCutoff) return true;
@@ -398,6 +580,10 @@ async function reconcileCustomerPastMonths(customerId, targetMonth, options = {}
   const isHouse = !customer || customer.customer_category === 'HOUSE';
 
   for (const b of pastBills) {
+    // Merged multi-month invoices cover multiple billing periods and must never be shrunk to a single month's deliveries
+    if (isMergedMultiMonthBill(b)) {
+      continue;
+    }
     // If the bill was an advance bill or had scheduled days
     if (b.billing_type === 'PREPAID' || b.billing_type === 'PREPAID_ADDON' || b.notes?.includes('Advance Bill')) {
       // Check actual deliveries recorded for this past month
@@ -599,7 +785,11 @@ async function calculateCustomerPendingDues(customerId, { excludeBillId = null, 
     }
   }
 
-  if (remainingUnpaidPastDues > totalUnpaid) {
+  if (priorBills.length === 0 && remainingUnpaidPastDues > totalUnpaid) {
+    totalUnpaid = remainingUnpaidPastDues;
+  } else if (totalUnpaid > 0 && remainingUnpaidPastDues > totalUnpaid) {
+    // Only consider period shortfall when there is at least one genuinely unpaid prior bill;
+    // never resurrect a prior bill that is already marked PAID / ADVANCE_PAID with ₹0 net_payable.
     totalUnpaid = remainingUnpaidPastDues;
   }
 
@@ -866,11 +1056,13 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
 
   let existing = options.targetBill || null;
   if (!existing && !isAddon) {
-    existing = await db.prepare(`
-      SELECT * FROM bills WHERE customer_id = ? AND billing_month = ? AND billing_type = 'PREPAID'
-      ORDER BY id DESC LIMIT 1
-    `).get(customer.id, billingMonth);
-
+    existing = await findPrimaryBillForMonth(customer.id, billingMonth, 'PREPAID');
+    if (!existing) {
+      existing = await db.prepare(`
+        SELECT * FROM bills WHERE customer_id = ? AND billing_month = ? AND billing_type = 'PREPAID'
+        ORDER BY id DESC LIMIT 1
+      `).get(customer.id, billingMonth);
+    }
     if (!existing) {
       existing = await db.prepare(`
         SELECT * FROM bills WHERE customer_id = ? AND billing_month = ? AND billing_type != 'PREPAID_ADDON'
@@ -879,7 +1071,7 @@ async function generateAdvanceBillForPrepaidCustomer(customer, billingMonth, for
     }
   }
 
-  if (existing && existing.status !== 'CANCELLED' && !forceRegenerate) {
+  if (existing && existing.status !== 'CANCELLED' && (isMergedMultiMonthBill(existing) || !forceRegenerate)) {
     return existing;
   }
 
@@ -1529,12 +1721,16 @@ async function generateDeliveredMilkBill(customer, billingMonth, forceRegenerate
     customer = freshCustRow;
   }
 
-  // Check if bill already exists
+  // Check if bill already exists (exact month OR merged consolidated invoice covering this month)
   const billingType = customer.billing_type || 'POSTPAID';
-  let existing = await db.prepare(`
-    SELECT * FROM bills WHERE customer_id = ? AND billing_month = ? AND billing_type = ?
-    ORDER BY id DESC LIMIT 1
-  `).get(customer.id, billingMonth, billingType);
+  let existing = await findPrimaryBillForMonth(customer.id, billingMonth, billingType);
+
+  if (!existing) {
+    existing = await db.prepare(`
+      SELECT * FROM bills WHERE customer_id = ? AND billing_month = ? AND billing_type = ?
+      ORDER BY id DESC LIMIT 1
+    `).get(customer.id, billingMonth, billingType);
+  }
 
   if (!existing) {
     existing = await db.prepare(`
@@ -1543,7 +1739,7 @@ async function generateDeliveredMilkBill(customer, billingMonth, forceRegenerate
     `).get(customer.id, billingMonth);
   }
 
-  if (existing && existing.status !== 'CANCELLED' && !forceRegenerate) {
+  if (existing && existing.status !== 'CANCELLED' && (isMergedMultiMonthBill(existing) || !forceRegenerate)) {
     return existing;
   }
 
@@ -2658,15 +2854,22 @@ async function runMonthlyBillGeneration(targetMonth, options = {}) {
   }
   const customers = await db.prepare(custQuery).all(...custParams);
 
-  // Batch-check customers who already have a primary active bill this month so repeat 1-tap runs finish instantly
+  // Batch-check customers who already have a primary active bill this month (including merged multi-month bills)
   const existingCustomerIdSet = new Set();
   if (!forceRegenerate && customers.length > 0) {
+    const mDays = getDaysInMonth(currentMonthStr);
+    const mStart = `${currentMonthStr}-01`;
+    const mEnd = `${currentMonthStr}-${String(mDays).padStart(2, '0')}`;
     const existingBills = await db.prepare(`
-      SELECT DISTINCT customer_id FROM bills
-      WHERE billing_month = ? AND billing_type != 'PREPAID_ADDON' AND status != 'CANCELLED'
-    `).all(currentMonthStr);
+      SELECT customer_id, billing_month, billing_type, notes, start_date, end_date, status
+      FROM bills
+      WHERE billing_type != 'PREPAID_ADDON' AND billing_type != 'WEEKLY' AND status != 'CANCELLED'
+        AND (billing_month = ? OR billing_month LIKE '% to %' OR (start_date IS NOT NULL AND end_date IS NOT NULL AND start_date <= ? AND end_date >= ?))
+    `).all(currentMonthStr, mEnd, mStart);
     for (const eb of (existingBills || [])) {
-      existingCustomerIdSet.add(Number(eb.customer_id));
+      if (billCoversMonth(eb, currentMonthStr)) {
+        existingCustomerIdSet.add(Number(eb.customer_id));
+      }
     }
   }
 
@@ -3677,6 +3880,10 @@ module.exports = {
   syncCustomerBillingAfterSubscriptionChange,
   reconcileAllCustomerBalances,
   extractProductIdsFromBill,
-  syncCustomerTotalPendingBalance
+  syncCustomerTotalPendingBalance,
+  isMergedMultiMonthBill,
+  billCoversMonth,
+  findPrimaryBillForMonth,
+  getPreviousMonthExtraSummary
 };
 

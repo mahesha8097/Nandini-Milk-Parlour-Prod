@@ -170,8 +170,8 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
     const finalPrevDue = previous_due !== undefined
       ? parseFloat(Number(previous_due).toFixed(2))
       : (existingBill && existingBill.previous_due !== undefined && Number(existingBill.previous_due) > 0
-          ? parseFloat(Number(existingBill.previous_due).toFixed(2))
-          : Math.max(0, parseFloat((Number(customer.pending_balance || 0) - (existingBill ? Number(existingBill.net_payable || 0) : 0)).toFixed(2))));
+        ? parseFloat(Number(existingBill.previous_due).toFixed(2))
+        : Math.max(0, parseFloat((Number(customer.pending_balance || 0) - (existingBill ? Number(existingBill.net_payable || 0) : 0)).toFixed(2))));
 
     let itemsArray = Array.isArray(items) && items.length > 0 ? [...items] : [];
     if (itemsArray.length === 0) {
@@ -197,8 +197,8 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
       const itemOffDays = Array.isArray(it.off_days)
         ? it.off_days
         : (Array.isArray(it.offDays)
-            ? it.offDays
-            : (itemSelectedDays.length > 0 ? derivedOffDays : (Array.isArray(off_days) ? off_days : [])));
+          ? it.offDays
+          : (itemSelectedDays.length > 0 ? derivedOffDays : (Array.isArray(off_days) ? off_days : [])));
       const daysCount = Number(it.days_active_in_month || it.scheduled_days_count || it.itemDays || it.days || itemSelectedDays.length || scheduledCount);
       const perDayQty = Number(it.quantity_per_day || it.quantity || 1);
       const tQty = Number(it.total_quantity || it.totalQty || (perDayQty * daysCount) || 1);
@@ -943,12 +943,26 @@ router.get('/:id', requireAdmin, async (req, res) => {
     try {
       const { getOrCreatePortalToken } = require('../services/portalTokenService');
       bill.portal_token = await getOrCreatePortalToken(bill.customer_id, req.user?.id || null);
-    } catch (ptErr) {}
+    } catch (ptErr) { }
+
+    let previousMonthExtras = null;
+    if (
+      (bill.billing_type === 'PREPAID' || bill.billing_type === 'PREPAID_ADDON') &&
+      /^\d{4}-\d{2}$/.test(String(bill.billing_month || '').trim())
+    ) {
+      try {
+        const { getPreviousMonthExtraSummary } = require('../services/billingService');
+        previousMonthExtras = await getPreviousMonthExtraSummary(bill.customer_id, bill.billing_month);
+      } catch (exErr) {
+        console.warn('Previous month extras lookup note:', exErr.message);
+      }
+    }
 
     res.json({
       bill,
       items: parsedItems,
-      businessProfile
+      businessProfile,
+      previousMonthExtras
     });
   } catch (err) {
     console.error('Fetch bill error:', err);

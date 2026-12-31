@@ -8,7 +8,10 @@ const {
   generateBillNumber,
   insertBillWithConflictHandling,
   calculateCustomerPendingDues,
-  recordPaymentTransaction
+  recordPaymentTransaction,
+  billCoversMonth,
+  runMonthlyBillGeneration,
+  getPreviousMonthExtraSummary
 } = require('../services/billingService');
 
 async function runTests() {
@@ -472,8 +475,244 @@ async function runTests() {
       }
     }
 
+    // TEST 14: Merged multi-month consolidated bill ('2026-11 to 2026-12') must NEVER be shrunk or duplicated by '2026-12' billing
+    let mergedCustId = null;
+    let mergedAgentId = null;
+    try {
+      const mAdmin = await db.prepare(`
+        INSERT INTO users (name, username, password_hash, role, is_active, created_at, updated_at)
+        VALUES ('Merged Guard Admin', ?, 'hash', 'ADMIN', 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
+      `).run(`merged_guard_${Date.now()}`);
+      mergedAgentId = mAdmin.lastInsertRowid;
+
+      const mRes = await db.prepare(`
+        INSERT INTO customers (
+          name, phone, address, flat_no, customer_category, billing_type,
+          status, pending_balance, advance_balance, agent_id, created_at, updated_at
+        ) VALUES (
+          'Merged Bill Guard Test', '9999900077', 'Test Apt', 'B4', 'HOUSE', 'PREPAID',
+          'ACTIVE', 0, 0, ?, datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `).run(mergedAgentId);
+      mergedCustId = mRes.lastInsertRowid;
+
+      await db.prepare(`
+        INSERT INTO subscriptions (customer_id, product_id, quantity, frequency, start_date, is_active, created_at, updated_at)
+        VALUES (?, ?, 2, 'DAILY', '2026-11-01', 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
+      `).run(mergedCustId, prodId);
+
+      // Deliveries in 2026-12 that differ from combined Nov+Dec gross (single-month = ₹2349 vs 2-month merged = ₹4459)
+      for (let day = 1; day <= 30; day++) {
+        const dStr = `2026-12-${String(day).padStart(2, '0')}`;
+        await db.prepare(`
+          INSERT INTO deliveries (
+            customer_id, delivery_date, product_id, product_name_snapshot, category_snapshot,
+            variant_snapshot, unit_volume_litres_snapshot, quantity, unit_price_snapshot,
+            total_product_amount, delivery_charge_snapshot, total_amount, status, created_at, updated_at
+          ) VALUES (?, ?, ?, 'Nandini Milk', 'Milk', '500 ml', 0.5, 2, 37, 74, 3, 77, 'DELIVERED', datetime('now', 'localtime'), datetime('now', 'localtime'))
+        `).run(mergedCustId, dStr, prodId);
+      }
+
+      const mergedBn = `NB-202612-M${mergedCustId}`;
+      const mergedBillRes = await db.prepare(`
+        INSERT INTO bills (
+          customer_id, billing_month, bill_number, bill_date, start_date, end_date,
+          product_subtotal, delivery_charges_total, gross_amount, previous_due, advance_adjusted,
+          net_payable, paid_amount, status, billing_type, due_date, notes, agent_id,
+          created_at, updated_at
+        ) VALUES (
+          ?, '2026-11 to 2026-12', ?, '2026-12-31', '2026-11-01', '2026-12-31',
+          4277, 182, 4459, 0, 4459,
+          0, 0, 'PAID', 'PREPAID', '2026-12-31',
+          'Merged Consolidated Invoice (2026-11 to 2026-12, 2 bills combined)', ?,
+          datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `).run(mergedCustId, mergedBn, mergedAgentId);
+      const mergedBillId = mergedBillRes.lastInsertRowid;
+
+      await db.prepare(`
+        INSERT INTO payments (receipt_number, customer_id, bill_id, payment_date, amount, payment_type, payment_method, notes, agent_id, created_at)
+        VALUES ('RCT-M-1', ?, ?, '2026-11-04', 2010, 'ADVANCE_PAYMENT', 'UPI', 'Nov', ?, datetime('now', 'localtime'))
+      `).run(mergedCustId, mergedBillId, mergedAgentId);
+      await db.prepare(`
+        INSERT INTO payments (receipt_number, customer_id, bill_id, payment_date, amount, payment_type, payment_method, notes, agent_id, created_at)
+        VALUES ('RCT-M-2', ?, NULL, '2026-12-02', 2487, 'ADVANCE_PAYMENT', 'UPI', ?, ?, datetime('now', 'localtime'))
+      `).run(mergedCustId, `Settling Bill ${mergedBn}`, mergedAgentId);
+
+      const mergedBillRow = await db.prepare('SELECT * FROM bills WHERE id = ?').get(mergedBillId);
+      assert.strictEqual(billCoversMonth(mergedBillRow, '2026-11'), true, 'Merged bill must cover 2026-11');
+      assert.strictEqual(billCoversMonth(mergedBillRow, '2026-12'), true, 'Merged bill must cover 2026-12');
+      assert.strictEqual(billCoversMonth(mergedBillRow, '2027-01'), false, 'Merged bill must NOT cover 2027-01');
+
+      const mergedCust = await db.prepare('SELECT * FROM customers WHERE id = ?').get(mergedCustId);
+      // Attempting 2026-12 advance / delivered / forceRegenerate must NOT create a duplicate 2026-12 bill
+      const decAttempt1 = await generateAdvanceBillForPrepaidCustomer(mergedCust, '2026-12', false);
+      const decAttempt2 = await generateAdvanceBillForPrepaidCustomer(mergedCust, '2026-12', true);
+      const decAttempt3 = await generateDeliveredMilkBill(mergedCust, '2026-12', true);
+      await runMonthlyBillGeneration('2026-12', { forceRegenerate: false, prepaidOnly: true, agentId: mergedAgentId });
+      assert.strictEqual(decAttempt1.id, mergedBillId, '2026-12 advance lookup must match merged bill');
+      assert.strictEqual(decAttempt2.id, mergedBillId, '2026-12 forceRegenerate must NOT overwrite merged bill');
+      assert.strictEqual(decAttempt3.id, mergedBillId, '2026-12 delivered billing must NOT create duplicate bill');
+
+      const decBillsAll = await db.prepare("SELECT * FROM bills WHERE customer_id = ? AND status != 'CANCELLED'").all(mergedCustId);
+      assert.strictEqual(decBillsAll.length, 1, 'Must still have ONLY 1 bill covering 2026-11 to 2026-12 (no duplicate 2026-12 bill)');
+
+      // Generating 2027-01 must NOT shrink mergedBill gross_amount and must set previous_due = 0 + ₹38 surplus advance
+      const janBill = await generateAdvanceBillForPrepaidCustomer(mergedCust, '2027-01', false);
+      assert.ok(janBill && janBill.billing_month === '2027-01', '2027-01 advance bill should be generated cleanly');
+      assert.strictEqual(Number(janBill.previous_due || 0), 0, '2027-01 bill previous_due must be ₹0');
+      assert.strictEqual(Number(janBill.advance_adjusted || 0), 38, '2027-01 bill must apply exact ₹38 (4497 - 4459) Dec surplus advance');
+
+      const preservedMerged = await db.prepare('SELECT * FROM bills WHERE id = ?').get(mergedBillId);
+      assert.strictEqual(Number(preservedMerged.gross_amount), 4459, 'Merged bill gross_amount (4459) must NEVER be shrunk to 1 month');
+      console.log(`[TEST 14] Merged multi-month bill protection verified (no Dec duplicate, ₹4459 preserved, Jan previous_due=0 & ₹38 surplus carried) ✓`);
+    } finally {
+      if (mergedCustId) {
+        await db.prepare('DELETE FROM payments WHERE customer_id = ?').run(mergedCustId);
+        await db.prepare('DELETE FROM bills WHERE customer_id = ?').run(mergedCustId);
+        await db.prepare('DELETE FROM deliveries WHERE customer_id = ?').run(mergedCustId);
+        await db.prepare('DELETE FROM subscriptions WHERE customer_id = ?').run(mergedCustId);
+        await db.prepare('DELETE FROM customer_ledger WHERE customer_id = ?').run(mergedCustId);
+        await db.prepare('DELETE FROM customers WHERE id = ?').run(mergedCustId);
+      }
+      if (mergedAgentId) {
+        await db.prepare('DELETE FROM users WHERE id = ?').run(mergedAgentId);
+      }
+    }
+
+    // TEST 15: getPreviousMonthExtraSummary accurately isolates prior-month extra products & extra qty above subscription
+    let extraTestCustId = null;
+    try {
+      const otherProd = await db.prepare('SELECT id, name, variant_label, selling_price FROM products WHERE is_active = 1 AND id != ? LIMIT 1').get(prodId);
+      const ecRes = await db.prepare(`
+        INSERT INTO customers (
+          name, phone, address, flat_no, customer_category, billing_type,
+          status, pending_balance, advance_balance, agent_id, created_at, updated_at
+        ) VALUES (
+          'Prev Month Extra Test', '9999900099', 'Test Apt', 'M7', 'HOUSE', 'PREPAID',
+          'ACTIVE', 0, 0, 1, datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `).run();
+      extraTestCustId = ecRes.lastInsertRowid;
+
+      await db.prepare(`
+        INSERT INTO subscriptions (customer_id, product_id, quantity, frequency, start_date, is_active, created_at, updated_at)
+        VALUES (?, ?, 2, 'DAILY', '2026-11-01', 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
+      `).run(extraTestCustId, prodId);
+
+      // Regular day delivery (qty 2 matches sub -> 0 extra)
+      await db.prepare(`
+        INSERT INTO deliveries (
+          customer_id, delivery_date, product_id, product_name_snapshot, category_snapshot,
+          variant_snapshot, unit_volume_litres_snapshot, quantity, unit_price_snapshot,
+          total_product_amount, delivery_charge_snapshot, total_amount, status, created_at, updated_at
+        ) VALUES (?, '2026-12-01', ?, 'Subscribed Milk', 'Milk', '500 ml', 0.5, 2, 32, 64, 3, 67, 'DELIVERED', datetime('now', 'localtime'), datetime('now', 'localtime'))
+      `).run(extraTestCustId, prodId);
+
+      // Extra +1 packet on top of subscription (qty 3 -> 1 extra pkt)
+      await db.prepare(`
+        INSERT INTO deliveries (
+          customer_id, delivery_date, product_id, product_name_snapshot, category_snapshot,
+          variant_snapshot, unit_volume_litres_snapshot, quantity, unit_price_snapshot,
+          total_product_amount, delivery_charge_snapshot, total_amount, status, notes, created_at, updated_at
+        ) VALUES (?, '2026-12-05', ?, 'Subscribed Milk', 'Milk', '500 ml', 0.5, 3, 32, 96, 4.5, 100.5, 'DELIVERED', 'Extra product', datetime('now', 'localtime'), datetime('now', 'localtime'))
+      `).run(extraTestCustId, prodId);
+
+      // Unsubscribed extra product (curd)
+      if (otherProd) {
+        await db.prepare(`
+          INSERT INTO deliveries (
+            customer_id, delivery_date, product_id, product_name_snapshot, category_snapshot,
+            variant_snapshot, unit_volume_litres_snapshot, quantity, unit_price_snapshot,
+            total_product_amount, delivery_charge_snapshot, total_amount, status, notes, created_at, updated_at
+          ) VALUES (?, '2026-12-07', ?, ?, 'Curd', '500 g', 0.5, 2, 33, 66, 1, 67, 'DELIVERED', 'Extra product', datetime('now', 'localtime'), datetime('now', 'localtime'))
+        `).run(extraTestCustId, otherProd.id, otherProd.name);
+      }
+
+      const extraSummary = await getPreviousMonthExtraSummary(extraTestCustId, '2027-01');
+      assert.strictEqual(extraSummary.previousMonth, '2026-12', 'Previous month before 2027-01 must be 2026-12');
+      const milkExtra = extraSummary.items.find(it => Number(it.product_id) === Number(prodId));
+      assert.ok(milkExtra, 'Extra packet added on subscribed milk must appear');
+      assert.strictEqual(milkExtra.extra_quantity, 1, 'Extra qty above 2/day sub must be 1');
+      assert.deepStrictEqual(milkExtra.dates, ['2026-12-05'], 'Must only include date with extra quantity');
+      if (otherProd) {
+        const otherExtra = extraSummary.items.find(it => Number(it.product_id) === Number(otherProd.id));
+        assert.ok(otherExtra && otherExtra.extra_quantity === 2 && Number(otherExtra.extra_amount) === 67, 'Unsubscribed extra product must show full 2 qty & ₹67');
+      }
+      console.log(`[TEST 15] Previous-month extra products summary verified cleanly (2027-01 <- 2026-12 extras: ₹${extraSummary.totalExtraAmount}) ✓`);
+    } finally {
+      if (extraTestCustId) {
+        await db.prepare('DELETE FROM deliveries WHERE customer_id = ?').run(extraTestCustId);
+        await db.prepare('DELETE FROM subscriptions WHERE customer_id = ?').run(extraTestCustId);
+        await db.prepare('DELETE FROM customers WHERE id = ?').run(extraTestCustId);
+      }
+    }
+
+    // TEST 16: Prior bills already marked PAID with net_payable = 0 must NEVER resurrect as previous_due on next month's bill
+    let paidPriorCustId = null;
+    try {
+      const ppRes = await db.prepare(`
+        INSERT INTO customers (
+          name, phone, address, flat_no, customer_category, billing_type,
+          status, pending_balance, advance_balance, agent_id, created_at, updated_at
+        ) VALUES (
+          'Paid Prior Bill Test', '9999900081', 'Test Apt', 'C2201', 'HOUSE', 'PREPAID',
+          'ACTIVE', 0, 0, 1, datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `).run();
+      paidPriorCustId = ppRes.lastInsertRowid;
+
+      await db.prepare(`
+        INSERT INTO subscriptions (customer_id, product_id, quantity, frequency, start_date, is_active, created_at, updated_at)
+        VALUES (?, ?, 1, 'DAILY', '2026-11-26', 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
+      `).run(paidPriorCustId, prodId);
+
+      const novPaidBillRes = await db.prepare(`
+        INSERT INTO bills (
+          customer_id, billing_month, bill_number, bill_date, start_date, end_date,
+          gross_amount, previous_due, advance_adjusted, net_payable, paid_amount,
+          status, billing_type, due_date, agent_id, created_at, updated_at
+        ) VALUES (
+          ?, '2026-11', ?, '2026-11-26', '2026-11-26', '2026-11-30',
+          145, 0, 145, 0, 0, 'PAID', 'PREPAID', '2026-11-30', 1,
+          datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `).run(paidPriorCustId, `NB-202611-PP${paidPriorCustId}`);
+
+      await db.prepare(`
+        INSERT INTO payments (receipt_number, customer_id, bill_id, payment_date, amount, payment_type, payment_method, notes, agent_id, created_at)
+        VALUES (?, ?, ?, '2026-11-26', 145, 'ADVANCE_PAYMENT', 'UPI', 'Settling Nov', 1, datetime('now', 'localtime'))
+      `).run(`RCT-PP-${paidPriorCustId}`, paidPriorCustId, novPaidBillRes.lastInsertRowid);
+
+      await db.prepare(`
+        INSERT INTO bills (
+          customer_id, billing_month, bill_number, bill_date, start_date, end_date,
+          gross_amount, previous_due, advance_adjusted, net_payable, paid_amount,
+          status, billing_type, due_date, agent_id, created_at, updated_at
+        ) VALUES (
+          ?, '2026-12', ?, '2026-12-01', '2026-12-01', '2026-12-31',
+          841, 0, 841, 0, 0, 'PAID', 'PREPAID', '2026-12-05', 1,
+          datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `).run(paidPriorCustId, `NB-202612-PP${paidPriorCustId}`);
+
+      const ppCust = await db.prepare('SELECT * FROM customers WHERE id = ?').get(paidPriorCustId);
+      const janPpBill = await generateAdvanceBillForPrepaidCustomer(ppCust, '2027-01', false);
+      assert.ok(janPpBill, 'Jan 2027 bill should be generated');
+      assert.strictEqual(Number(janPpBill.previous_due || 0), 0, 'PAID December bill (net_payable=0) must NOT be re-added as previous_due');
+      console.log('[TEST 16] PAID prior-month bill (NB-202612 PAID) kept previous_due = ₹0 on 2027-01 advance bill ✓');
+    } finally {
+      if (paidPriorCustId) {
+        await db.prepare('DELETE FROM payments WHERE customer_id = ?').run(paidPriorCustId);
+        await db.prepare('DELETE FROM bills WHERE customer_id = ?').run(paidPriorCustId);
+        await db.prepare('DELETE FROM subscriptions WHERE customer_id = ?').run(paidPriorCustId);
+        await db.prepare('DELETE FROM customer_ledger WHERE customer_id = ?').run(paidPriorCustId);
+        await db.prepare('DELETE FROM customers WHERE id = ?').run(paidPriorCustId);
+      }
+    }
+
     console.log('\n================================================================');
-    console.log(' ALL 13 BILLING DUES & PAYMENT FLOW TESTS PASSED SUCCESSFULLY! ✓');
+    console.log(' ALL 16 BILLING DUES & PAYMENT FLOW TESTS PASSED SUCCESSFULLY! ✓');
     console.log('================================================================\n');
   } finally {
     // Cleanup test data

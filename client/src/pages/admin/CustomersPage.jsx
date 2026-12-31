@@ -3,6 +3,7 @@ import { api } from '../../api/client';
 import Modal from '../../components/common/Modal';
 import EmptyState from '../../components/common/EmptyState';
 import CustomerProfileModal from './CustomerProfileModal';
+import ZoneSearchSelect from '../../components/common/ZoneSearchSelect';
 import { compareCustomersByFlatAndBlock, compareZonesByOrder } from '../../utils/flatSort';
 import { useBackHandler } from '../../utils/backNavigation';
 import {
@@ -2449,12 +2450,10 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                   </button>
                 </div>
               </div>
-              <select
-                className="form-select"
-                style={{ marginTop: '4px' }}
+              <ZoneSearchSelect
+                zones={zones}
                 value={formData.zone_id || ''}
-                onChange={(e) => {
-                  const newZId = e.target.value;
+                onChange={(newZId) => {
                   const matchedZone = zones.find((z) => String(z.id) === String(newZId));
                   let autoDboyId = '';
                   if (matchedZone) {
@@ -2487,14 +2486,7 @@ export default function CustomersPage({ initialOpenAdd = false }) {
                     };
                   });
                 }}
-              >
-                <option value="">No Zone (Unassigned / Independent)</option>
-                {zones.map((z) => (
-                  <option key={z.id} value={z.id}>
-                    {z.name} {z.address ? `(${z.address})` : ''} {z.delivery_boy_name ? `— 🚴 ${z.delivery_boy_name}` : ''}
-                  </option>
-                ))}
-              </select>
+              />
             </div>
 
             <div className="form-group" style={{ flex: 1 }}>

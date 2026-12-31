@@ -26,6 +26,7 @@ import {
   FileText
 } from 'lucide-react';
 import Modal from '../../components/common/Modal';
+import PreviousMonthExtrasBox from '../../components/common/PreviousMonthExtrasBox';
 import { getLocalDateString } from '../../utils/dateUtils';
 import { getCustomerMilkDeliveryCharge, formatCustomSlabsSummary } from '../../utils/deliveryChargeHelper';
 
@@ -83,6 +84,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
   const [selectedBillId, setSelectedBillId] = useState(null);
   const [isAddonMode, setIsAddonMode] = useState(false);
   const [portalToken, setPortalToken] = useState('');
+  const [previousMonthExtras, setPreviousMonthExtras] = useState(null);
 
   // Delivery Charge Calculation Rule Key: 'COMBINED_DAILY' (1L of two different milks = ₹3/day) or 'PER_PACKET' (₹2 per packet)
   const [deliveryRuleMode, setDeliveryRuleMode] = useState('COMBINED_DAILY');
@@ -158,6 +160,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
   const refreshCustomerDuesForMonth = (custId, month, billId = null, addonMode = false) => {
     setExistingPaidAmount(0);
     setPortalToken('');
+    setPreviousMonthExtras(null);
     const params = new URLSearchParams({ month });
     if (billId) params.set('bill_id', billId);
     else if (addonMode) params.set('mode', 'addon');
@@ -166,6 +169,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
       .then(res => {
         if (res) {
           if (res.portal_token) setPortalToken(res.portal_token);
+          setPreviousMonthExtras(res.previous_month_extras || null);
           const freshAdv = Number(res.advance_for_month ?? res.advance_balance ?? res.surplus_advance ?? 0);
           const freshPending = Number(res.previous_due_for_month ?? res.total_unpaid_bills ?? 0);
           setExistingPaidAmount(Number(res.existing_paid_for_month || 0));
@@ -232,7 +236,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
                 });
               }
             })
-            .catch(() => {});
+            .catch(() => { });
           return;
         }
       }
@@ -422,8 +426,8 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
       let itemDays = Array.isArray(savedItem.selectedDays) && savedItem.selectedDays.length > 0
         ? savedItem.selectedDays.map(Number)
         : (Array.isArray(savedItem.selected_days) && savedItem.selected_days.length > 0
-            ? savedItem.selected_days.map(Number)
-            : []);
+          ? savedItem.selected_days.map(Number)
+          : []);
 
       if (itemDays.length === 0 && Array.isArray(savedItem.activeDates) && savedItem.activeDates.length > 0) {
         itemDays = savedItem.activeDates
@@ -1764,7 +1768,8 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
   const getInvoiceKey = () => {
     if (!selectedCustomer || items.length === 0) return '';
     const itemsSignature = items.map(i => `${i.product_id || i.productId}_${i.quantity || i.quantity_per_day}_${i.days || i.itemDays}`).join(',');
-    return `${selectedCustomerId}_${selectedMonth}_${invoiceNumber}_${grossTotalBill}_${advanceAdjusted}_${customerPending}_${items.length}_${itemsSignature}`;
+    const extrasAmt = Number(previousMonthExtras?.totalExtraAmount || 0);
+    return `${selectedCustomerId}_${selectedMonth}_${invoiceNumber}_${grossTotalBill}_${advanceAdjusted}_${customerPending}_${extrasAmt}_${items.length}_${itemsSignature}`;
   };
 
   const getInvoiceBlob = async (force = false) => {
@@ -1907,7 +1912,8 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
         net_payable: totalToPay
       },
       profile: businessProfile,
-      statementUrl
+      statementUrl,
+      previousMonthExtras
     });
 
     const whatsappUrl = buildWhatsAppUrl(phoneFormatted, fullMsg);
@@ -4008,6 +4014,9 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
               🗓️ <strong>Delivery Schedule:</strong> Milk scheduled on <strong>{scheduledMilkDaysCount} days</strong>. Remaining <strong>{noMilkDaysCount} days: No milk required (₹0)</strong>.
             </div>
           )}
+
+          {/* Previous Month Extra Products Breakdown (if any) */}
+          <PreviousMonthExtrasBox extrasData={previousMonthExtras} previousDue={customerPending} />
 
           {/* Bill Summary Breakdown Card */}
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '14px' }}>

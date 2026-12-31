@@ -292,11 +292,14 @@ router.get('/:id/dues', verifyToken, async (req, res) => {
     const requestedBillId = req.query.bill_id ? parseInt(req.query.bill_id, 10) : null;
     const isAddonMode = req.query.mode === 'addon';
 
-    const { calculateCustomerPendingDues } = require('../services/billingService');
+    const { calculateCustomerPendingDues, getPreviousMonthExtraSummary } = require('../services/billingService');
     const duesInfo = await calculateCustomerPendingDues(customerId, {
       excludeBillId: requestedBillId || null,
       upToBillDate: `${targetMonth}-01`
     });
+    const previousMonthExtras = (customer.billing_type === 'PREPAID' && /^\d{4}-\d{2}$/.test(targetMonth))
+      ? await getPreviousMonthExtraSummary(customerId, targetMonth)
+      : null;
 
     const freshCustomer = await db.prepare('SELECT advance_balance, pending_balance FROM customers WHERE id = ?').get(customerId);
 
@@ -339,6 +342,7 @@ router.get('/:id/dues', verifyToken, async (req, res) => {
       existing_paid_for_month: Number(existingMonthBill?.paid_amount || 0),
       surplus_advance: duesInfo.surplusAdvance || 0,
       total_unpaid_bills: duesInfo.totalUnpaid,
+      previous_month_extras: previousMonthExtras,
       unpaid_bills: duesInfo.unpaidBillsList.map(b => ({
         ...b,
         remaining_due: Math.max(0, parseFloat((Number(b.net_payable || 0) - Number(b.paid_amount || 0)).toFixed(2)))

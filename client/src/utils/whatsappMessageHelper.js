@@ -59,7 +59,8 @@ export function buildWhatsAppBillingMessage({
   coupon = null,
   profile = {},
   statementUrl = '',
-  cloudImageUrl = ''
+  cloudImageUrl = '',
+  previousMonthExtras = null
 }) {
   const normScheme = (billingScheme || bill?.billing_type || customer?.billing_type || 'POSTPAID').toUpperCase();
   const customerFlat = formatCustomerFlat(customer);
@@ -116,6 +117,12 @@ export function buildWhatsAppBillingMessage({
     msg += `*Advance Adjusted:* ₹${advanceAdjusted.toFixed(2)}\n`;
     if (previousDue > 0) {
       msg += `*Previous Due:* +₹${previousDue.toFixed(2)}\n`;
+      if (previousMonthExtras?.items?.length > 0) {
+        const extraSummary = previousMonthExtras.items
+          .map((ex) => `${ex.product_name} × ${ex.extra_quantity} (₹${Number(ex.extra_amount || 0).toFixed(0)})`)
+          .join(', ');
+        msg += `*Previous Month Extra (${previousMonthExtras.previousMonth}):* ${extraSummary}\n`;
+      }
     }
     msg += `*Remaining Advance Balance:* ₹${remainingAdvance.toFixed(2)}\n`;
 
@@ -160,6 +167,12 @@ export function buildWhatsAppBillingMessage({
     msg += `*Amount Paid:* ₹${amountPaid.toFixed(2)}\n`;
     if (previousDue > 0) {
       msg += `*Previous Due:* +₹${previousDue.toFixed(2)}\n`;
+      if (previousMonthExtras?.items?.length > 0) {
+        const extraSummary = previousMonthExtras.items
+          .map((ex) => `${ex.product_name} × ${ex.extra_quantity} (₹${Number(ex.extra_amount || 0).toFixed(0)})`)
+          .join(', ');
+        msg += `*Previous Month Extra (${previousMonthExtras.previousMonth}):* ${extraSummary}\n`;
+      }
     }
     if (outstanding > 0) {
       msg += `*Outstanding Balance:* ₹${outstanding.toFixed(2)}\n`;
@@ -208,6 +221,12 @@ export function buildWhatsAppBillingMessage({
     msg += `*Amount Paid:* ₹${amountPaid.toFixed(2)}\n`;
     if (previousDue > 0) {
       msg += `*Previous Due:* +₹${previousDue.toFixed(2)}\n`;
+      if (previousMonthExtras?.items?.length > 0) {
+        const extraSummary = previousMonthExtras.items
+          .map((ex) => `${ex.product_name} × ${ex.extra_quantity} (₹${Number(ex.extra_amount || 0).toFixed(0)})`)
+          .join(', ');
+        msg += `*Previous Month Extra (${previousMonthExtras.previousMonth}):* ${extraSummary}\n`;
+      }
     }
     if (outstanding > 0) {
       msg += `*Outstanding Balance:* ₹${outstanding.toFixed(2)}\n`;
