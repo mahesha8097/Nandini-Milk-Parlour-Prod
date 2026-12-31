@@ -2,6 +2,12 @@ import React, { useState, Suspense, lazy } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Navbar from './components/common/Navbar';
 import Sidebar from './components/common/Sidebar';
+import {
+  useBackHandler,
+  wasBackConsumedByOverlay,
+  pushTabHistoryState,
+  replaceTabHistoryState
+} from './utils/backNavigation';
 
 // Lightweight fallback spinner for code-split lazy routes
 const PageLoader = () => (
@@ -131,14 +137,29 @@ function MainApplication() {
   const [currentTab, setCurrentTab] = useState(() => getStoredTab());
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [navParams, setNavParams] = useState({});
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 768 : false
+  );
+
+  React.useEffect(() => {
+    const onResize = () => setIsMobileViewport(window.innerWidth <= 768);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Close mobile sidebar drawer on browser/device Back
+  useBackHandler(sidebarOpen && isMobileViewport, () => setSidebarOpen(false));
 
   const handleNavigate = (tabId, params = {}) => {
+    const isSameTab = tabId === currentTab;
     setCurrentTab(tabId);
     setNavParams(params);
     try {
       sessionStorage.setItem('nandini_current_tab', tabId);
-      if (window.location.hash !== `#${tabId}`) {
-        window.history.replaceState(null, '', `#${tabId}`);
+      if (isSameTab) {
+        replaceTabHistoryState(tabId, params);
+      } else {
+        pushTabHistoryState(tabId, params);
       }
     } catch {
       // Ignore storage errors
@@ -147,30 +168,40 @@ function MainApplication() {
 
   // Synchronize on browser back/forward buttons or hash change
   React.useEffect(() => {
-    const handleHashChange = () => {
+    const syncTabFromLocation = (event) => {
       if (isPublicStatementRoute()) return;
-      const hash = window.location.hash.replace(/^#\/?/, '').trim();
+      if (wasBackConsumedByOverlay()) return;
+      const stateTab = event?.state?.__nandiniTab;
+      const hash = (stateTab || window.location.hash.replace(/^#\/?/, '').trim());
       if (hash && hash !== currentTab) {
         setCurrentTab(hash);
+        if (event?.state?.navParams) {
+          setNavParams(event.state.navParams);
+        }
         try {
           sessionStorage.setItem('nandini_current_tab', hash);
         } catch {}
       }
     };
-    window.addEventListener('hashchange', handleHashChange);
-    return () => window.removeEventListener('hashchange', handleHashChange);
+    window.addEventListener('popstate', syncTabFromLocation);
+    window.addEventListener('hashchange', syncTabFromLocation);
+    return () => {
+      window.removeEventListener('popstate', syncTabFromLocation);
+      window.removeEventListener('hashchange', syncTabFromLocation);
+    };
   }, [currentTab]);
 
-  // Validate active tab on user load and synchronize address bar
+  // Validate active tab on user load and synchronize initial address bar entry
   React.useEffect(() => {
     if (isPublicStatementRoute()) return;
     if (user && currentTab) {
       if (user.role === 'DELIVERY_BOY' && !VALID_DELIVERY_TABS.includes(currentTab)) {
-        handleNavigate('dashboard');
+        setCurrentTab('dashboard');
+        replaceTabHistoryState('dashboard', {}, true);
         return;
       }
-      if (window.location.hash !== `#${currentTab}`) {
-        window.history.replaceState(null, '', `#${currentTab}`);
+      if (!window.history.state?.__nandiniTab || window.location.hash !== `#${currentTab}`) {
+        replaceTabHistoryState(currentTab, {}, true);
       }
       try {
         sessionStorage.setItem('nandini_current_tab', currentTab);

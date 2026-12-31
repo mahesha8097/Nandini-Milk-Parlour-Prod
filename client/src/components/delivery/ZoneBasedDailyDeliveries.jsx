@@ -44,6 +44,7 @@ import { getLocalDateString, formatDisplayDate } from '../../utils/dateUtils';
 import { buildWhatsAppBillingMessage, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
 import { compareCustomersByFlatAndBlock, compareZonesByOrder } from '../../utils/flatSort';
 import { calculateCustomDeliveryCharge } from '../../utils/deliveryChargeHelper';
+import { useBackHandler } from '../../utils/backNavigation';
 import ZonePlacementPicker from '../common/ZonePlacementPicker';
 
 function createDailyPaymentIdempotencyKey() {
@@ -859,6 +860,15 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     if (!activeZone || !selectedCustomerId) return null;
     return activeZone.customerGroups.find((c) => String(c.customer_id) === String(selectedCustomerId)) || null;
   }, [activeZone, selectedCustomerId]);
+
+  // Device/browser Back support: Stop Detail (Level 3) -> Zone Customers (Level 2) -> All Zones (Level 1)
+  useBackHandler(Boolean(activeZone), () => {
+    setSelectedCustomerId(null);
+    setSelectedZoneKey(null);
+  });
+  useBackHandler(Boolean(activeCustomer), () => {
+    setSelectedCustomerId(null);
+  });
 
   const houseCount = useMemo(() => {
     if (!activeZone) return 0;

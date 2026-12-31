@@ -4,6 +4,7 @@ import Modal from '../../components/common/Modal';
 import EmptyState from '../../components/common/EmptyState';
 import CustomerProfileModal from './CustomerProfileModal';
 import { compareCustomersByFlatAndBlock, compareZonesByOrder } from '../../utils/flatSort';
+import { useBackHandler } from '../../utils/backNavigation';
 import {
   Users,
   PlusCircle,
@@ -300,6 +301,8 @@ export default function CustomersPage({ initialOpenAdd = false }) {
       console.warn('Storage save error:', e);
     }
   };
+
+  useBackHandler(viewMode === 'ZONES' && Boolean(selectedZoneKey), () => handleSelectZone(null));
 
   // Selected for profile modal
   const [selectedCustomerId, setSelectedCustomerId] = useState(null);

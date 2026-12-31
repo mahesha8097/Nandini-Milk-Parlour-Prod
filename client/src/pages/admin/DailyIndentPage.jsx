@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { api } from '../../api/client';
 import { getLocalDateString } from '../../utils/dateUtils';
+import { useBackHandler } from '../../utils/backNavigation';
 import {
   ChevronLeft,
   ChevronRight,
@@ -44,6 +45,8 @@ export default function DailyIndentPage() {
 
   // View Navigation: 'CALENDAR' | 'DETAILS' | 'EDIT'
   const [viewMode, setViewMode] = useState('CALENDAR');
+  useBackHandler(viewMode !== 'CALENDAR', () => setViewMode('CALENDAR'));
+  useBackHandler(viewMode === 'EDIT', () => setViewMode('DETAILS'));
 
   // Currently selected route & shift
   const [selectedRoute, setSelectedRoute] = useState(null); // { id, name, incharge_name }

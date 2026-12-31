@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
+import { useBackHandler } from '../../utils/backNavigation';
 
 export default function Modal({
   isOpen,
@@ -13,6 +14,12 @@ export default function Modal({
   dialogClassName = '',
   backdropClassName = ''
 }) {
+  useBackHandler(Boolean(isOpen), () => {
+    if (typeof onClose === 'function') {
+      onClose();
+    }
+  });
+
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape' && isOpen) {
