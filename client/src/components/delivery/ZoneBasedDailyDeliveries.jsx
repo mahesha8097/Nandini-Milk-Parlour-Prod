@@ -43,6 +43,7 @@ import {
 import { getLocalDateString, formatDisplayDate } from '../../utils/dateUtils';
 import { buildWhatsAppBillingMessage, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
 import { compareCustomersByFlatAndBlock, compareZonesByOrder } from '../../utils/flatSort';
+import { calculateCustomDeliveryCharge } from '../../utils/deliveryChargeHelper';
 import ZonePlacementPicker from '../common/ZonePlacementPicker';
 
 function createDailyPaymentIdempotencyKey() {
@@ -1230,38 +1231,7 @@ export default function ZoneBasedDailyDeliveries({ userRole = 'ADMIN', currentUs
     if (totalLitres <= 0) return { charge: 0, valid: true };
 
     if (customer.delivery_charge_type === 'CUSTOM') {
-      let slabs = customer.custom_delivery_charges;
-      if (typeof slabs === 'string') {
-        try { slabs = JSON.parse(slabs); } catch { slabs = null; }
-      }
-      const slabsList = [];
-      if (Array.isArray(slabs)) {
-        for (const item of slabs) {
-          if (!item) continue;
-          let vol = parseFloat(item.volume !== undefined ? item.volume : (item.litres !== undefined ? item.litres : item.qty));
-          if (vol >= 50) vol = vol / 1000;
-          const charge = parseFloat(item.charge !== undefined ? item.charge : (item.rate !== undefined ? item.rate : item.price));
-          if (!isNaN(vol) && !isNaN(charge) && vol > 0) slabsList.push({ volume: vol, charge });
-        }
-      } else if (typeof slabs === 'object' && slabs !== null) {
-        for (const [key, val] of Object.entries(slabs)) {
-          let vol = parseFloat(key);
-          if (vol >= 50) vol = vol / 1000;
-          const charge = parseFloat(val);
-          if (!isNaN(vol) && !isNaN(charge) && vol > 0) slabsList.push({ volume: vol, charge });
-        }
-      }
-      const roundedLitres = parseFloat(Number(totalLitres).toFixed(3));
-      const matchingSlab = slabsList.find(s => Math.abs(s.volume - roundedLitres) < 0.01);
-      if (matchingSlab) {
-        return { charge: parseFloat(matchingSlab.charge.toFixed(2)), valid: true };
-      }
-      const volLabel = roundedLitres >= 1.0 ? `${roundedLitres} litre(s)` : `${Math.round(roundedLitres * 1000)} ml`;
-      return {
-        charge: null,
-        valid: false,
-        error: `No custom delivery charge slab configured for ${volLabel} for this custom discounted customer. Please configure this slab in Edit Customer or adjust quantity.`
-      };
+      return calculateCustomDeliveryCharge(totalLitres, customer.custom_delivery_charges);
     }
 
     // Standard calculation

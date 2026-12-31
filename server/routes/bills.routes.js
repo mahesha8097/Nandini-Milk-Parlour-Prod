@@ -134,11 +134,11 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
     const pad = (n) => String(n).padStart(2, '0');
 
     const scheduledCount = Array.isArray(selected_days) ? selected_days.length : daysInMonth;
-    const finalGross = parseFloat(Number(gross_amount || 0).toFixed(2));
-    const finalProdSubtotal = parseFloat(Number(product_subtotal || 0).toFixed(2));
-    const finalDelCharges = parseFloat(Number(delivery_charges_total || 0).toFixed(2));
-    const finalAdvAdj = parseFloat(Number(advance_adjusted || 0).toFixed(2));
-    const finalNet = parseFloat(Number(net_payable !== undefined ? net_payable : (finalGross - finalAdvAdj)).toFixed(2));
+    let finalGross = parseFloat(Number(gross_amount || 0).toFixed(2));
+    let finalProdSubtotal = parseFloat(Number(product_subtotal || 0).toFixed(2));
+    let finalDelCharges = parseFloat(Number(delivery_charges_total || 0).toFixed(2));
+    let finalAdvAdj = parseFloat(Number(advance_adjusted || 0).toFixed(2));
+    let finalNet = parseFloat(Number(net_payable !== undefined ? net_payable : (finalGross - finalAdvAdj)).toFixed(2));
 
     const requestedBillId = bill_id ? parseInt(bill_id, 10) : null;
     let existingBill = null;
@@ -171,18 +171,6 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
       : (existingBill && existingBill.previous_due !== undefined && Number(existingBill.previous_due) > 0
           ? parseFloat(Number(existingBill.previous_due).toFixed(2))
           : Math.max(0, parseFloat((Number(customer.pending_balance || 0) - (existingBill ? Number(existingBill.net_payable || 0) : 0)).toFixed(2))));
-
-    const existingPaid = existingBill ? Number(existingBill.paid_amount || 0) : 0;
-    const remainingBillUnpaid = Math.max(0, parseFloat((finalNet - existingPaid).toFixed(2)));
-
-    let billStatus = 'PENDING';
-    if (remainingBillUnpaid === 0) {
-      billStatus = existingPaid > 0 ? 'PAID' : (finalAdvAdj > 0 ? 'ADVANCE_PAID' : 'PAID');
-    } else if (finalAdvAdj > 0 || existingPaid > 0) {
-      billStatus = 'PARTIALLY_PAID';
-    } else {
-      billStatus = 'PENDING';
-    }
 
     let itemsArray = Array.isArray(items) && items.length > 0 ? [...items] : [];
     if (itemsArray.length === 0) {
@@ -255,6 +243,108 @@ router.post('/save-advance-schedule', requireAdmin, async (req, res) => {
         scheduled_days_count: itemSelectedDays.length || daysCount || scheduledCount
       };
     });
+
+    // Authoritative server-side enforcement for CUSTOM discounted and BULK_HOTEL delivery charges
+    if (
+      (customer.delivery_charge_type === 'CUSTOM' || customer.customer_category === 'BULK_HOTEL') &&
+      Array.isArray(req.body.items) && req.body.items.length > 0
+    ) {
+      const { calculateDeliveryChargesForCustomerDay } = require('../services/deliveryChargeService');
+      const prodIds = [...new Set(itemsArray.map(it => Number(it.product_id || it.productId)).filter(Boolean))];
+      const prodMetaMap = new Map();
+      if (prodIds.length > 0) {
+        const placeholders = prodIds.map(() => '?').join(',');
+        const prodRows = await db.prepare(`
+          SELECT id, name, category, variant_label, unit_volume_litres, delivery_charge_type, fixed_delivery_charge
+          FROM products WHERE id IN (${placeholders})
+        `).all(...prodIds);
+        for (const p of (prodRows || [])) {
+          prodMetaMap.set(Number(p.id), p);
+        }
+      }
+
+      const perItemChargeTotals = itemsArray.map(() => 0);
+      const perItemProdTotals = itemsArray.map(() => 0);
+
+      for (let d = 1; d <= daysInMonth; d++) {
+        const dayInputs = [];
+        itemsArray.forEach((it, idx) => {
+          const dayQtyRaw = (it.dayQuantities && it.dayQuantities[d] !== undefined)
+            ? Number(it.dayQuantities[d])
+            : ((it.selected_days || []).map(Number).includes(d) ? Number(it.quantity_per_day || it.quantity || 0) : 0);
+          const qty = Math.max(0, isNaN(dayQtyRaw) ? 0 : dayQtyRaw);
+          if (qty <= 0) return;
+
+          const pMeta = prodMetaMap.get(Number(it.product_id || it.productId));
+          const unitVol = Number(pMeta?.unit_volume_litres ?? it.unit_volume_litres) || 0.5;
+          const delType = pMeta?.delivery_charge_type || it.delivery_charge_type || 'MILK_RULE';
+          const fixedDel = Number(pMeta?.fixed_delivery_charge ?? it.fixed_delivery_charge) || 0;
+
+          dayInputs.push({
+            _idx: idx,
+            productId: Number(it.product_id || it.productId) || (idx + 1),
+            productName: pMeta?.name || it.product_name,
+            category: pMeta?.category || it.category || 'Milk',
+            variantLabel: pMeta?.variant_label || it.variant_label,
+            unitVolumeLitres: unitVol,
+            quantity: qty,
+            deliveryChargeType: delType,
+            fixedDeliveryCharge: fixedDel
+          });
+          perItemProdTotals[idx] += (Number(it.unit_price || 0) * qty);
+        });
+
+        if (dayInputs.length === 0) continue;
+
+        const dayCalc = calculateDeliveryChargesForCustomerDay(customer, dayInputs, customer.billing_type);
+        if (dayCalc.validationError) {
+          return res.status(400).json({ error: dayCalc.validationError });
+        }
+
+        dayCalc.forEach((resItem) => {
+          perItemChargeTotals[resItem._idx] += Number(resItem.deliveryCharge || 0);
+        });
+      }
+
+      let recomputedProdSubtotal = 0;
+      let recomputedDelTotal = 0;
+      itemsArray = itemsArray.map((it, idx) => {
+        const hasPerDayQtys = Array.isArray(it.selected_days) && it.selected_days.length > 0;
+        const itemSub = parseFloat((hasPerDayQtys ? perItemProdTotals[idx] : Number(it.product_subtotal || 0)).toFixed(2));
+        const itemDel = parseFloat((customer.customer_category === 'BULK_HOTEL' ? 0 : perItemChargeTotals[idx]).toFixed(2));
+        const itemTotal = parseFloat((itemSub + itemDel).toFixed(2));
+        recomputedProdSubtotal += itemSub;
+        recomputedDelTotal += itemDel;
+        return {
+          ...it,
+          product_subtotal: itemSub,
+          milkSubtotal: itemSub,
+          delivery_charges_total: itemDel,
+          deliveryChargeTotal: itemDel,
+          total_line_amount: itemTotal,
+          lineTotal: itemTotal
+        };
+      });
+
+      finalProdSubtotal = parseFloat(recomputedProdSubtotal.toFixed(2));
+      finalDelCharges = parseFloat(recomputedDelTotal.toFixed(2));
+      finalGross = parseFloat((finalProdSubtotal + finalDelCharges).toFixed(2));
+      finalAdvAdj = parseFloat(Math.min(Math.max(0, finalAdvAdj), finalGross).toFixed(2));
+      finalNet = parseFloat(Math.max(0, finalGross - finalAdvAdj).toFixed(2));
+    }
+
+    const existingPaid = existingBill ? Number(existingBill.paid_amount || 0) : 0;
+    const remainingBillUnpaid = Math.max(0, parseFloat((finalNet - existingPaid).toFixed(2)));
+
+    let billStatus = 'PENDING';
+    if (remainingBillUnpaid === 0) {
+      billStatus = existingPaid > 0 ? 'PAID' : (finalAdvAdj > 0 ? 'ADVANCE_PAID' : 'PAID');
+    } else if (finalAdvAdj > 0 || existingPaid > 0) {
+      billStatus = 'PARTIALLY_PAID';
+    } else {
+      billStatus = 'PENDING';
+    }
+
     const itemsJsonPayload = JSON.stringify(itemsArray);
 
     const billNotes = notes || `${isAddon ? 'Add-on Advance Bill' : (customerBillingType === 'PREPAID' ? 'Monthly Advance Bill' : 'Monthly Bill')} (${billing_month}, ${scheduledCount} active days, ${(off_days || []).length} off days)`;

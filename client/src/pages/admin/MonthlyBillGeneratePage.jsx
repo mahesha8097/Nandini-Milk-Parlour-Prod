@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import Modal from '../../components/common/Modal';
 import { getLocalDateString } from '../../utils/dateUtils';
+import { getCustomerMilkDeliveryCharge, formatCustomSlabsSummary } from '../../utils/deliveryChargeHelper';
 
 export const DAYS_OF_WEEK = [
   { index: 0, label: 'Sun', short: 'S', fullName: 'Sunday' },
@@ -870,6 +871,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
   // -------------------------------------------------------------
   const selectedCustomer = customers.find(c => String(c.id) === String(selectedCustomerId)) || null;
   const isBulkHotel = selectedCustomer?.customer_category === 'BULK_HOTEL';
+  const isCustomRateCustomer = !isBulkHotel && selectedCustomer?.delivery_charge_type === 'CUSTOM';
 
   // Day-by-day delivery and milk calculation across the month
   // Correctly handles customers taking multiple different milks on the same day:
@@ -939,6 +941,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
       });
 
       let dayDeliveryCharge = 0;
+      let dayValidationError = null;
       const itemCharges = {};
 
       if (isBulkHotel) {
@@ -946,23 +949,26 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
         activeForDay.forEach(it => { itemCharges[it.originalIndex] = 0; });
       } else {
         if (milkItems.length > 0) {
-          if (deliveryRuleMode === 'PER_PACKET') {
-            // Per packet separate rule (₹2 per 500ml packet)
+          if (deliveryRuleMode === 'PER_PACKET' && !isCustomRateCustomer) {
+            const isCouponCust = selectedCustomer?.billing_type === 'COUPON';
             milkItems.forEach(m => {
-              const charge = (m.vol <= 0.5 ? 2.0 : (m.vol * 3.0)) * m.qty;
+              const unitRate = isCouponCust ? (m.vol * 3.0) : (m.vol <= 0.5 ? 2.0 : (m.vol * 3.0));
+              const charge = unitRate * m.qty;
               itemCharges[m.originalIndex] = parseFloat(charge.toFixed(2));
               dayDeliveryCharge += charge;
             });
           } else {
-            // Combined daily volume rule (e.g. 1L across different milks = ₹3/day)
-            let milkGroupCharge = 0;
-            if (totalLitres <= 0) {
-              milkGroupCharge = 0;
-            } else if (totalLitres <= 0.5) {
-              milkGroupCharge = 2.0;
-            } else {
-              milkGroupCharge = parseFloat((totalLitres * 3.0).toFixed(2));
+            const milkCalc = getCustomerMilkDeliveryCharge({
+              customer: selectedCustomer,
+              totalLitres,
+              milkItems,
+              deliveryRuleMode,
+              isBulkHotel
+            });
+            if (!milkCalc.valid && milkCalc.error) {
+              dayValidationError = milkCalc.error;
             }
+            const milkGroupCharge = Number(milkCalc.charge || 0);
             dayDeliveryCharge += milkGroupCharge;
 
             // Distribute group charge proportionally across milk items
@@ -1006,12 +1012,18 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
         milkCost,
         deliveryCharge: dayDeliveryCharge,
         dayTotal: parseFloat((milkCost + dayDeliveryCharge).toFixed(2)),
+        validationError: dayValidationError,
         itemCharges
       });
     }
 
     return days;
-  }, [items, defaultMonthDays, isBulkHotel, deliveryRuleMode]);
+  }, [items, defaultMonthDays, isBulkHotel, isCustomRateCustomer, selectedCustomer, deliveryRuleMode]);
+
+  const customRateValidationError = useMemo(() => {
+    const errDay = dailyBreakdown.find(d => d.validationError);
+    return errDay ? errDay.validationError : null;
+  }, [dailyBreakdown]);
 
   const calculatedItems = useMemo(() => {
     return items.map((item, idx) => {
@@ -1371,6 +1383,7 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
     let milkCost = 0;
     let totalLitres = 0;
     let otherCharges = 0;
+    const milkDayItems = [];
 
     items.forEach((it, idx) => {
       const qty = Math.max(0, parseInt(dayItemQuantities[idx], 10) || 0);
@@ -1392,43 +1405,24 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
 
       if (isMilkRule) {
         totalLitres += vol * qty;
+        milkDayItems.push({ ...it, qty, vol });
       } else if (chargeType === 'FIXED_PER_UNIT') {
         const fixed = parseFloat(it.fixedDeliveryCharge !== undefined ? it.fixedDeliveryCharge : it.fixed_delivery_charge) || 0;
         otherCharges += fixed * qty;
       }
     });
 
-    let delCharge = 0;
-    let delRuleExplanation = '';
+    const milkCalc = getCustomerMilkDeliveryCharge({
+      customer: selectedCustomer,
+      totalLitres,
+      milkItems: milkDayItems,
+      deliveryRuleMode,
+      isBulkHotel
+    });
 
-    if (isBulkHotel) {
-      delCharge = 0;
-      delRuleExplanation = 'Bulk / Hotel: ₹0 delivery charge';
-    } else {
-      if (deliveryRuleMode === 'PER_PACKET') {
-        items.forEach((it, idx) => {
-          const qty = Math.max(0, parseInt(dayItemQuantities[idx], 10) || 0);
-          if (qty <= 0) return;
-          let vol = parseFloat(it.unitVolumeLitres) || 0.5;
-          delCharge += (vol <= 0.5 ? 2.0 : vol * 3.0) * qty;
-        });
-        delRuleExplanation = 'Per Packet rule (₹2/pkt ≤0.5L)';
-      } else {
-        if (totalLitres <= 0) {
-          delCharge = 0;
-          delRuleExplanation = 'No milk: ₹0';
-        } else if (totalLitres <= 0.5) {
-          delCharge = 2.0;
-          delRuleExplanation = '≤ 0.5L: ₹2.00 delivery charge';
-        } else {
-          delCharge = parseFloat((totalLitres * 3.0).toFixed(2));
-          delRuleExplanation = `> 0.5L (${totalLitres.toFixed(1)}L): ₹3.00/L = ₹${delCharge.toFixed(2)}`;
-        }
-      }
-      delCharge += otherCharges;
-    }
+    const delCharge = parseFloat((isBulkHotel ? 0 : (Number(milkCalc.charge || 0) + otherCharges)).toFixed(2));
+    const delRuleExplanation = milkCalc.explanation || '';
 
-    delCharge = parseFloat(delCharge.toFixed(2));
     milkCost = parseFloat(milkCost.toFixed(2));
     const dayTotal = parseFloat((milkCost + delCharge).toFixed(2));
 
@@ -1437,9 +1431,10 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
       milkCost,
       delCharge,
       delRuleExplanation,
+      validationError: !milkCalc.valid ? milkCalc.error : null,
       dayTotal
     };
-  }, [editingDayNum, dayItemQuantities, items, isBulkHotel, deliveryRuleMode]);
+  }, [editingDayNum, dayItemQuantities, items, isBulkHotel, selectedCustomer, deliveryRuleMode]);
 
   // Advance adjustment for Prepaid / Advance Balance customers
   const customerAdvance = Number(selectedCustomer?.advance_balance || 0);
@@ -1468,6 +1463,12 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
   // -------------------------------------------------------------
   const handleSaveBillAndSchedule = async (silent = false) => {
     if (!selectedCustomer) return false;
+    if (customRateValidationError) {
+      if (!silent) {
+        alert(customRateValidationError);
+      }
+      return false;
+    }
     try {
       setSavingSchedule(true);
       const allSelectedDays = new Set();
@@ -2384,28 +2385,59 @@ export default function MonthlyBillGeneratePage({ initialCustomerId, onClose, is
               <span style={{ fontSize: '0.74rem', fontWeight: '800', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '4px' }}>
                 <Sparkles size={13} color="#0054a6" /> Delivery Charge Rule:
               </span>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.74rem', fontWeight: '700', cursor: 'pointer', color: deliveryRuleMode === 'COMBINED_DAILY' ? '#0054a6' : 'var(--text-secondary)' }} title="When customer takes multiple milk packets (e.g. 2 x 500ml of different milks = 1L), delivery charge is ₹3/day total">
-                <input
-                  type="radio"
-                  name="deliveryRuleMode"
-                  value="COMBINED_DAILY"
-                  checked={deliveryRuleMode === 'COMBINED_DAILY'}
-                  onChange={() => setDeliveryRuleMode('COMBINED_DAILY')}
-                />
-                <span>Combined Litres (1L = ₹3/day) <strong style={{ color: '#16a34a' }}>✓ Default</strong></span>
-              </label>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.74rem', fontWeight: '700', cursor: 'pointer', color: deliveryRuleMode === 'PER_PACKET' ? '#0054a6' : 'var(--text-secondary)' }} title="Charge ₹2 separately on every single packet">
-                <input
-                  type="radio"
-                  name="deliveryRuleMode"
-                  value="PER_PACKET"
-                  checked={deliveryRuleMode === 'PER_PACKET'}
-                  onChange={() => setDeliveryRuleMode('PER_PACKET')}
-                />
-                <span>Separate Per Packet (₹2 each)</span>
-              </label>
+              {isCustomRateCustomer ? (
+                <span style={{
+                  fontSize: '0.74rem',
+                  fontWeight: '800',
+                  color: '#92400e',
+                  background: '#fffbeb',
+                  border: '1px solid #fde68a',
+                  padding: '2px 8px',
+                  borderRadius: '4px'
+                }}>
+                  🏷️ Special Discounted Rate Active ({formatCustomSlabsSummary(selectedCustomer?.custom_delivery_charges)})
+                </span>
+              ) : (
+                <>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.74rem', fontWeight: '700', cursor: 'pointer', color: deliveryRuleMode === 'COMBINED_DAILY' ? '#0054a6' : 'var(--text-secondary)' }} title="When customer takes multiple milk packets (e.g. 2 x 500ml of different milks = 1L), delivery charge is ₹3/day total">
+                    <input
+                      type="radio"
+                      name="deliveryRuleMode"
+                      value="COMBINED_DAILY"
+                      checked={deliveryRuleMode === 'COMBINED_DAILY'}
+                      onChange={() => setDeliveryRuleMode('COMBINED_DAILY')}
+                    />
+                    <span>Combined Litres (1L = ₹3/day) <strong style={{ color: '#16a34a' }}>✓ Default</strong></span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.74rem', fontWeight: '700', cursor: 'pointer', color: deliveryRuleMode === 'PER_PACKET' ? '#0054a6' : 'var(--text-secondary)' }} title="Charge ₹2 separately on every single packet">
+                    <input
+                      type="radio"
+                      name="deliveryRuleMode"
+                      value="PER_PACKET"
+                      checked={deliveryRuleMode === 'PER_PACKET'}
+                      onChange={() => setDeliveryRuleMode('PER_PACKET')}
+                    />
+                    <span>Separate Per Packet (₹2 each)</span>
+                  </label>
+                </>
+              )}
             </div>
           </div>
+
+          {customRateValidationError && (
+            <div style={{
+              marginBottom: '12px',
+              padding: '10px 14px',
+              background: '#fef2f2',
+              border: '1.5px solid #fca5a5',
+              borderRadius: '8px',
+              color: '#991b1b',
+              fontSize: '0.82rem',
+              fontWeight: '700'
+            }}>
+              ⚠️ {customRateValidationError}
+            </div>
+          )}
 
           {items.map((item, idx) => {
             const calculated = calculatedItems[idx] || {};
