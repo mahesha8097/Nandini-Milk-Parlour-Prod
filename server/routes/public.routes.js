@@ -73,7 +73,7 @@ function isSubScheduledOnDate(sub, dateStr) {
 
   const freq = String(sub.frequency || 'DAILY').toUpperCase();
   if (freq === 'DAILY') return true;
-  if (freq === 'ALTERNATE') {
+  if (freq === 'ALTERNATE' || freq === 'ALTERNATE_DAYS') {
     const startMs = new Date(`${sub.start_date || dateStr}T12:00:00Z`).getTime();
     const curMs = new Date(`${dateStr}T12:00:00Z`).getTime();
     const diffDays = Math.round((curMs - startMs) / (1000 * 60 * 60 * 24));
@@ -88,11 +88,10 @@ function isSubScheduledOnDate(sub, dateStr) {
     return dow === 0 || dow === 6;
   }
   if (freq === 'CUSTOM' && sub.custom_days) {
-    const customSet = parseCustomDays(sub.custom_days);
-    if (!customSet || customSet.size === 0) return true;
+    const customDows = parseCustomDays(sub.custom_days);
+    if (!customDows || customDows.length === 0) return true;
     const dow = new Date(`${dateStr}T12:00:00Z`).getUTCDay();
-    const dayNames = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
-    return customSet.has(dow) || customSet.has(String(dow)) || customSet.has(dayNames[dow]);
+    return customDows.includes(dow);
   }
   return true;
 }

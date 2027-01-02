@@ -1,3 +1,4 @@
+process.env.USE_LOCAL_SQLITE = 'true';
 process.env.NODE_ENV = 'test';
 const http = require('http');
 const path = require('path');
@@ -252,6 +253,46 @@ async function runTests() {
       throw new Error(`Expected >= 3 audit log entries for customer actions, got ${auditRows?.length || 0}`);
     }
     console.log(`  ✓ Passed: Recorded ${auditRows.length} CUSTOMER_PORTAL audit log entries`);
+
+    // [TEST 8] Brand-new customer with CUSTOM days subscription loads portal & statement cleanly (no customSet.has crash)
+    console.log('[TEST 8] Verify customer with CUSTOM delivery days loads /api/public/portal and /api/public/statement cleanly');
+    let customCustId = null;
+    try {
+      const cCustomRes = await db.prepare(`
+        INSERT INTO customers (
+          name, phone, address, flat_no, customer_category, billing_type,
+          status, pending_balance, advance_balance, created_at, updated_at
+        ) VALUES (
+          'Portal Custom Days Customer', '9888877711', 'Test Custom Apt', 'C101', 'HOUSE', 'PREPAID',
+          'ACTIVE', 0, 500, datetime('now', 'localtime'), datetime('now', 'localtime')
+        )
+      `).run();
+      customCustId = cCustomRes.lastInsertRowid;
+
+      await db.prepare(`
+        INSERT INTO subscriptions (customer_id, product_id, quantity, frequency, custom_days, start_date, is_active, created_at, updated_at)
+        VALUES (?, ?, 1, 'CUSTOM', 'MON,WED,FRI', ?, 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
+      `).run(customCustId, product.id, todayStr);
+
+      const customTok = await getOrCreatePortalToken(customCustId, createdUserId);
+      const resCustomPortal = await fetch(`${baseUrl}/api/public/portal?t=${encodeURIComponent(customTok)}`);
+      if (resCustomPortal.status !== 200) {
+        const errBody = await resCustomPortal.text();
+        throw new Error(`Expected 200 for CUSTOM days portal, got ${resCustomPortal.status}: ${errBody}`);
+      }
+      const resCustomStmt = await fetch(`${baseUrl}/api/public/statement?t=${encodeURIComponent(customTok)}`);
+      if (resCustomStmt.status !== 200) {
+        const errBody = await resCustomStmt.text();
+        throw new Error(`Expected 200 for CUSTOM days statement, got ${resCustomStmt.status}: ${errBody}`);
+      }
+      console.log('  ✓ Passed: CUSTOM frequency subscription loaded /portal & /statement with HTTP 200');
+    } finally {
+      if (customCustId) {
+        await db.prepare('DELETE FROM customer_portal_tokens WHERE customer_id = ?').run(customCustId);
+        await db.prepare('DELETE FROM subscriptions WHERE customer_id = ?').run(customCustId);
+        await db.prepare('DELETE FROM customers WHERE id = ?').run(customCustId);
+      }
+    }
 
     console.log('\n================================================================');
     console.log(' ALL CUSTOMER SELF-SERVICE PORTAL TESTS PASSED! ✓');
