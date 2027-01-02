@@ -21,7 +21,9 @@ import {
   Building2,
   Phone,
   Eye,
-  MessageCircle
+  MessageCircle,
+  FileSpreadsheet,
+  HelpCircle
 } from 'lucide-react';
 import { getLocalDateString } from '../../utils/dateUtils';
 import { buildWhatsAppBillingMessage, openWhatsApp, isWhatsAppAllowedForCustomer } from '../../utils/whatsappMessageHelper';
@@ -115,6 +117,11 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
   const [undoToast, setUndoToast] = useState(null); // { paymentId, receiptNumber, customerName, amount, timer, countdown }
   const undoTimerRef = useRef(null);
   const undoCountdownRef = useRef(null);
+
+  // Payment Collection Register Excel state
+  const [collectionMonth, setCollectionMonth] = useState(() => getLocalDateString().slice(0, 7));
+  const [downloadingCollectionExcel, setDownloadingCollectionExcel] = useState(false);
+  const [showExcelGuideModal, setShowExcelGuideModal] = useState(false);
 
   const fetchPayments = async () => {
     try {
@@ -301,6 +308,27 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
 
   const handleRefresh = async () => {
     await Promise.all([fetchPayments(), fetchCustomers(), fetchPendingCustomers()]);
+  };
+
+  const handleDownloadPaymentCollectionExcel = async () => {
+    if (downloadingCollectionExcel) return;
+    try {
+      setDownloadingCollectionExcel(true);
+      const targetMonth = collectionMonth || getLocalDateString().slice(0, 7);
+      const blob = await api.getBlob(`/reports/payment-collection-sheet?month=${targetMonth}`);
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Nandini_Payment_Collection_Register_${targetMonth}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      alert(err.message || 'Failed to download Payment Collection Excel sheet');
+    } finally {
+      setDownloadingCollectionExcel(false);
+    }
   };
 
   const handleSavePayment = async (e) => {
@@ -633,7 +661,43 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
           </h1>
           <p className="page-subtitle">Track pending customer dues, record collections, and view receipt history</p>
         </div>
-        <div style={{ display: 'flex', gap: '8px' }}>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <input
+            type="month"
+            className="form-input"
+            value={collectionMonth}
+            onChange={(e) => setCollectionMonth(e.target.value)}
+            style={{ width: 'auto', padding: '5px 10px', fontSize: '0.82rem', fontWeight: '700' }}
+            title="Select month for Payment Collection Excel sheet"
+          />
+          <button
+            type="button"
+            onClick={handleDownloadPaymentCollectionExcel}
+            disabled={downloadingCollectionExcel}
+            className="btn btn-sm"
+            style={{
+              background: 'linear-gradient(135deg, #16a34a 0%, #15803d 100%)',
+              color: '#ffffff',
+              borderColor: '#15803d',
+              fontWeight: '800',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px'
+            }}
+            title="Download separate Prepaid & Postpaid Payment Collection Excel sheet with Green Record Block"
+          >
+            <FileSpreadsheet size={16} />
+            {downloadingCollectionExcel ? 'Preparing Excel...' : `Collection Excel (${collectionMonth})`}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowExcelGuideModal(true)}
+            className="btn btn-outline btn-sm"
+            style={{ color: '#15803d', borderColor: '#86efac', background: '#f0fdf4', fontWeight: '700' }}
+            title="How to use the Payment Collection Excel sheet"
+          >
+            <HelpCircle size={15} /> Guide
+          </button>
           <button onClick={handleRefresh} className="btn btn-outline btn-sm">
             <RefreshCw size={16} /> Refresh
           </button>
@@ -1991,6 +2055,60 @@ export default function PaymentsPage({ initialOpenAdd = false }) {
           }}
         />
       )}
+
+      {/* How to Use Payment Collection Excel Guide Modal */}
+      <Modal
+        isOpen={showExcelGuideModal}
+        onClose={() => setShowExcelGuideModal(false)}
+        title="How to Use the Payment Collection Excel Sheet"
+        maxWidth="640px"
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '0.88rem', lineHeight: '1.5', color: 'var(--text-primary)' }}>
+          <div style={{ background: '#f0fdf4', border: '1px solid #86efac', borderRadius: '8px', padding: '12px 14px', color: '#166534' }}>
+            <strong>Download Anytime:</strong> Pick any month next to <strong>Collection Excel</strong> and click the green button to get an up-to-date workbook from live portal data.
+          </div>
+          <ol style={{ margin: 0, paddingLeft: '20px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <li>
+              <strong>Separate Prepaid &amp; Postpaid Tabs:</strong> Open the <code>Prepaid (Advance)</code> sheet for advance customers or the <code>Postpaid</code> sheet for postpaid customers.
+            </li>
+            <li>
+              <strong>Customer Details &amp; Amount to Pay (Columns A–J):</strong> Sorted by Zone and Flat No, showing Customer Name, Phone, Bill #, Previous Due, Month Bill, Portal Paid/Advance, and exact <strong>Amount to Pay (₹)</strong>.
+            </li>
+            <li>
+              <strong>Simple Green Record Block (Columns K–O):</strong> Use the green section on the right of each row to track your offline reference:
+              <ul style={{ marginTop: '4px', paddingLeft: '18px' }}>
+                <li><strong>Mark Status (Col K):</strong> Dropdown to mark <code>PAID</code>, <code>PARTIAL</code>, or <code>PENDING</code>.</li>
+                <li><strong>Amt Received (Col L):</strong> Enter the amount received from the customer.</li>
+                <li><strong>Balance Left (Col M):</strong> Automatically calculates <code>Amount to Pay − Amt Received</code>.</li>
+                <li><strong>Paid Date &amp; Mode/Note (Cols N–O):</strong> Record date and UPI/Cash reference.</li>
+              </ul>
+            </li>
+            <li>
+              <strong>New Customers Auto-Included:</strong> Whenever you add a new customer in the portal, simply click <strong>Collection Excel</strong> again — they automatically appear on their Prepaid or Postpaid sheet with their calculated monthly amount.
+            </li>
+          </ol>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>
+            <button
+              type="button"
+              onClick={() => setShowExcelGuideModal(false)}
+              className="btn btn-outline btn-sm"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowExcelGuideModal(false);
+                handleDownloadPaymentCollectionExcel();
+              }}
+              className="btn btn-sm"
+              style={{ background: '#16a34a', color: '#ffffff', borderColor: '#15803d', fontWeight: '700' }}
+            >
+              <FileSpreadsheet size={15} /> Download Now ({collectionMonth})
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

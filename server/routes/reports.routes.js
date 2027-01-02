@@ -225,6 +225,33 @@ router.get('/monthly-billing-sheet', requireAdmin, async (req, res) => {
   }
 });
 
+// Dedicated Payment Collection Register Excel (Prepaid & Postpaid separated + Green Record Block)
+router.get('/payment-collection-sheet', requireAdmin, async (req, res) => {
+  try {
+    const { month, format } = req.query;
+    const targetMonth = month || getLocalDateString().slice(0, 7);
+    const agentId = req.agentId || 1;
+
+    const { buildPaymentCollectionWorkbook, compilePaymentCollectionData } = require('../services/paymentCollectionExcelService');
+
+    if (format === 'json') {
+      const data = await compilePaymentCollectionData(targetMonth, agentId);
+      return res.json(data);
+    }
+
+    const { workbook } = await buildPaymentCollectionWorkbook(targetMonth, agentId);
+    const buffer = await workbook.xlsx.writeBuffer();
+
+    const fileName = `Nandini_Payment_Collection_Register_${targetMonth}.xlsx`;
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    return res.send(buffer);
+  } catch (err) {
+    console.error('Payment collection sheet error:', err);
+    res.status(500).json({ error: err.message || 'Failed to generate payment collection Excel sheet' });
+  }
+});
+
 // =========================================================================
 // Complete 12-Worksheet Excel Reports Endpoints
 // =========================================================================
